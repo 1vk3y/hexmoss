@@ -41,14 +41,26 @@ type PoolEntry struct {
 	SHA256      string              `json:"sha256"`
 }
 
-// SaveThemePack writes a validated species pack JSON atomically to targetPath.
+// SaveThemePack writes a validated species pack JSON atomically to targetPath,
+// omitting redundant derived fields (such as compiled text Lines on pixel frames
+// and duplicated top-level States when Evolutions are present) to keep 3-stage
+// 32x32 packs compact and well below MaxThemeFileBytes.
 func SaveThemePack(targetPath string, t *sprite.Theme) error {
 	if _, err := sprite.NormalizeTheme(t); err != nil {
 		return fmt.Errorf("refusing to save invalid theme pack: %w", err)
 	}
-	data, err := json.MarshalIndent(t, "", "  ")
+	clean := stripDerivedForSave(t)
+	data, err := json.MarshalIndent(clean, "", "  ")
 	if err != nil {
 		return err
+	}
+	// Fall back to compact JSON for dense multi-stage 32x32 packs so indentation
+	// never bloats them past the sandbox byte cap.
+	if len(data) > 128*1024 {
+		data, err = json.Marshal(clean)
+		if err != nil {
+			return err
+		}
 	}
 	data = append(data, '\n')
 	if len(data) > sprite.MaxThemeFileBytes {
@@ -82,6 +94,40 @@ func SaveThemePack(targetPath string, t *sprite.Theme) error {
 		return err
 	}
 	return nil
+}
+
+func stripDerivedForSave(t *sprite.Theme) *sprite.Theme {
+	cp := *t
+	stripStates := func(src map[sprite.BuddyState]sprite.StateAnimation) map[sprite.BuddyState]sprite.StateAnimation {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make(map[sprite.BuddyState]sprite.StateAnimation, len(src))
+		for st, anim := range src {
+			frames := make([]sprite.Frame, 0, len(anim.Frames))
+			for _, fr := range anim.Frames {
+				fcp := fr
+				if len(fcp.Pixels) > 0 {
+					fcp.Lines = nil
+				}
+				frames = append(frames, fcp)
+			}
+			out[st] = sprite.StateAnimation{FPS: anim.FPS, Frames: frames}
+		}
+		return out
+	}
+	if len(t.Evolutions) > 0 {
+		cp.States = nil
+		cp.Evolutions = make([]sprite.EvolutionStage, 0, len(t.Evolutions))
+		for _, ev := range t.Evolutions {
+			ecp := ev
+			ecp.States = stripStates(ev.States)
+			cp.Evolutions = append(cp.Evolutions, ecp)
+		}
+	} else {
+		cp.States = stripStates(t.States)
+	}
+	return &cp
 }
 
 // RegisterPackFile validates srcPath through the sandbox and installs it into packsDir.

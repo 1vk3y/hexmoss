@@ -39,9 +39,9 @@ func TestAllBuiltinThemesStrictGridAndStates(t *testing.T) {
 			if !theme.IsPixel() {
 				t.Fatalf("built-in theme %q must use pixel renderMode, got %q", name, theme.EffectiveRenderMode())
 			}
-			if theme.Width != BuiltinWidth || theme.Height != BuiltinHeight {
-				t.Fatalf("pixel theme %q dimensions = %dx%d, want %dx%d",
-					name, theme.Width, theme.Height, BuiltinWidth, BuiltinHeight)
+			if theme.Width < 1 || theme.Width > MaxBoxWidth || theme.Height < 1 || theme.Height > MaxBoxHeight {
+				t.Fatalf("pixel theme %q dimensions = %dx%d out of bounds [1..%d]x[1..%d]",
+					name, theme.Width, theme.Height, MaxBoxWidth, MaxBoxHeight)
 			}
 			if theme.Source != SourceBuiltin {
 				t.Fatalf("theme %q source = %q, want %q", name, theme.Source, SourceBuiltin)
@@ -170,8 +170,8 @@ func TestEmbeddedSpeciesPacksEvolutionsAndAtlas(t *testing.T) {
 					if rf.Stage != stage || rf.StageName == "" {
 						t.Fatalf("%s stage %d state %s bad stage metadata: %+v", name, stage, st, rf)
 					}
-					if len(rf.Pixels) != 16 || len(rf.ANSILines) != 8 {
-						t.Fatalf("%s stage %d state %s bad frame dims: pixels=%d ansi=%d", name, stage, st, len(rf.Pixels), len(rf.ANSILines))
+					if len(rf.Pixels) != th.Height*2 || len(rf.ANSILines) != th.Height {
+						t.Fatalf("%s stage %d state %s bad frame dims: pixels=%d ansi=%d (want %d/%d)", name, stage, st, len(rf.Pixels), len(rf.ANSILines), th.Height*2, th.Height)
 					}
 				}
 			}

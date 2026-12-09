@@ -104,8 +104,8 @@ func TestWatchModelHotkeysAndDecay(t *testing.T) {
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	m := newWatchModel(eng, "", 30*time.Second, false)
 	m.nowFn = func() time.Time { return now }
-	m.width = 28
-	m.height = 14
+	m.width = 36
+	m.height = 20
 
 	if v := m.View(); !strings.Contains(v, "▀") {
 		t.Fatalf("expected half-block sprite in watch view")

@@ -63,8 +63,8 @@ func TestComposeConversationViewportRightMarginAndZeroCollision(t *testing.T) {
 	dockLines := RenderFloatingDock(frame, false)
 
 	cfg := DefaultLayoutConfig() // DockStyleFloating (borderless)
-	termWidth := 120
-	viewportHeight := 12
+	termWidth := 130
+	viewportHeight := 22
 
 	// Include long ASCII, East Asian wide CJK text, emojis, and raw ANSI attempts
 	// to verify zero collision and strict <= termWidth guarantees.
