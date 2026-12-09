@@ -379,6 +379,7 @@ final class HabitatPhysicsEngine {
     private var pos: NSPoint = NSPoint(x: 680, y: 80)
     private var vel: CGVector = .zero
     private var initialized: Bool = false
+    var isInitialized: Bool { initialized }
 
     private var flipX: Bool = false
     private var action: HabitatAction = .resting
@@ -390,6 +391,7 @@ final class HabitatPhysicsEngine {
     private var activeLedgeIndex: Int?
     private var patrolDir: CGFloat = -1 // -1 = left, +1 = right
     private var landingSquashTimer: TimeInterval = 0
+    private var userPlacedHoldTimer: TimeInterval = 0
 
     // Flier / Swimmer waypoint tracking
     private var waypoint: NSPoint?
@@ -407,7 +409,7 @@ final class HabitatPhysicsEngine {
         return CGFloat(val)
     }
 
-    func reset(toLocalOrigin origin: NSPoint, paneSize: CGSize, petSize: CGSize) {
+    func reset(toLocalOrigin origin: NSPoint, paneSize: CGSize, petSize: CGSize, holdSeconds: TimeInterval = 0) {
         self.pos = clampLocal(origin, paneSize: paneSize, petSize: petSize)
         self.vel = .zero
         self.paneSize = paneSize
@@ -419,6 +421,7 @@ final class HabitatPhysicsEngine {
         self.phaseTarget = nil
         self.actionTimer = 0
         self.action = .resting
+        self.userPlacedHoldTimer = max(0, holdSeconds)
     }
 
     func setMode(_ nextMode: LocomotionKind) {
@@ -464,6 +467,24 @@ final class HabitatPhysicsEngine {
         if !initialized {
             pos = homeOrigin
             initialized = true
+        }
+
+        // After the user manually drags the creature to a spot, stay gently put there
+        // briefly before resuming autonomous habitat exploration.
+        if userPlacedHoldTimer > 0 {
+            userPlacedHoldTimer = max(0, userPlacedHoldTimer - clampedDT)
+            pos = clampLocal(pos, paneSize: paneSize, petSize: petSize)
+            return HabitatFramePose(
+                localOrigin: floorPoint(pos),
+                alpha: 1.0,
+                flipX: flipX,
+                tiltDegrees: 0,
+                bobOffsetY: 0,
+                scaleMultiplier: 1.0,
+                action: .resting,
+                fx: .none,
+                ghostFade: false
+            )
         }
 
         // Urgent states (approval / error) or sleeping stay calm and clearly readable.

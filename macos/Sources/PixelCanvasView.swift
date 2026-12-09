@@ -80,8 +80,10 @@ final class PixelCanvasView: NSView {
         didSet { if oldValue != habitatFX { needsDisplay = true } }
     }
 
+    var onDragStarted: (() -> Void)?
     var onDragMoved: ((NSPoint) -> Void)?
     var onDragEnded: ((NSPoint) -> Void)?
+    var onMouseInteractionEnded: (() -> Void)?
     var dragBoundsProvider: (() -> NSRect?)?
     var onDoubleClick: (() -> Void)?
     var onUrgentClick: (() -> Void)?
@@ -183,6 +185,7 @@ final class PixelCanvasView: NSView {
         dragStartMouse = NSEvent.mouseLocation
         dragStartOrigin = win.frame.origin
         didDrag = false
+        onDragStarted?()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -204,10 +207,13 @@ final class PixelCanvasView: NSView {
     override func mouseUp(with event: NSEvent) {
         if didDrag, let win = window {
             onDragEnded?(win.frame.origin)
-        } else if event.clickCount >= 2 {
-            onDoubleClick?()
-        } else if effectiveState.isUrgent {
-            onUrgentClick?()
+        } else {
+            onMouseInteractionEnded?()
+            if event.clickCount >= 2 {
+                onDoubleClick?()
+            } else if effectiveState.isUrgent {
+                onUrgentClick?()
+            }
         }
         dragStartMouse = nil
         dragStartOrigin = nil

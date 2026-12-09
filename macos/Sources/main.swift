@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var habitatTimer: Timer?
     private var lastHabitatTickAt: Date = Date()
     private var latestHabitatPose: HabitatFramePose?
+    private var lastHabitatWindowID: CGWindowID = 0
     private var locomotionOverride: LocomotionKind?
 
     private var demoMode: Bool = false
@@ -170,7 +171,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let optNow = flags.contains(.maskAlternate)
         if optNow != isOptionHeld {
             isOptionHeld = optNow
-            reconcileAll(forceOrder: false)
+            // Only adjust click-through & ghost-fade visibility — NEVER call full
+            // reconcileAll() or reset window origin when Option is pressed/released.
+            updateOptionGrabInteraction()
+        }
+    }
+
+    private func updateOptionGrabInteraction() {
+        guard panel != nil, panel.isVisible else { return }
+        let ghostFade = isHabitatTerrainActive
+            ? (latestHabitatPose?.ghostFade == true)
+            : ((textInteractionMode == .dodge && currentAnchor?.isITerm == true) ? (activeTextDodge?.ghostFade == true) : false)
+        panel.ignoresMouseEvents = (clickThrough || ghostFade) && !isOptionHeld && !isDragging
+        if ghostFade && !displayedState.isUrgent && !isPlayingEvolution {
+            let targetAlpha: CGFloat = isOptionHeld ? 0.85 : (latestHabitatPose?.alpha ?? 0.18)
+            if abs(panel.alphaValue - targetAlpha) > 0.02 {
+                panel.alphaValue = targetAlpha
+            }
         }
     }
 
@@ -434,6 +451,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self, self.placementMode == .attached else { return nil }
             return self.currentAnchor?.anchorFrame
         }
+        canvasView.onDragStarted = { [weak self] in
+            self?.isDragging = true
+        }
         canvasView.onDragMoved = { [weak self] _ in
             self?.isDragging = true
         }
@@ -441,6 +461,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             self.isDragging = false
             self.persistDraggedOrigin(origin)
+            self.updateOptionGrabInteraction()
+        }
+        canvasView.onMouseInteractionEnded = { [weak self] in
+            guard let self = self else { return }
+            self.isDragging = false
+            self.updateOptionGrabInteraction()
         }
         canvasView.onDoubleClick = { [weak self] in
             self?.activateTargetTerminal()
@@ -466,8 +492,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             habitat.reset(
                 toLocalOrigin: NSPoint(x: origin.x - anchor.anchorFrame.minX, y: origin.y - anchor.anchorFrame.minY),
                 paneSize: anchor.anchorFrame.size,
-                petSize: panel.frame.size
+                petSize: panel.frame.size,
+                holdSeconds: 3.5
             )
+            lastHabitatWindowID = anchor.windowID
             configStore.update { cfg in
                 cfg.anchorInsetRight = insetRight
                 cfg.anchorInsetBottom = insetBottom
@@ -811,7 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             if isHabitatTerrainActive {
                 // Habitat terrain physics owns live (x, y), alpha, flip, tilt & FX at 30fps.
-                if !panel.isVisible {
+                if !habitat.isInitialized || lastHabitatWindowID != anchor.windowID {
                     let startOrigin = panel.anchoredOrigin(
                         inside: anchor.anchorFrame,
                         insetRight: anchorInsetRight,
@@ -823,6 +851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         paneSize: anchor.anchorFrame.size,
                         petSize: panel.frame.size
                     )
+                    lastHabitatWindowID = anchor.windowID
                 }
                 habitat.setMode(effectiveLocomotion())
                 ensureHabitatTimerRunning()
@@ -944,6 +973,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard isHabitatTerrainActive, let anchor = currentAnchor, panel.isVisible, !isDragging else {
             return
         }
+        // When user holds Option and hovers near the creature to grab/right-click it,
+        // politely hold still without advancing or resetting its position.
+        if isOptionHeld && panel.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
+            lastHabitatTickAt = Date()
+            panel.ignoresMouseEvents = false
+            if latestHabitatPose?.ghostFade == true {
+                panel.alphaValue = 0.85
+            }
+            return
+        }
         let now = Date()
         let dt = now.timeIntervalSince(lastHabitatTickAt)
         lastHabitatTickAt = now
@@ -970,7 +1009,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.setFrameOrigin(screenOrigin)
         }
         panel.alphaValue = (pose.ghostFade && isOptionHeld) ? 0.85 : pose.alpha
-        panel.ignoresMouseEvents = (clickThrough || pose.ghostFade) && !isOptionHeld
+        panel.ignoresMouseEvents = (clickThrough || pose.ghostFade) && !isOptionHeld && !isDragging
 
         canvasView.flipHorizontal = pose.flipX
         canvasView.tiltDegrees = pose.tiltDegrees

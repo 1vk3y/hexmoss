@@ -23,14 +23,20 @@ final class OverlayPanel: NSPanel {
     }
 
     func applyPlacementMode(_ mode: PlacementMode, forceFloating: Bool = false) {
-        if mode == .floating || forceFloating {
-            isFloatingPanel = true
-            level = .floating
-            collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        } else {
-            isFloatingPanel = false
-            level = .normal
-            collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+        let wantFloating = (mode == .floating || forceFloating)
+        let desiredLevel: NSWindow.Level = wantFloating ? .floating : .normal
+        let desiredBehavior: NSWindow.CollectionBehavior = wantFloating
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            : [.fullScreenAuxiliary, .ignoresCycle]
+
+        if isFloatingPanel != wantFloating {
+            isFloatingPanel = wantFloating
+        }
+        if level != desiredLevel {
+            level = desiredLevel
+        }
+        if collectionBehavior != desiredBehavior {
+            collectionBehavior = desiredBehavior
         }
     }
 
