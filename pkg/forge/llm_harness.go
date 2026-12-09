@@ -105,7 +105,7 @@ func ForgeWithLLM(ctx context.Context, opts ForgePromptOptions) (*ForgeResult, e
 	}
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 90 * time.Second}
+		client = NewForgeHTTPClient(cfg, 90*time.Second)
 	}
 
 	sysPrompt := buildHarnessSystemPrompt(pxW, pxH, stages)
@@ -540,7 +540,7 @@ func callAnthropic(ctx context.Context, client *http.Client, cfg ForgeConfig, ap
 }
 
 func callGemini(ctx context.Context, client *http.Client, cfg ForgeConfig, apiKey string, messages []llmMessage) (string, error) {
-	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", cfg.EffectiveBaseURL(), cfg.EffectiveModel(), apiKey)
+	endpoint := resolveGeminiEndpoint(cfg.EffectiveBaseURL(), strings.TrimSpace(cfg.BaseURL) != "", cfg.EffectiveModel(), "generateContent", apiKey)
 	var sysText string
 	var contents []map[string]interface{}
 	for _, m := range messages {
@@ -575,6 +575,7 @@ func callGemini(ctx context.Context, client *http.Client, cfg ForgeConfig, apiKe
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

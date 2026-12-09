@@ -44,6 +44,7 @@ type ForgeConfig struct {
 	ImageBaseURL   string   `json:"image_base_url,omitempty"`    // optional image endpoint override (e.g. ComfyUI/Flux proxy)
 	ImageModel     string   `json:"image_model,omitempty"`       // image model ID (e.g. gemini-2.5-flash-image, gpt-image-1)
 	ImageAPIKeyEnv string   `json:"image_api_key_env,omitempty"` // optional separate env var for image provider
+	ProxyURL       string   `json:"proxy_url,omitempty"`         // optional outbound HTTP/SOCKS5 proxy override
 	UseKeychain    bool     `json:"use_keychain,omitempty"`      // read key from macOS Keychain
 	CreatorHandle  string   `json:"creator_handle,omitempty"`    // e.g. "@1vk3y"
 	CreatorTag     string   `json:"creator_tag,omitempty"`       // short signature badge
@@ -145,6 +146,7 @@ func (c *ForgeConfig) Normalize() {
 	c.ImageBaseURL = strings.TrimRight(strings.TrimSpace(c.ImageBaseURL), "/")
 	c.ImageModel = strings.TrimSpace(c.ImageModel)
 	c.ImageAPIKeyEnv = strings.TrimSpace(c.ImageAPIKeyEnv)
+	c.ProxyURL = strings.TrimSpace(c.ProxyURL)
 	c.CreatorHandle = sanitizeCreatorHandle(c.CreatorHandle)
 	c.CreatorTag = strings.TrimSpace(c.CreatorTag)
 	if len([]rune(c.CreatorTag)) > 24 {

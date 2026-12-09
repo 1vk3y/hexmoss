@@ -83,6 +83,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		imageModel     string
 		imageBaseURL   string
 		imageAPIKeyEnv string
+		proxyURL       string
 		handle         string
 		tag            string
 		defaultSize    string
@@ -100,6 +101,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&imageModel, "image-model", "", "Image model ID (e.g. gemini-2.5-flash-image, imagen-3.0-generate-002, gpt-image-1)")
 	fs.StringVar(&imageBaseURL, "image-base-url", "", "Custom image API base URL override (e.g. Flux/ComfyUI OpenAI gateway)")
 	fs.StringVar(&imageAPIKeyEnv, "image-api-key-env", "", "Optional separate env var holding your image API key")
+	fs.StringVar(&proxyURL, "proxy", "", "Optional outbound HTTP/SOCKS5 proxy URL (e.g. http://127.0.0.1:1087; auto-detects macOS system/PAC proxy when empty)")
 	fs.StringVar(&handle, "handle", "", "Creator handle (e.g. @1vk3y)")
 	fs.StringVar(&tag, "tag", "", "Personal creator badge/tagline (<= 24 chars)")
 	fs.StringVar(&defaultSize, "size", "", "Default canvas size: 32x32 | 24x24 | 22x16")
@@ -154,6 +156,14 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	if strings.TrimSpace(imageAPIKeyEnv) != "" {
 		cfg.ImageAPIKeyEnv = imageAPIKeyEnv
+		mutated = true
+	}
+	if strings.TrimSpace(proxyURL) != "" {
+		if strings.EqualFold(strings.TrimSpace(proxyURL), "none") || strings.EqualFold(strings.TrimSpace(proxyURL), "auto") {
+			cfg.ProxyURL = ""
+		} else {
+			cfg.ProxyURL = proxyURL
+		}
 		mutated = true
 	}
 	if strings.TrimSpace(handle) != "" {
@@ -213,6 +223,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	if asJSON {
 		_, keySrc, kerr := cfg.ResolveAPIKey()
 		_, imgKeySrc, ikerr := cfg.ResolveImageAPIKey()
+		_, proxySrc := forge.ResolveEffectiveProxyURL(cfg)
 		outObj := map[string]interface{}{
 			"config_path":         cfgPath,
 			"provider":            cfg.Provider,
@@ -228,6 +239,8 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 			"image_api_key_env":   cfg.EffectiveImageAPIKeyEnv(),
 			"image_api_key_ready": ikerr == nil,
 			"image_key_source":    imgKeySrc,
+			"proxy_url":           cfg.ProxyURL,
+			"proxy_source":        proxySrc,
 			"default_size":        cfg.DefaultSize,
 			"creator_handle":      cfg.CreatorHandle,
 			"creator_tag":         cfg.CreatorTag,
@@ -264,6 +277,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	val := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true)
 	accent := r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true)
 
+	_, proxySrc := forge.ResolveEffectiveProxyURL(cfg)
 	lines := []string{
 		dim.Render("配置文件 Config    ") + val.Render(cfgPath),
 		dim.Render("造兽模式 Mode      ") + accent.Render(cfg.DefaultMode) + dim.Render("  (推荐 image: 生图 4 帧直连切图)"),
@@ -271,6 +285,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		dim.Render("生图密钥 Image Key ") + val.Render(imgKeyStatus),
 		dim.Render("文本模型 Text API  ") + accent.Render(cfg.Provider) + dim.Render("  ·  ") + val.Render(cfg.EffectiveModel()),
 		dim.Render("文本密钥 Text Key  ") + val.Render(keyStatus),
+		dim.Render("网络代理 Proxy     ") + val.Render(proxySrc),
 		dim.Render("默认画幅 Canvas    ") + val.Render(cfg.DefaultSize+" px (支持最高 32x32)"),
 		"",
 		dim.Render("创作者署名 Handle  ") + accent.Render(handleShow),

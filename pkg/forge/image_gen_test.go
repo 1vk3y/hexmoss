@@ -96,9 +96,11 @@ func TestForgeWithImagePipelineGeminiAndSaveSheet(t *testing.T) {
 	sheetBytes := makeSynthetic4FrameSheetPNG(t)
 	sheetB64 := base64.StdEncoding.EncodeToString(sheetBytes)
 
-	var seenPath string
+	var seenPath, seenKeyHeader, seenRawQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenPath = r.URL.Path
+		seenKeyHeader = r.Header.Get("x-goog-api-key")
+		seenRawQuery = r.URL.RawQuery
 		resp := map[string]interface{}{
 			"candidates": []map[string]interface{}{
 				{
@@ -158,6 +160,9 @@ func TestForgeWithImagePipelineGeminiAndSaveSheet(t *testing.T) {
 	}
 	if !strings.Contains(seenPath, "/models/gemini-2.5-flash-image:generateContent") {
 		t.Fatalf("unexpected gemini path: %q", seenPath)
+	}
+	if seenKeyHeader != "fake-gemini-key" || strings.Contains(seenRawQuery, "key=") {
+		t.Fatalf("expected API key in x-goog-api-key header (never query string): header=%q query=%q", seenKeyHeader, seenRawQuery)
 	}
 	if res.Theme == nil || res.Theme.Name != "cyber_beetle" || res.Theme.Width != 32 || res.Theme.Height != 16 {
 		t.Fatalf("unexpected forged theme: %+v", res.Theme)
@@ -251,5 +256,32 @@ func TestGenerateSpriteSheetBytesOpenAIAndOpenRouterAndImagen(t *testing.T) {
 	}, "pixel dragon", imSrv.Client())
 	if err != nil || !bytes.Equal(gotIM, sheetBytes) || extIM != ".png" {
 		t.Fatalf("Gemini Imagen predict failed: len=%d ext=%q err=%v", len(gotIM), extIM, err)
+	}
+}
+
+func TestVertexExpressAutoRoutingAndPACProxyParsing(t *testing.T) {
+	// 1. Vertex AI Express Mode (AQ.* keys) auto-routes to aiplatform.googleapis.com without ?key= in URL
+	epVertex := resolveGeminiEndpoint("https://generativelanguage.googleapis.com/v1beta", false, "gemini-2.5-flash-image", "generateContent", "AQ.exampleExpressKey")
+	if epVertex != "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-image:generateContent" {
+		t.Fatalf("expected Vertex Express endpoint, got %q", epVertex)
+	}
+	if strings.Contains(epVertex, "AQ.") || strings.Contains(epVertex, "key=") {
+		t.Fatalf("endpoint must never expose API key: %q", epVertex)
+	}
+
+	// 2. Standard AI Studio keys stay on generativelanguage.googleapis.com
+	epDev := resolveGeminiEndpoint("https://generativelanguage.googleapis.com/v1beta", false, "gemini-2.5-flash-image", "generateContent", "AIzaFakeKey")
+	if epDev != "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent" {
+		t.Fatalf("expected Gemini Dev API endpoint, got %q", epDev)
+	}
+
+	// 3. PAC directive parsing (SOCKS5 and HTTP PROXY)
+	uSocks, ok := ParsePACProxyDirective(`var proxy = "SOCKS5 127.0.0.1:1086; SOCKS 127.0.0.1:1086; DIRECT;";`)
+	if !ok || uSocks.String() != "socks5://127.0.0.1:1086" {
+		t.Fatalf("ParsePACProxyDirective(SOCKS5) = (%v, %v), want socks5://127.0.0.1:1086", uSocks, ok)
+	}
+	uHTTP, ok := ParsePACProxyDirective(`function FindProxyForURL(){ return "PROXY 127.0.0.1:7890; DIRECT"; }`)
+	if !ok || uHTTP.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("ParsePACProxyDirective(HTTP) = (%v, %v), want http://127.0.0.1:7890", uHTTP, ok)
 	}
 }

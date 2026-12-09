@@ -583,6 +583,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
             let src = (obj["image_key_source"] as? String) ?? ""
             let envName = (obj["image_api_key_env"] as? String) ?? "GEMINI_API_KEY"
             let handle = (obj["creator_handle"] as? String) ?? ""
+            let proxySrc = (obj["proxy_source"] as? String) ?? "direct"
 
             if let pIdx = self.providerOptions.firstIndex(where: { $0.slug == prov }) {
                 self.aiProviderPop.selectItem(at: pIdx)
@@ -592,10 +593,10 @@ final class ForgeWorkshopWindowController: NSWindowController {
                 self.aiHandleField.stringValue = handle
             }
             if ready {
-                self.aiStatusLabel.stringValue = "✓ BYOK 生图就绪：\(prov) / \(model)  [\(src)]"
+                self.aiStatusLabel.stringValue = "✓ BYOK 就绪：\(prov) / \(model) [\(src)] · 网络：\(proxySrc)"
                 self.aiStatusLabel.textColor = NSColor(srgbRed: 0.30, green: 0.90, blue: 0.78, alpha: 1.0)
             } else {
-                self.aiStatusLabel.stringValue = "⚠ 尚未检测到 \(prov) 密钥（可填下方存入钥匙串，或设置环境变量 \(envName)）"
+                self.aiStatusLabel.stringValue = "⚠ 尚未检测到 \(prov) 密钥（可填下方存入钥匙串，或设置环境变量 \(envName)） · 网络：\(proxySrc)"
                 self.aiStatusLabel.textColor = NSColor(srgbRed: 1.0, green: 0.82, blue: 0.40, alpha: 1.0)
             }
         }

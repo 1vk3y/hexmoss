@@ -189,7 +189,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 120 * time.Second}
+		client = NewForgeHTTPClient(cfg, 120*time.Second)
 	}
 
 	imgProv := cfg.EffectiveImageProvider()
@@ -294,7 +294,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 func GenerateSpriteSheetBytes(ctx context.Context, cfg ForgeConfig, prompt string, client *http.Client) ([]byte, string, error) {
 	cfg.Normalize()
 	if client == nil {
-		client = &http.Client{Timeout: 120 * time.Second}
+		client = NewForgeHTTPClient(cfg, 120*time.Second)
 	}
 	apiKey, _, err := cfg.ResolveImageAPIKey()
 	if err != nil {
@@ -302,14 +302,15 @@ func GenerateSpriteSheetBytes(ctx context.Context, cfg ForgeConfig, prompt strin
 	}
 	prov := cfg.EffectiveImageProvider()
 	baseURL := cfg.EffectiveImageBaseURL()
+	customBase := strings.TrimSpace(cfg.ImageBaseURL) != "" || (cfg.ImageProvider == "" && strings.TrimSpace(cfg.BaseURL) != "")
 	model := cfg.EffectiveImageModel()
 
 	switch prov {
 	case ProviderGemini:
 		if strings.HasPrefix(strings.ToLower(model), "imagen-") {
-			return callGeminiImagenPredict(ctx, client, baseURL, model, apiKey, prompt)
+			return callGeminiImagenPredict(ctx, client, baseURL, customBase, model, apiKey, prompt)
 		}
-		return callGeminiImageGenerateContent(ctx, client, baseURL, model, apiKey, prompt)
+		return callGeminiImageGenerateContent(ctx, client, baseURL, customBase, model, apiKey, prompt)
 	case ProviderOpenRouter:
 		return callOpenRouterImageAPI(ctx, client, baseURL, model, apiKey, prompt)
 	default:
@@ -317,8 +318,18 @@ func GenerateSpriteSheetBytes(ctx context.Context, cfg ForgeConfig, prompt strin
 	}
 }
 
-func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, baseURL, model, apiKey, prompt string) ([]byte, string, error) {
-	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", strings.TrimRight(baseURL, "/"), model, apiKey)
+// resolveGeminiEndpoint chooses Vertex AI Express Mode automatically for `AQ.*`
+// API keys (unless the user explicitly provided a custom base URL) and NEVER
+// embeds the API key into the URL query string.
+func resolveGeminiEndpoint(baseURL string, customBase bool, model, action, apiKey string) string {
+	if !customBase && strings.HasPrefix(strings.TrimSpace(apiKey), "AQ.") {
+		return fmt.Sprintf("https://aiplatform.googleapis.com/v1/publishers/google/models/%s:%s", model, action)
+	}
+	return fmt.Sprintf("%s/models/%s:%s", strings.TrimRight(baseURL, "/"), model, action)
+}
+
+func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, baseURL string, customBase bool, model, apiKey, prompt string) ([]byte, string, error) {
+	endpoint := resolveGeminiEndpoint(baseURL, customBase, model, "generateContent", apiKey)
 	payload := map[string]interface{}{
 		"contents": []map[string]interface{}{
 			{
@@ -329,10 +340,16 @@ func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, ba
 			},
 		},
 		"generationConfig": map[string]interface{}{
-			"responseModalities": []string{"IMAGE"},
+			"responseModalities": []string{"TEXT", "IMAGE"},
+			"imageConfig": map[string]string{
+				"aspectRatio": "16:9",
+			},
 		},
 	}
-	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, nil, payload)
+	headers := map[string]string{
+		"x-goog-api-key": apiKey,
+	}
+	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
 	if err != nil {
 		return nil, "", err
 	}
@@ -377,8 +394,8 @@ func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, ba
 	return nil, "", fmt.Errorf("gemini image response contained no inline image payload (try model gemini-2.5-flash-image or imagen-3.0-generate-002)")
 }
 
-func callGeminiImagenPredict(ctx context.Context, client *http.Client, baseURL, model, apiKey, prompt string) ([]byte, string, error) {
-	endpoint := fmt.Sprintf("%s/models/%s:predict?key=%s", strings.TrimRight(baseURL, "/"), model, apiKey)
+func callGeminiImagenPredict(ctx context.Context, client *http.Client, baseURL string, customBase bool, model, apiKey, prompt string) ([]byte, string, error) {
+	endpoint := resolveGeminiEndpoint(baseURL, customBase, model, "predict", apiKey)
 	payload := map[string]interface{}{
 		"instances": []map[string]string{
 			{"prompt": prompt},
@@ -388,7 +405,10 @@ func callGeminiImagenPredict(ctx context.Context, client *http.Client, baseURL, 
 			"aspectRatio": "16:9",
 		},
 	}
-	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, nil, payload)
+	headers := map[string]string{
+		"x-goog-api-key": apiKey,
+	}
+	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
 	if err != nil {
 		return nil, "", err
 	}
