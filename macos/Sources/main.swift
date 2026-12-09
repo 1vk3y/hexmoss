@@ -1334,7 +1334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.squashX = pose.squashX
         canvasView.squashY = pose.squashY
         canvasView.breatheEnabled = (speed != .off)
-        canvasView.breathPhase += dt * 3.2
+        canvasView.breathPhase += dt * 1.5
         canvasView.habitatFX = pose.fx
     }
 
@@ -1373,7 +1373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.frameIndex = frameIndex
         canvasView.breatheEnabled = (speed != .off)
         if !isHabitatTerrainActive {
-            canvasView.breathPhase += 0.55
+            canvasView.breathPhase += 0.25
         }
         if canvasView.chromaHueShift != 0 {
             canvasView.chromaPrismPhase += 0.35

@@ -75,11 +75,11 @@ func TestNyxoCLICommandsEndToEnd(t *testing.T) {
 
 	// 4. list --json, preview --stage 2, init all, tmux --dry-run, version
 	out.Reset()
-	if code := run([]string{"list", "--json"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"astra"`) || !strings.Contains(out.String(), `"Volt"`) {
+	if code := run([]string{"list", "--json"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"astra"`) || !strings.Contains(out.String(), `"Starlynx"`) {
 		t.Fatalf("list --json failed: %s", out.String())
 	}
 	out.Reset()
-	if code := run([]string{"preview", "astra", "--stage", "2"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "星电") || !strings.Contains(out.String(), "▀") {
+	if code := run([]string{"preview", "astra", "--stage", "2"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "星猞") || !strings.Contains(out.String(), "▀") {
 		t.Fatalf("preview stage 2 failed: %s %s", out.String(), errBuf.String())
 	}
 	out.Reset()

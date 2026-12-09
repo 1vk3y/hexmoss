@@ -733,32 +733,32 @@ final class HabitatPhysicsEngine {
                     }
                 } else if actionTimer >= stateDuration {
                     let roll = nextRandomUnit()
-                    if roll < 0.35 {
-                        // Cheerful mid-line jump!
+                    if roll < 0.18 {
+                        // Occasional cheerful mid-line jump
                         action = .hopping
-                        vel = CGVector(dx: patrolDir * 52.0, dy: 175.0)
+                        vel = CGVector(dx: patrolDir * 44.0, dy: 165.0)
                         actionTimer = 0
                     } else {
                         action = .resting
                         actionTimer = 0
-                        stateDuration = 1.4 + Double(nextRandomUnit()) * 1.8
+                        stateDuration = isEnergetic ? (3.0 + Double(nextRandomUnit()) * 2.5) : (5.5 + Double(nextRandomUnit()) * 5.0)
                     }
                 }
             }
         } else {
             // Open-floor patrol above the prompt box when screen has no elevated ledges yet.
-            pos.y = lerpScalar(pos.y, floorY, min(1, CGFloat(dt * 8.0)))
+            pos.y = lerpScalar(pos.y, floorY, min(1, CGFloat(dt * 6.0)))
             let minX = max(16, paneSize.width * 0.45)
             let maxX = max(minX, paneSize.width - petSize.width - 18)
             if action == .resting {
                 if actionTimer >= stateDuration {
                     action = isEnergetic ? .running : .walking
                     actionTimer = 0
-                    stateDuration = 2.4 + Double(nextRandomUnit()) * 2.0
+                    stateDuration = 2.0 + Double(nextRandomUnit()) * 1.8
                     patrolDir = (pos.x > (minX + maxX) * 0.5) ? -1 : 1
                 }
             } else {
-                let speedPt: CGFloat = isEnergetic ? 84.0 : 46.0
+                let speedPt: CGFloat = isEnergetic ? 50.0 : 28.0
                 pos.x += patrolDir * speedPt * CGFloat(dt)
                 flipX = (patrolDir < 0)
                 if pos.x <= minX { pos.x = minX; patrolDir = 1; flipX = false }
@@ -766,7 +766,7 @@ final class HabitatPhysicsEngine {
                 if actionTimer >= stateDuration {
                     action = .resting
                     actionTimer = 0
-                    stateDuration = 1.8 + Double(nextRandomUnit()) * 2.0
+                    stateDuration = isEnergetic ? (3.5 + Double(nextRandomUnit()) * 2.5) : (6.0 + Double(nextRandomUnit()) * 5.0)
                 }
             }
         }
@@ -815,7 +815,7 @@ final class HabitatPhysicsEngine {
         return nil
     }
 
-    // MARK: - 2. FLIER (Aerial Glide Avoiding Text + Occasional Brief Perch on Text!)
+    // MARK: - 2. FLIER (Serene Hovering / Aerial Glide + Calm Dwell & Text Perch)
 
     private func stepFlier(dt: TimeInterval, home: NSPoint, buddyState: BuddyState) -> HabitatFramePose {
         let isEnergetic = (buddyState == .working || buddyState == .subagentsRunning)
@@ -823,13 +823,13 @@ final class HabitatPhysicsEngine {
         let ledges = terrain?.ledges ?? []
         actionTimer += dt
 
+        // 1. Calm perch on top of a text ledge for 5-9s (evades immediately if text encroaches).
         if action == .perching, let pt = perchTarget {
-            pos = lerpPoint(pos, pt, min(1, CGFloat(dt * 8.0)))
-            // Lift off if text appears or perch timer finishes or AI starts working briskly.
-            if actionTimer >= stateDuration || isEnergetic || (terrain?.collidesWithText(origin: pos) == true) {
+            pos = lerpPoint(pos, pt, min(1, CGFloat(dt * 5.0)))
+            if actionTimer >= stateDuration || (terrain?.collidesWithText(origin: pos) == true) {
                 action = .flying
                 actionTimer = 0
-                stateDuration = 5.5 + Double(nextRandomUnit()) * 4.0
+                stateDuration = 6.0 + Double(nextRandomUnit()) * 4.0
                 perchTarget = nil
                 waypoint = pickClearWaypoint(pockets: pockets, fallback: home, avoidNear: pos)
             }
@@ -846,38 +846,76 @@ final class HabitatPhysicsEngine {
             )
         }
 
-        action = .flying
-        if waypoint == nil || hypot((waypoint!.x - pos.x), (waypoint!.y - pos.y)) < 18 || (terrain?.collidesWithText(origin: waypoint!) == true) {
-            // Occasionally swoop down to briefly perch on top of a clear text line!
-            if !isEnergetic && !ledges.isEmpty && actionTimer >= 4.5 && nextRandomUnit() < 0.35 {
-                let idx = Int(nextRandomUnit() * CGFloat(ledges.count)) % ledges.count
-                let ld = ledges[idx]
-                let px = ld.minOriginX + (ld.maxOriginX - ld.minOriginX) * (0.25 + nextRandomUnit() * 0.5)
-                perchTarget = NSPoint(x: px, y: ld.surfaceOriginY)
-                action = .perching
+        // 2. Peaceful hover-dwell at a clear spot for 7-13s so it never distracts peripheral vision!
+        if action == .resting {
+            let encroached = terrain?.collidesWithText(origin: pos) == true
+            if encroached || actionTimer >= stateDuration {
+                action = .flying
                 actionTimer = 0
-                stateDuration = 2.6 + Double(nextRandomUnit()) * 2.0
-            } else {
-                waypoint = pickClearWaypoint(pockets: pockets, fallback: home, avoidNear: pos)
+                if !encroached && !isEnergetic && !ledges.isEmpty && nextRandomUnit() < 0.35 {
+                    let idx = Int(nextRandomUnit() * CGFloat(ledges.count)) % ledges.count
+                    let ld = ledges[idx]
+                    let px = ld.minOriginX + (ld.maxOriginX - ld.minOriginX) * (0.25 + nextRandomUnit() * 0.5)
+                    perchTarget = NSPoint(x: px, y: ld.surfaceOriginY)
+                    action = .perching
+                    stateDuration = 5.5 + Double(nextRandomUnit()) * 4.0
+                } else {
+                    waypoint = pickClearWaypoint(pockets: pockets, fallback: home, avoidNear: pos)
+                }
             }
+            let gentleHover = sin(simTime * (isEnergetic ? 2.6 : 1.7)) * 2.4
+            return HabitatFramePose(
+                localOrigin: floorPoint(clampLocal(pos, paneSize: paneSize, petSize: petSize)),
+                alpha: 1.0,
+                flipX: flipX,
+                tiltDegrees: 0,
+                bobOffsetY: gentleHover,
+                scaleMultiplier: 1.0,
+                action: .resting,
+                fx: .none,
+                ghostFade: false
+            )
+        }
+
+        // 3. Gentle drift to the next clear hovering pocket (slow, soothing glide).
+        action = .flying
+        if waypoint == nil || (terrain?.collidesWithText(origin: waypoint!) == true) {
+            waypoint = pickClearWaypoint(pockets: pockets, fallback: home, avoidNear: pos)
+        }
+        if let wp = waypoint, hypot(wp.x - pos.x, wp.y - pos.y) < 16 {
+            vel = .zero
+            action = .resting
+            actionTimer = 0
+            stateDuration = isEnergetic ? (4.5 + Double(nextRandomUnit()) * 3.5) : (7.5 + Double(nextRandomUnit()) * 6.0)
+            return HabitatFramePose(
+                localOrigin: floorPoint(clampLocal(pos, paneSize: paneSize, petSize: petSize)),
+                alpha: 1.0,
+                flipX: flipX,
+                tiltDegrees: 0,
+                bobOffsetY: sin(simTime * 1.7) * 2.4,
+                scaleMultiplier: 1.0,
+                action: .resting,
+                fx: .none,
+                ghostFade: false
+            )
         }
 
         let target = waypoint ?? home
         let dx = target.x - pos.x
         let dy = target.y - pos.y
         let dist = max(1, hypot(dx, dy))
-        let cruiseSpeed: CGFloat = isEnergetic ? 92.0 : 54.0
+        let cruiseSpeed: CGFloat = isEnergetic ? 46.0 : 28.0
         let desiredVX = (dx / dist) * cruiseSpeed
         let desiredVY = (dy / dist) * cruiseSpeed
-        vel.dx = lerpScalar(vel.dx, desiredVX, min(1, CGFloat(dt * 3.5)))
-        vel.dy = lerpScalar(vel.dy, desiredVY, min(1, CGFloat(dt * 3.5)))
+        vel.dx = lerpScalar(vel.dx, desiredVX, min(1, CGFloat(dt * 2.6)))
+        vel.dy = lerpScalar(vel.dy, desiredVY, min(1, CGFloat(dt * 2.6)))
         pos.x += vel.dx * CGFloat(dt)
         pos.y += vel.dy * CGFloat(dt)
         pos = clampLocal(pos, paneSize: paneSize, petSize: petSize)
 
-        if abs(vel.dx) > 6 { flipX = (vel.dx < 0) }
-        let bank = min(10, max(-10, -vel.dx * 0.11))
-        let wingBob = sin(simTime * (isEnergetic ? 6.5 : 3.8)) * (isEnergetic ? 4.5 : 4.0)
+        if abs(vel.dx) > 5 { flipX = (vel.dx < 0) }
+        let bank = min(6, max(-6, -vel.dx * 0.10))
+        let wingBob = sin(simTime * (isEnergetic ? 3.2 : 2.1)) * 2.8
 
         return HabitatFramePose(
             localOrigin: floorPoint(pos),
@@ -892,33 +930,60 @@ final class HabitatPhysicsEngine {
         )
     }
 
-    // MARK: - 3. SWIMMER (Terminal as Ocean / River — Fluid Aquatic Cruise + Bubbles!)
+    // MARK: - 3. SWIMMER (Terminal as Ocean / River — Serene Aquatic Cruise + Calm Float)
 
     private func stepSwimmer(dt: TimeInterval, home: NSPoint, buddyState: BuddyState) -> HabitatFramePose {
         let isEnergetic = (buddyState == .working || buddyState == .subagentsRunning)
         let pockets = terrain?.voidPockets ?? []
-        action = .swimming
+        actionTimer += dt
 
-        if waypoint == nil || hypot((waypoint!.x - pos.x), (waypoint!.y - pos.y)) < 22 || (terrain?.collidesWithText(origin: waypoint!) == true) {
+        if action == .resting {
+            let encroached = terrain?.collidesWithText(origin: pos) == true
+            if encroached || actionTimer >= stateDuration {
+                action = .swimming
+                actionTimer = 0
+                waypoint = pickClearWaypoint(pockets: pockets, fallback: home, avoidNear: pos)
+            }
+            return HabitatFramePose(
+                localOrigin: floorPoint(clampLocal(pos, paneSize: paneSize, petSize: petSize)),
+                alpha: 0.96,
+                flipX: flipX,
+                tiltDegrees: 0,
+                bobOffsetY: sin(simTime * 1.5) * 3.0,
+                scaleMultiplier: 1.0,
+                action: .resting,
+                fx: .bubbles(phase: simTime * 0.6),
+                ghostFade: false
+            )
+        }
+
+        action = .swimming
+        if waypoint == nil || (terrain?.collidesWithText(origin: waypoint!) == true) {
             waypoint = pickClearWaypoint(pockets: pockets, fallback: home, avoidNear: pos)
+        }
+        if let wp = waypoint, hypot(wp.x - pos.x, wp.y - pos.y) < 20 {
+            vel = .zero
+            action = .resting
+            actionTimer = 0
+            stateDuration = isEnergetic ? (4.0 + Double(nextRandomUnit()) * 3.0) : (6.5 + Double(nextRandomUnit()) * 5.0)
         }
 
         let target = waypoint ?? home
         let dx = target.x - pos.x
         let dy = target.y - pos.y
         let dist = max(1, hypot(dx, dy))
-        let swimSpeed: CGFloat = isEnergetic ? 68.0 : 38.0
+        let swimSpeed: CGFloat = isEnergetic ? 44.0 : 24.0
         let desiredVX = (dx / dist) * swimSpeed
-        let desiredVY = (dy / dist) * swimSpeed + CGFloat(cos(simTime * 2.1)) * 14.0
-        vel.dx = lerpScalar(vel.dx, desiredVX, min(1, CGFloat(dt * 2.4)))
-        vel.dy = lerpScalar(vel.dy, desiredVY, min(1, CGFloat(dt * 2.4)))
+        let desiredVY = (dy / dist) * swimSpeed + CGFloat(cos(simTime * 1.5)) * 7.0
+        vel.dx = lerpScalar(vel.dx, desiredVX, min(1, CGFloat(dt * 2.0)))
+        vel.dy = lerpScalar(vel.dy, desiredVY, min(1, CGFloat(dt * 2.0)))
         pos.x += vel.dx * CGFloat(dt)
         pos.y += vel.dy * CGFloat(dt)
         pos = clampLocal(pos, paneSize: paneSize, petSize: petSize)
 
-        if abs(vel.dx) > 5 { flipX = (vel.dx < 0) }
-        let pitch = min(13, max(-13, vel.dy * 0.18 * (flipX ? -1 : 1)))
-        let waveBob = sin(simTime * 2.4) * 6.5
+        if abs(vel.dx) > 4 { flipX = (vel.dx < 0) }
+        let pitch = min(8, max(-8, vel.dy * 0.14 * (flipX ? -1 : 1)))
+        let waveBob = sin(simTime * 1.7) * 3.5
 
         return HabitatFramePose(
             localOrigin: floorPoint(pos),
@@ -928,7 +993,7 @@ final class HabitatPhysicsEngine {
             bobOffsetY: waveBob,
             scaleMultiplier: 1.0,
             action: .swimming,
-            fx: .bubbles(phase: simTime),
+            fx: .bubbles(phase: simTime * 0.7),
             ghostFade: false
         )
     }
@@ -972,14 +1037,14 @@ final class HabitatPhysicsEngine {
                 phaseProgress = 0
                 action = .resting
                 actionTimer = 0
-                stateDuration = isEnergetic ? (3.5 + Double(nextRandomUnit()) * 3.0) : (6.0 + Double(nextRandomUnit()) * 4.5)
+                stateDuration = isEnergetic ? (6.5 + Double(nextRandomUnit()) * 4.5) : (10.5 + Double(nextRandomUnit()) * 6.0)
             }
             return HabitatFramePose(
                 localOrigin: floorPoint(pos),
                 alpha: alpha,
                 flipX: flipX,
                 tiltDegrees: 0,
-                bobOffsetY: sin(simTime * 4.0) * 3.5,
+                bobOffsetY: sin(simTime * 2.6) * 2.5,
                 scaleMultiplier: 1.0,
                 action: .phasingIn,
                 fx: .glitchScan(intensity: 1.0 - alpha + 0.2, phase: simTime),
@@ -997,11 +1062,11 @@ final class HabitatPhysicsEngine {
                 flipX = (dest.x < pos.x)
             } else {
                 actionTimer = 0
-                stateDuration = 5.0 + Double(nextRandomUnit()) * 3.0
+                stateDuration = 9.0 + Double(nextRandomUnit()) * 5.0
             }
         }
 
-        let levitate = sin(simTime * 2.6) * 5.0
+        let levitate = sin(simTime * 1.6) * 3.0
         let shimmerAlpha: CGFloat = collidingNow ? 0.28 : (0.90 + CGFloat(sin(simTime * 1.9)) * 0.10)
         return HabitatFramePose(
             localOrigin: floorPoint(clampLocal(pos, paneSize: paneSize, petSize: petSize)),
