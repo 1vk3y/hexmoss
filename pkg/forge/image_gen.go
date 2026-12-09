@@ -318,18 +318,45 @@ func GenerateSpriteSheetBytes(ctx context.Context, cfg ForgeConfig, prompt strin
 	}
 }
 
-// resolveGeminiEndpoint chooses Vertex AI Express Mode automatically for `AQ.*`
-// API keys (unless the user explicitly provided a custom base URL) and NEVER
-// embeds the API key into the URL query string.
-func resolveGeminiEndpoint(baseURL string, customBase bool, model, action, apiKey string) string {
+// resolveGeminiEndpoints builds ordered candidate endpoints for Gemini API keys.
+// New Google AI Studio keys AND Vertex AI Express keys can both carry an `AQ.`
+// prefix, so we always try the primary Gemini Developer API first and only fall
+// back to Vertex AI Express Mode when an `AQ.` key is rejected on the primary
+// endpoint (and never embed the API key in the URL query string).
+func resolveGeminiEndpoints(baseURL string, customBase bool, model, action, apiKey string) []string {
+	primary := fmt.Sprintf("%s/models/%s:%s", strings.TrimRight(baseURL, "/"), model, action)
 	if !customBase && strings.HasPrefix(strings.TrimSpace(apiKey), "AQ.") {
-		return fmt.Sprintf("https://aiplatform.googleapis.com/v1/publishers/google/models/%s:%s", model, action)
+		vertexExpress := fmt.Sprintf("https://aiplatform.googleapis.com/v1/publishers/google/models/%s:%s", model, action)
+		return []string{primary, vertexExpress}
 	}
-	return fmt.Sprintf("%s/models/%s:%s", strings.TrimRight(baseURL, "/"), model, action)
+	return []string{primary}
+}
+
+func postGeminiWithFallback(ctx context.Context, client *http.Client, endpoints []string, apiKey string, payload interface{}) ([]byte, error) {
+	headers := map[string]string{
+		"x-goog-api-key": apiKey,
+	}
+	var lastErr error
+	for idx, ep := range endpoints {
+		body, err := postJSONAndRead(ctx, client, ep, headers, payload)
+		if err == nil {
+			return body, nil
+		}
+		lastErr = err
+		// Retry secondary endpoint (Vertex AI Express) only on auth/service mismatch errors.
+		if idx+1 < len(endpoints) {
+			msg := err.Error()
+			if strings.Contains(msg, "HTTP 400") || strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403") {
+				continue
+			}
+		}
+		break
+	}
+	return nil, lastErr
 }
 
 func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, baseURL string, customBase bool, model, apiKey, prompt string) ([]byte, string, error) {
-	endpoint := resolveGeminiEndpoint(baseURL, customBase, model, "generateContent", apiKey)
+	endpoints := resolveGeminiEndpoints(baseURL, customBase, model, "generateContent", apiKey)
 	payload := map[string]interface{}{
 		"contents": []map[string]interface{}{
 			{
@@ -346,10 +373,7 @@ func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, ba
 			},
 		},
 	}
-	headers := map[string]string{
-		"x-goog-api-key": apiKey,
-	}
-	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
+	bodyBytes, err := postGeminiWithFallback(ctx, client, endpoints, apiKey, payload)
 	if err != nil {
 		return nil, "", err
 	}
@@ -395,7 +419,7 @@ func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, ba
 }
 
 func callGeminiImagenPredict(ctx context.Context, client *http.Client, baseURL string, customBase bool, model, apiKey, prompt string) ([]byte, string, error) {
-	endpoint := resolveGeminiEndpoint(baseURL, customBase, model, "predict", apiKey)
+	endpoints := resolveGeminiEndpoints(baseURL, customBase, model, "predict", apiKey)
 	payload := map[string]interface{}{
 		"instances": []map[string]string{
 			{"prompt": prompt},
@@ -405,10 +429,7 @@ func callGeminiImagenPredict(ctx context.Context, client *http.Client, baseURL s
 			"aspectRatio": "16:9",
 		},
 	}
-	headers := map[string]string{
-		"x-goog-api-key": apiKey,
-	}
-	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
+	bodyBytes, err := postGeminiWithFallback(ctx, client, endpoints, apiKey, payload)
 	if err != nil {
 		return nil, "", err
 	}

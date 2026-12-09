@@ -540,7 +540,7 @@ func callAnthropic(ctx context.Context, client *http.Client, cfg ForgeConfig, ap
 }
 
 func callGemini(ctx context.Context, client *http.Client, cfg ForgeConfig, apiKey string, messages []llmMessage) (string, error) {
-	endpoint := resolveGeminiEndpoint(cfg.EffectiveBaseURL(), strings.TrimSpace(cfg.BaseURL) != "", cfg.EffectiveModel(), "generateContent", apiKey)
+	endpoints := resolveGeminiEndpoints(cfg.EffectiveBaseURL(), strings.TrimSpace(cfg.BaseURL) != "", cfg.EffectiveModel(), "generateContent", apiKey)
 	var sysText string
 	var contents []map[string]interface{}
 	for _, m := range messages {
@@ -569,24 +569,9 @@ func callGemini(ctx context.Context, client *http.Client, cfg ForgeConfig, apiKe
 			"parts": []map[string]string{{"text": sysText}},
 		}
 	}
-	raw, _ := json.Marshal(reqBody)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	body, err := postGeminiWithFallback(ctx, client, endpoints, apiKey, reqBody)
 	if err != nil {
 		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", apiKey)
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("HTTP %d from Gemini: %s", resp.StatusCode, truncateStr(string(body), 300))
 	}
 	var parsed struct {
 		Candidates []struct {

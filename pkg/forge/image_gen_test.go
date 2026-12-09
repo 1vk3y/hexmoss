@@ -260,19 +260,23 @@ func TestGenerateSpriteSheetBytesOpenAIAndOpenRouterAndImagen(t *testing.T) {
 }
 
 func TestVertexExpressAutoRoutingAndPACProxyParsing(t *testing.T) {
-	// 1. Vertex AI Express Mode (AQ.* keys) auto-routes to aiplatform.googleapis.com without ?key= in URL
-	epVertex := resolveGeminiEndpoint("https://generativelanguage.googleapis.com/v1beta", false, "gemini-2.5-flash-image", "generateContent", "AQ.exampleExpressKey")
-	if epVertex != "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-image:generateContent" {
-		t.Fatalf("expected Vertex Express endpoint, got %q", epVertex)
+	// 1. AQ.* keys try Gemini Developer API first (new AI Studio AQ.* keys), then fall back to Vertex Express Mode
+	epsAQ := resolveGeminiEndpoints("https://generativelanguage.googleapis.com/v1beta", false, "gemini-2.5-flash-image", "generateContent", "AQ.exampleKey")
+	if len(epsAQ) != 2 ||
+		epsAQ[0] != "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent" ||
+		epsAQ[1] != "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-image:generateContent" {
+		t.Fatalf("unexpected AQ.* endpoints: %v", epsAQ)
 	}
-	if strings.Contains(epVertex, "AQ.") || strings.Contains(epVertex, "key=") {
-		t.Fatalf("endpoint must never expose API key: %q", epVertex)
+	for _, ep := range epsAQ {
+		if strings.Contains(ep, "AQ.") || strings.Contains(ep, "key=") {
+			t.Fatalf("endpoint must never expose API key: %q", ep)
+		}
 	}
 
-	// 2. Standard AI Studio keys stay on generativelanguage.googleapis.com
-	epDev := resolveGeminiEndpoint("https://generativelanguage.googleapis.com/v1beta", false, "gemini-2.5-flash-image", "generateContent", "AIzaFakeKey")
-	if epDev != "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent" {
-		t.Fatalf("expected Gemini Dev API endpoint, got %q", epDev)
+	// 2. Standard AI Studio keys use Gemini Dev API only
+	epsDev := resolveGeminiEndpoints("https://generativelanguage.googleapis.com/v1beta", false, "gemini-2.5-flash-image", "generateContent", "AIzaFakeKey")
+	if len(epsDev) != 1 || epsDev[0] != "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent" {
+		t.Fatalf("expected Gemini Dev API endpoint, got %v", epsDev)
 	}
 
 	// 3. PAC directive parsing (SOCKS5 and HTTP PROXY)
