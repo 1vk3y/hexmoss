@@ -102,7 +102,7 @@ func (m *configTUIModel) stepCurrent(dir int) {
 	case "speed":
 		nextVal = cycleList([]string{"fast", "medium", "slow", "off"}, curVal, dir)
 	case "locale":
-		nextVal = cycleList([]string{"bilingual", "zh", "en"}, curVal, dir)
+		nextVal = cycleList([]string{"zh", "en"}, curVal, dir)
 	case "terminal_only", "occlusion_sync", "avoid_text", "click_through", "pop_out_urgent", "always_show_pill":
 		if curVal == "true" {
 			nextVal = "false"

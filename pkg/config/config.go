@@ -30,7 +30,7 @@ type Config struct {
 	AlwaysShowPill    bool     `json:"always_show_pill"`    // false: reveal status pill on hover/urgent only
 	Scale             string   `json:"scale"`               // small | medium | large
 	Speed             string   `json:"speed"`               // fast | medium | slow | off
-	Locale            string   `json:"locale"`              // bilingual | zh | en
+	Locale            string   `json:"locale"`              // zh | en
 	AnchorInsetRight  float64  `json:"anchor_inset_right"`  // right margin inside terminal window/pane (pt)
 	AnchorInsetBottom float64  `json:"anchor_inset_bottom"` // bottom inset above statusLine/prompt (pt)
 	FloatingX         *float64 `json:"floating_x,omitempty"`
@@ -59,7 +59,7 @@ func DefaultConfig() Config {
 		AlwaysShowPill:    false,
 		Scale:             "medium",
 		Speed:             "medium",
-		Locale:            "bilingual",
+		Locale:            "zh",
 		AnchorInsetRight:  24,
 		AnchorInsetBottom: 78,
 	}
@@ -78,9 +78,9 @@ func AllKeySpecs() []KeySpec {
 		{Key: "always_show_pill", Default: "false", Allowed: "true | false", Description: "常驻底部状态胶囊 / Keep status pill visible without hover"},
 		{Key: "scale", Default: "medium", Allowed: "small | medium | large", Description: "像素尺寸 / Sprite display scale"},
 		{Key: "speed", Default: "medium", Allowed: "fast | medium | slow | off", Description: "动画速度 / Animation cadence (off = reduced motion)"},
-		{Key: "locale", Default: "bilingual", Allowed: "bilingual | zh | en", Description: "界面语言对照模式 / UI language display mode"},
-		{Key: "anchor_inset_right", Default: "24", Allowed: "0..400", Description: "贴附右边距 (pt) / Right inset inside terminal"},
-		{Key: "anchor_inset_bottom", Default: "78", Allowed: "0..600", Description: "贴附底边距 (pt) / Bottom inset above statusLine"},
+		{Key: "locale", Default: "zh", Allowed: "zh | en", Description: "菜单界面语言 / Menu UI language"},
+		{Key: "anchor_inset_right", Default: "24", Allowed: "0..2000", Description: "贴附右边距 (pt) / Right inset inside terminal"},
+		{Key: "anchor_inset_bottom", Default: "78", Allowed: "0..2000", Description: "贴附底边距 (pt) / Bottom inset above statusLine"},
 	}
 }
 
@@ -157,15 +157,15 @@ func (c *Config) Normalize() {
 		c.Speed = def.Speed
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Locale)) {
-	case "bilingual", "zh", "en":
+	case "zh", "en":
 		c.Locale = strings.ToLower(strings.TrimSpace(c.Locale))
 	default:
 		c.Locale = def.Locale
 	}
-	if c.AnchorInsetRight < 0 || c.AnchorInsetRight > 400 {
+	if c.AnchorInsetRight < 0 || c.AnchorInsetRight > 2000 {
 		c.AnchorInsetRight = def.AnchorInsetRight
 	}
-	if c.AnchorInsetBottom < 0 || c.AnchorInsetBottom > 600 {
+	if c.AnchorInsetBottom < 0 || c.AnchorInsetBottom > 2000 {
 		c.AnchorInsetBottom = def.AnchorInsetBottom
 	}
 }
@@ -270,20 +270,23 @@ func (c *Config) Set(key, rawValue string) error {
 		c.Speed = s
 	case "locale":
 		s := strings.ToLower(val)
-		if s != "bilingual" && s != "zh" && s != "en" {
-			return fmt.Errorf("invalid locale %q (expected bilingual, zh, or en)", rawValue)
+		if s == "bilingual" {
+			s = "zh"
+		}
+		if s != "zh" && s != "en" {
+			return fmt.Errorf("invalid locale %q (expected zh or en)", rawValue)
 		}
 		c.Locale = s
 	case "anchor_inset_right":
 		n, err := strconv.ParseFloat(val, 64)
-		if err != nil || n < 0 || n > 400 {
-			return fmt.Errorf("invalid anchor_inset_right %q (expected 0..400)", rawValue)
+		if err != nil || n < 0 || n > 2000 {
+			return fmt.Errorf("invalid anchor_inset_right %q (expected 0..2000)", rawValue)
 		}
 		c.AnchorInsetRight = n
 	case "anchor_inset_bottom":
 		n, err := strconv.ParseFloat(val, 64)
-		if err != nil || n < 0 || n > 600 {
-			return fmt.Errorf("invalid anchor_inset_bottom %q (expected 0..600)", rawValue)
+		if err != nil || n < 0 || n > 2000 {
+			return fmt.Errorf("invalid anchor_inset_bottom %q (expected 0..2000)", rawValue)
 		}
 		c.AnchorInsetBottom = n
 	default:

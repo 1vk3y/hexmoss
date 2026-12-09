@@ -3,6 +3,18 @@ import CoreGraphics
 import Darwin
 import Foundation
 
+enum UILocale: String, CaseIterable {
+    case zh
+    case en
+
+    var displayName: String {
+        switch self {
+        case .zh: return "简体中文"
+        case .en: return "English"
+        }
+    }
+}
+
 enum BuddyState: String, CaseIterable {
     case idle
     case working
@@ -30,13 +42,18 @@ enum BuddyState: String, CaseIterable {
         }
     }
 
-    var menuTitle: String {
-        switch self {
-        case .idle: return "· 空闲 (idle)"
-        case .working: return "✦ 工作中 (working)"
-        case .subagentsRunning: return "⚡ 子代理并行 (subagents)"
-        case .waitingApproval: return "◈ 等待审批 (approval?)"
-        case .error: return "✕ 出错 (error!)"
+    func menuTitle(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.idle, .zh): return "· 空闲"
+        case (.working, .zh): return "✦ 工作中"
+        case (.subagentsRunning, .zh): return "⚡ 子代理并行"
+        case (.waitingApproval, .zh): return "◈ 等待审批"
+        case (.error, .zh): return "✕ 出错"
+        case (.idle, .en): return "· Idle"
+        case (.working, .en): return "✦ Working"
+        case (.subagentsRunning, .en): return "⚡ Subagents"
+        case (.waitingApproval, .en): return "◈ Approval?"
+        case (.error, .en): return "✕ Error"
         }
     }
 
@@ -80,12 +97,16 @@ enum SpeedMode: String, CaseIterable {
         }
     }
 
-    var title: String {
-        switch self {
-        case .fast: return "快 (Fast)"
-        case .medium: return "中 (Medium)"
-        case .slow: return "慢 (Slow)"
-        case .off: return "静止 (Off)"
+    func title(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.fast, .zh): return "快"
+        case (.medium, .zh): return "中"
+        case (.slow, .zh): return "慢"
+        case (.off, .zh): return "静止"
+        case (.fast, .en): return "Fast"
+        case (.medium, .en): return "Medium"
+        case (.slow, .en): return "Slow"
+        case (.off, .en): return "Off (Static)"
         }
     }
 }
@@ -103,11 +124,14 @@ enum SpriteScale: Int, CaseIterable {
         }
     }
 
-    var title: String {
-        switch self {
-        case .small: return "小 / Small (88×64)"
-        case .medium: return "中 / Medium (110×80)"
-        case .large: return "大 / Large (132×96)"
+    func title(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.small, .zh): return "小 (88×64)"
+        case (.medium, .zh): return "中 (110×80)"
+        case (.large, .zh): return "大 (132×96)"
+        case (.small, .en): return "Small (88×64)"
+        case (.medium, .en): return "Medium (110×80)"
+        case (.large, .en): return "Large (132×96)"
         }
     }
 
@@ -134,10 +158,12 @@ enum PlacementMode: String, CaseIterable {
     case attached
     case floating
 
-    var title: String {
-        switch self {
-        case .attached: return "精准贴附在 Agent CLI 窗口/Pane 内"
-        case .floating: return "自由全局悬浮"
+    func title(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.attached, .zh): return "精准贴附在 Agent 窗口 / Pane 内"
+        case (.floating, .zh): return "自由全局悬浮"
+        case (.attached, .en): return "Dock inside Agent Terminal / Pane"
+        case (.floating, .en): return "Float Globally on Screen"
         }
     }
 }
@@ -147,11 +173,14 @@ enum WindowDockPreset: String, CaseIterable {
     case middleRight
     case topRight
 
-    var title: String {
-        switch self {
-        case .bottomRight: return "窗口右下空白处（避开底部栏）"
-        case .middleRight: return "窗口右侧居中"
-        case .topRight: return "窗口右上空白处"
+    func title(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.bottomRight, .zh): return "窗口右下空白处（避开底部栏）"
+        case (.middleRight, .zh): return "窗口右侧居中"
+        case (.topRight, .zh): return "窗口右上空白处"
+        case (.bottomRight, .en): return "Bottom-Right (above status bar)"
+        case (.middleRight, .en): return "Middle-Right"
+        case (.topRight, .en): return "Top-Right"
         }
     }
 }
@@ -162,12 +191,16 @@ enum ScreenCorner: String, CaseIterable {
     case bottomLeft
     case topLeft
 
-    var title: String {
-        switch self {
-        case .bottomRight: return "屏幕右下角"
-        case .topRight: return "屏幕右上角"
-        case .bottomLeft: return "屏幕左下角"
-        case .topLeft: return "屏幕左上角"
+    func title(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.bottomRight, .zh): return "屏幕右下角"
+        case (.topRight, .zh): return "屏幕右上角"
+        case (.bottomLeft, .zh): return "屏幕左下角"
+        case (.topLeft, .zh): return "屏幕左上角"
+        case (.bottomRight, .en): return "Bottom-Right Corner"
+        case (.topRight, .en): return "Top-Right Corner"
+        case (.bottomLeft, .en): return "Bottom-Left Corner"
+        case (.topLeft, .en): return "Top-Left Corner"
         }
     }
 }

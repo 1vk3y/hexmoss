@@ -15,7 +15,7 @@ struct NyxoConfig: Codable, Equatable {
     var alwaysShowPill: Bool = false
     var scale: String = "medium"             // small | medium | large
     var speed: String = "medium"             // fast | medium | slow | off
-    var locale: String = "bilingual"         // bilingual | zh | en
+    var locale: String = "zh"                // zh | en
     var anchorInsetRight: Double = 24
     var anchorInsetBottom: Double = 78
     var floatingX: Double?
@@ -77,6 +77,10 @@ struct NyxoConfig: Codable, Equatable {
 
     var speedMode: SpeedMode {
         SpeedMode(rawValue: speed) ?? .medium
+    }
+
+    var uiLocale: UILocale {
+        locale.lowercased() == "en" ? .en : .zh
     }
 }
 

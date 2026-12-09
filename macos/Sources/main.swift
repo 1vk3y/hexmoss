@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var activeThemeName: String = "astra"
     private var scale: SpriteScale = .medium
     private var speed: SpeedMode = .medium
+    private var uiLocale: UILocale = .zh
     private var placementMode: PlacementMode = .attached
     private var terminalOnly: Bool = true
     private var occlusionSync: Bool = true
@@ -146,6 +147,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func t(_ zh: String, _ en: String) -> String {
+        uiLocale == .en ? en : zh
+    }
+
     private func normalizeSpeciesSlug(_ raw: String) -> String {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "monster": return "astra"
@@ -168,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let themeChanged = (activeThemeName != resolvedSpecies)
         let scaleChanged = (scale != cfg.spriteScale)
         let speedChanged = (speed != cfg.speedMode)
+        let localeChanged = (uiLocale != cfg.uiLocale)
         let placementChanged = (placementMode != cfg.placementMode)
         let terminalOnlyChanged = (terminalOnly != cfg.terminalOnly)
         let occlusionChanged = (occlusionSync != cfg.occlusionSync)
@@ -180,6 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activeThemeName = resolvedSpecies
         scale = cfg.spriteScale
         speed = cfg.speedMode
+        uiLocale = cfg.uiLocale
         placementMode = cfg.placementMode
         terminalOnly = cfg.terminalOnly
         occlusionSync = cfg.occlusionSync
@@ -187,8 +194,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clickThrough = cfg.clickThrough
         popOutUrgent = cfg.popOutUrgent
         alwaysShowPill = cfg.alwaysShowPill
-        anchorInsetRight = CGFloat(max(0, min(600, cfg.anchorInsetRight)))
-        anchorInsetBottom = CGFloat(max(0, min(600, cfg.anchorInsetBottom)))
+        anchorInsetRight = CGFloat(max(0, min(2000, cfg.anchorInsetRight)))
+        anchorInsetBottom = CGFloat(max(0, min(2000, cfg.anchorInsetBottom)))
         floatingOriginX = cfg.floatingX
         floatingOriginY = cfg.floatingY
 
@@ -203,17 +210,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if fromExternal {
             if occlusionChanged {
-                showToast(occlusionSync ? "✓ 层级：同层自然遮挡" : "✓ 层级：悬浮置顶", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+                showToast(
+                    occlusionSync ? t("✓ 层级：同层自然遮挡", "✓ Layer: Occlusion Sync") : t("✓ 层级：悬浮置顶", "✓ Layer: Always on Top"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 2.2
+                )
             } else if placementChanged {
-                showToast(placementMode == .attached ? "✓ 模式：窗口贴附" : "✓ 模式：全局悬浮", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+                showToast(
+                    placementMode == .attached ? t("✓ 模式：窗口贴附", "✓ Mode: Terminal Dock") : t("✓ 模式：全局悬浮", "✓ Mode: Global Float"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 2.2
+                )
             } else if terminalOnlyChanged {
-                showToast(terminalOnly ? "✓ 仅 Agent 终端显示" : "✓ 全窗口保持显示", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+                showToast(
+                    terminalOnly ? t("✓ 仅 Agent 终端显示", "✓ Terminal Only: ON") : t("✓ 全窗口保持显示", "✓ Terminal Only: OFF"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 2.2
+                )
             } else if dodgeChanged {
-                showToast(textAvoidance ? "✓ 智能避让文字：开启" : "✓ 智能避让文字：关闭", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+                showToast(
+                    textAvoidance ? t("✓ 智能避让文字：开启", "✓ Avoid Text: ON") : t("✓ 智能避让文字：关闭", "✓ Avoid Text: OFF"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 2.2
+                )
             } else if clickThroughChanged {
-                showToast(clickThrough ? "✓ 点击穿透：开启 (按住⌥可抓取)" : "✓ 点击穿透：关闭", accent: NSColor(hex: "#FFD166")!, duration: 2.5)
+                showToast(
+                    clickThrough ? t("✓ 点击穿透：开启 (按住⌥可抓取)", "✓ Click-Through: ON (Hold ⌥ to grab)") : t("✓ 点击穿透：关闭", "✓ Click-Through: OFF"),
+                    accent: NSColor(hex: "#FFD166")!,
+                    duration: 2.5
+                )
+            } else if localeChanged {
+                showToast("✓ \(uiLocale.displayName)", accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
             } else if scaleChanged {
-                showToast("✓ 尺寸：\(scale.configKey)", accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
+                showToast(t("✓ 尺寸：\(scale.configKey)", "✓ Size: \(scale.configKey)"), accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
             }
         }
 
@@ -669,6 +698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.applyPlacementMode(.attached, forceFloating: shouldFloatAbove)
 
             let dodge = (textAvoidance && anchor.isITerm) ? activeTextDodge : nil
+            let effectiveRightInset = dodge?.insetRight ?? anchorInsetRight
             let effectiveBottomInset = dodge?.insetBottom ?? anchorInsetBottom
             let ghostFade = (dodge?.ghostFade == true) && !displayedState.isUrgent && !isPlayingEvolution
 
@@ -678,13 +708,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !isDragging {
                 let targetOrigin = panel.anchoredOrigin(
                     inside: anchor.anchorFrame,
-                    insetRight: anchorInsetRight,
+                    insetRight: effectiveRightInset,
                     insetBottom: effectiveBottomInset
                 )
                 if panel.frame.origin != targetOrigin {
                     if animateSlotGlide && panel.isVisible {
                         NSAnimationContext.runAnimationGroup { ctx in
-                            ctx.duration = 0.22
+                            ctx.duration = 0.28
                             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                             panel.animator().setFrameOrigin(targetOrigin)
                         }
@@ -823,18 +853,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 2. Live anchor status
         let statusLine: String
         if let anchor = currentAnchor, activeEvent != nil || isPreviewActive {
-            var line = "\(currentCaption()) · 贴附 \(anchor.ownerName)"
+            var line = "\(currentCaption()) · \(t("贴附", "Docked:")) \(anchor.ownerName)"
             if activeTextDodge?.ghostFade == true {
-                line += " (满屏避让淡出)"
+                line += t(" (满屏淡出穿透)", " (Ghost-Fade)")
+            } else if activeTextDodge?.slidHorizontally == true {
+                line += t(" (已水平滑离文字)", " (Glided Right)")
             } else if let slot = activeTextDodge?.slotIndex, slot > 0 {
-                line += " (智能避让·槽位 \(slot + 1))"
+                line += t(" (已上下滑离·槽位 \(slot + 1))", " (Dodged · Slot \(slot + 1))")
             }
             statusLine = line
         } else if placementMode == .attached && terminalOnly {
             let count = allLiveSessions.count
             statusLine = count > 0
-                ? "○ 当前窗口/Tab 未开启 Agent CLI（后台存活 \(count) 个会话）"
-                : "○ 等待 Agent CLI 启动..."
+                ? t("○ 当前窗口/Tab 未开启 Agent CLI（后台存活 \(count) 个会话）", "○ No Agent CLI in active tab (\(count) live in background)")
+                : t("○ 等待 Agent CLI 启动...", "○ Waiting for Agent CLI...")
         } else {
             statusLine = currentCaption()
         }
@@ -843,30 +875,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(statusItemRow)
 
         if tracker.itermStatus == .denied {
-            let warn = NSMenuItem(title: "⚠ iTerm2 Tab 识别未授权（点此重试）", action: #selector(retryITermPermission), keyEquivalent: "")
+            let warn = NSMenuItem(
+                title: t("⚠ iTerm2 Tab 识别未授权（点此重试）", "⚠ iTerm2 Automation Denied (Click to Retry)"),
+                action: #selector(retryITermPermission),
+                keyEquivalent: ""
+            )
             warn.target = self
             menu.addItem(warn)
         }
         menu.addItem(.separator())
 
         // 3. Atlas & Achievements Submenu
-        let atlasMenuRoot = NSMenuItem(title: "图鉴与成长 / Atlas", action: nil, keyEquivalent: "")
+        let atlasMenuRoot = NSMenuItem(title: t("图鉴与成长", "Atlas & Growth"), action: nil, keyEquivalent: "")
         let atlasMenu = NSMenu()
 
         let turns = growthProfile?.totalTurns ?? 0
         let tools = growthProfile?.totalTools ?? 0
         let subs = growthProfile?.totalSubagentRuns ?? 0
         let streak = growthProfile?.streakDays ?? 0
-        let statsRow = NSMenuItem(title: "轮次 \(turns) · 工具 \(tools) · 协作 \(subs) · 连击 \(streak) 天", action: nil, keyEquivalent: "")
+        let statsRow = NSMenuItem(
+            title: t("轮次 \(turns) · 工具 \(tools) · 协作 \(subs) · 连击 \(streak) 天", "Turns \(turns) · Tools \(tools) · Swarm \(subs) · \(streak)d Streak"),
+            action: nil,
+            keyEquivalent: ""
+        )
         statsRow.isEnabled = false
         atlasMenu.addItem(statsRow)
 
-        let lockItem = NSMenuItem(title: "定形锁 / Lock（暂不进化）", action: #selector(toggleFormLock), keyEquivalent: "")
+        let lockItem = NSMenuItem(title: t("定形锁（暂不进化）", "Form Lock (Pause Evolution)"), action: #selector(toggleFormLock), keyEquivalent: "")
         lockItem.target = self
         lockItem.state = sp.isLocked ? .on : .off
         atlasMenu.addItem(lockItem)
 
-        let evoDemoItem = NSMenuItem(title: "✨ 演示进化闪光演出 / Preview Evolution", action: #selector(triggerDemoEvolutionFlash), keyEquivalent: "")
+        let evoDemoItem = NSMenuItem(title: t("✨ 演示进化闪光演出", "✨ Preview Evolution Flash"), action: #selector(triggerDemoEvolutionFlash), keyEquivalent: "")
         evoDemoItem.target = self
         atlasMenu.addItem(evoDemoItem)
         atlasMenu.addItem(.separator())
@@ -876,7 +916,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let prog = growthProfile?.progress(for: th.name)
             return acc + th.stages.filter { prog?.hasUnlocked(stage: $0.stage) ?? ($0.stage == 1) }.count
         }
-        let atlasHeader = NSMenuItem(title: "图鉴收集 / Atlas：\(unlockedForms) / \(totalForms) 形态已解锁（点击切换/预览）", action: nil, keyEquivalent: "")
+        let atlasHeader = NSMenuItem(
+            title: t("图鉴收集：\(unlockedForms) / \(totalForms) 形态已解锁（点击切换/预览）", "Atlas: \(unlockedForms) / \(totalForms) forms unlocked (click to switch/preview)"),
+            action: nil,
+            keyEquivalent: ""
+        )
         atlasHeader.isEnabled = false
         atlasMenu.addItem(atlasHeader)
 
@@ -886,7 +930,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for st in th.stages {
                 let unlocked = prog?.hasUnlocked(stage: st.stage) ?? (st.stage == 1)
                 let mark = unlocked ? "★" : "🔒"
-                let req = unlocked ? "已解锁" : "Lv.\(st.minLevel)解锁 · 预览"
+                let req = unlocked
+                    ? t("已解锁", "Unlocked")
+                    : t("Lv.\(st.minLevel)解锁 · 预览", "Lv.\(st.minLevel) · Preview")
                 let mi = NSMenuItem(
                     title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)]",
                     action: #selector(selectAtlasForm(_:)),
@@ -902,12 +948,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         atlasMenu.addItem(.separator())
 
         let unlockedAchMap = growthProfile?.achievements ?? [:]
-        let achRoot = NSMenuItem(title: "成就清单 / Achievements (\(unlockedAchMap.count) / \(AchievementCatalog.all.count))", action: nil, keyEquivalent: "")
+        let achRoot = NSMenuItem(
+            title: t("成就清单 (\(unlockedAchMap.count) / \(AchievementCatalog.all.count))", "Achievements (\(unlockedAchMap.count) / \(AchievementCatalog.all.count))"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let achMenu = NSMenu()
         for a in AchievementCatalog.all {
             let got = unlockedAchMap[a.id] != nil
             let prefix = got ? "🏆" : "○"
-            let mi = NSMenuItem(title: "\(prefix) \(a.title) (\(a.name))  +\(a.rewardXP) XP", action: nil, keyEquivalent: "")
+            let achLabel = uiLocale == .en ? a.name : a.title
+            let mi = NSMenuItem(title: "\(prefix) \(achLabel)  +\(a.rewardXP) XP", action: nil, keyEquivalent: "")
             mi.isEnabled = false
             achMenu.addItem(mi)
         }
@@ -918,10 +969,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(atlasMenuRoot)
 
         // 4. Placement mode & dock presets
-        let modeItem = NSMenuItem(title: "显示模式 / Placement", action: nil, keyEquivalent: "")
+        let modeItem = NSMenuItem(title: t("显示模式", "Placement"), action: nil, keyEquivalent: "")
         let modeMenu = NSMenu()
         for pm in PlacementMode.allCases {
-            let mi = NSMenuItem(title: pm.title, action: #selector(selectPlacementMode(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: pm.title(for: uiLocale), action: #selector(selectPlacementMode(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = pm.rawValue
             mi.state = (pm == placementMode) ? .on : .off
@@ -930,18 +981,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         modeItem.submenu = modeMenu
         menu.addItem(modeItem)
 
-        let posItem = NSMenuItem(title: placementMode == .attached ? "窗口内贴附位置 / Dock" : "快速移位 / Corner", action: nil, keyEquivalent: "")
+        let posItem = NSMenuItem(
+            title: placementMode == .attached ? t("窗口内贴附位置", "Dock Position") : t("快速移位", "Snap to Corner"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let posMenu = NSMenu()
         if placementMode == .attached {
             for preset in WindowDockPreset.allCases {
-                let mi = NSMenuItem(title: preset.title, action: #selector(selectWindowDockPreset(_:)), keyEquivalent: "")
+                let mi = NSMenuItem(title: preset.title(for: uiLocale), action: #selector(selectWindowDockPreset(_:)), keyEquivalent: "")
                 mi.target = self
                 mi.representedObject = preset.rawValue
                 posMenu.addItem(mi)
             }
         } else {
             for corner in ScreenCorner.allCases {
-                let mi = NSMenuItem(title: corner.title, action: #selector(snapCorner(_:)), keyEquivalent: "")
+                let mi = NSMenuItem(title: corner.title(for: uiLocale), action: #selector(snapCorner(_:)), keyEquivalent: "")
                 mi.target = self
                 mi.representedObject = corner.rawValue
                 posMenu.addItem(mi)
@@ -951,10 +1006,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(posItem)
 
         // 5. Species / Size / Speed
-        let themeItem = NSMenuItem(title: "物种 / Species", action: nil, keyEquivalent: "")
+        let themeItem = NSMenuItem(title: t("物种", "Species"), action: nil, keyEquivalent: "")
         let themeMenu = NSMenu()
         for t in themes {
-            let suffix = t.isCustom ? " [自定义包]" : ""
+            let suffix = t.isCustom ? self.t(" [自定义包]", " [Custom]") : ""
             let prog = growthProfile?.progress(for: t.name)
             let lvStr = "Lv.\(prog?.level ?? 1)"
             let mi = NSMenuItem(
@@ -968,16 +1023,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             themeMenu.addItem(mi)
         }
         themeMenu.addItem(.separator())
-        let reloadThemes = NSMenuItem(title: "重新加载本地 JSON 图鉴包 / Reload Packs", action: #selector(reloadCustomThemes), keyEquivalent: "r")
+        let reloadThemes = NSMenuItem(title: t("重新加载本地 JSON 图鉴包", "Reload Local JSON Packs"), action: #selector(reloadCustomThemes), keyEquivalent: "r")
         reloadThemes.target = self
         themeMenu.addItem(reloadThemes)
         themeItem.submenu = themeMenu
         menu.addItem(themeItem)
 
-        let sizeItem = NSMenuItem(title: "尺寸 / Size", action: nil, keyEquivalent: "")
+        let sizeItem = NSMenuItem(title: t("尺寸", "Size"), action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
         for sc in SpriteScale.allCases {
-            let mi = NSMenuItem(title: sc.title, action: #selector(selectScale(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: sc.title(for: uiLocale), action: #selector(selectScale(_:)), keyEquivalent: "")
             mi.target = self
             mi.tag = sc.rawValue
             mi.state = (sc == scale) ? .on : .off
@@ -986,10 +1041,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
 
-        let speedItem = NSMenuItem(title: "动画速度 / Speed", action: nil, keyEquivalent: "")
+        let speedItem = NSMenuItem(title: t("动画速度", "Animation Speed"), action: nil, keyEquivalent: "")
         let speedMenu = NSMenu()
         for spMode in SpeedMode.allCases {
-            let mi = NSMenuItem(title: spMode.title, action: #selector(selectSpeed(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: spMode.title(for: uiLocale), action: #selector(selectSpeed(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = spMode.rawValue
             mi.state = (spMode == speed) ? .on : .off
@@ -1001,52 +1056,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         // 6. Unified behavior switches (2-way synced with ~/.config/nyxo/config.json)
-        let termOnlyItem = NSMenuItem(title: "仅在终端窗口显示 / Terminal Only", action: #selector(toggleTerminalOnly), keyEquivalent: "")
+        let termOnlyItem = NSMenuItem(title: t("仅在终端窗口显示", "Terminal Only"), action: #selector(toggleTerminalOnly), keyEquivalent: "")
         termOnlyItem.target = self
         termOnlyItem.state = terminalOnly ? .on : .off
         menu.addItem(termOnlyItem)
 
-        let occSyncItem = NSMenuItem(title: "智能遮挡层次同步 / Occlusion Sync", action: #selector(toggleOcclusionSync), keyEquivalent: "")
+        let occSyncItem = NSMenuItem(title: t("智能遮挡层次同步", "Occlusion Sync"), action: #selector(toggleOcclusionSync), keyEquivalent: "")
         occSyncItem.target = self
         occSyncItem.state = occlusionSync ? .on : .off
         menu.addItem(occSyncItem)
 
-        let dodgeItem = NSMenuItem(title: "智能避让终端文字 / Avoid Text (iTerm2)", action: #selector(toggleTextAvoidance), keyEquivalent: "")
+        let dodgeItem = NSMenuItem(title: t("智能避让终端文字 (iTerm2)", "Avoid Terminal Text (iTerm2)"), action: #selector(toggleTextAvoidance), keyEquivalent: "")
         dodgeItem.target = self
         dodgeItem.state = textAvoidance ? .on : .off
         menu.addItem(dodgeItem)
 
-        let clickThroughItem = NSMenuItem(title: "常驻点击穿透 / Click-Through", action: #selector(toggleClickThrough), keyEquivalent: "")
+        let clickThroughItem = NSMenuItem(title: t("常驻点击穿透", "Click-Through"), action: #selector(toggleClickThrough), keyEquivalent: "")
         clickThroughItem.target = self
         clickThroughItem.state = clickThrough ? .on : .off
         menu.addItem(clickThroughItem)
 
-        let popOutItem = NSMenuItem(title: "审批/报错突破遮挡提醒 / Pop-Out Urgent", action: #selector(togglePopOutUrgent), keyEquivalent: "")
+        let popOutItem = NSMenuItem(title: t("审批/报错突破遮挡提醒", "Pop-Out on Approval/Error"), action: #selector(togglePopOutUrgent), keyEquivalent: "")
         popOutItem.target = self
         popOutItem.state = popOutUrgent ? .on : .off
         menu.addItem(popOutItem)
 
-        let pillItem = NSMenuItem(title: "常驻底部状态胶囊 / Always Show Pill", action: #selector(toggleAlwaysShowPill), keyEquivalent: "")
+        let pillItem = NSMenuItem(title: t("常驻底部状态胶囊", "Always Show Status Pill"), action: #selector(toggleAlwaysShowPill), keyEquivalent: "")
         pillItem.target = self
         pillItem.state = alwaysShowPill ? .on : .off
         menu.addItem(pillItem)
 
         menu.addItem(.separator())
 
-        // 7. Preview / Demo submenu
-        let previewItem = NSMenuItem(title: "预览状态 / Preview", action: nil, keyEquivalent: "")
+        // 7. Preview / Demo & Language submenus
+        let previewItem = NSMenuItem(title: t("预览状态", "Preview State"), action: nil, keyEquivalent: "")
         let previewMenu = NSMenu()
-        let demoItem = NSMenuItem(title: "演示循环模式 / Demo Loop", action: #selector(toggleDemoMode), keyEquivalent: "")
+        let demoItem = NSMenuItem(title: t("演示循环模式", "Demo Loop"), action: #selector(toggleDemoMode), keyEquivalent: "")
         demoItem.target = self
         demoItem.state = demoMode ? .on : .off
         previewMenu.addItem(demoItem)
         previewMenu.addItem(.separator())
-        let liveItem = NSMenuItem(title: "● 恢复跟随真实会话与等级 / Follow Live", action: #selector(clearPreviewState), keyEquivalent: "")
+        let liveItem = NSMenuItem(title: t("● 恢复跟随真实会话与等级", "● Follow Live Session & Level"), action: #selector(clearPreviewState), keyEquivalent: "")
         liveItem.target = self
         liveItem.state = (!demoMode && manualOverrideState == nil && previewStageOverride == nil) ? .on : .off
         previewMenu.addItem(liveItem)
         for st in BuddyState.allCases {
-            let mi = NSMenuItem(title: st.menuTitle, action: #selector(selectPreviewState(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: st.menuTitle(for: uiLocale), action: #selector(selectPreviewState(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = st.rawValue
             mi.state = (!demoMode && manualOverrideState == st) ? .on : .off
@@ -1055,17 +1110,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previewItem.submenu = previewMenu
         menu.addItem(previewItem)
 
+        let langItem = NSMenuItem(title: t("语言 (Language)", "Language (语言)"), action: nil, keyEquivalent: "")
+        let langMenu = NSMenu()
+        for loc in UILocale.allCases {
+            let mi = NSMenuItem(title: loc.displayName, action: #selector(selectLocale(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = loc.rawValue
+            mi.state = (loc == uiLocale) ? .on : .off
+            langMenu.addItem(mi)
+        }
+        langItem.submenu = langMenu
+        menu.addItem(langItem)
+
         menu.addItem(.separator())
 
-        let shortcutHint = NSMenuItem(title: "快捷入口：⌃⌥N 任意处呼出菜单 · 按住 ⌥ 可抓取穿透态", action: nil, keyEquivalent: "")
+        let shortcutHint = NSMenuItem(
+            title: t("快捷入口：⌃⌥N 鼠标处呼出菜单 · 按住 ⌥ 抓取穿透态", "Shortcuts: ⌃⌥N Menu at Cursor · Hold ⌥ to Grab"),
+            action: nil,
+            keyEquivalent: ""
+        )
         shortcutHint.isEnabled = false
         menu.addItem(shortcutHint)
 
-        let hideItem = NSMenuItem(title: manuallyHidden ? "显示 Nyxo / Show" : "暂时隐藏 / Hide", action: #selector(toggleHidden), keyEquivalent: "h")
+        let hideItem = NSMenuItem(
+            title: manuallyHidden ? t("显示 Nyxo", "Show Nyxo") : t("暂时隐藏", "Hide Nyxo"),
+            action: #selector(toggleHidden),
+            keyEquivalent: "h"
+        )
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let quitItem = NSMenuItem(title: "退出 Nyxo (v0.1.0-m1)", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.1.0-m1)", "Quit Nyxo (v0.1.0-m1)"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -1170,6 +1245,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func selectSpeed(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let sp = SpeedMode(rawValue: raw) else { return }
         configStore.update { $0.speed = sp.rawValue }
+    }
+
+    @objc private func selectLocale(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let loc = UILocale(rawValue: raw) else { return }
+        configStore.update { $0.locale = loc.rawValue }
     }
 
     @objc private func toggleTerminalOnly() {

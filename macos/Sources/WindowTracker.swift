@@ -16,9 +16,11 @@ struct ITermVisibleTab: Equatable, Sendable {
 }
 
 struct TextAvoidanceResult: Equatable, Sendable {
-    let slotIndex: Int       // 0 = bottom-right above prompt, 1 = lower-mid, 2 = upper-mid, 3 = top-right
-    let insetBottom: CGFloat // computed AppKit bottom inset inside pane frame
-    let ghostFade: Bool      // true when all right-side slots collide with text -> fade 18% + click-through
+    let slotIndex: Int         // 0 = resting position, >0 = dodged slot
+    let insetRight: CGFloat    // computed AppKit right inset inside pane frame
+    let insetBottom: CGFloat   // computed AppKit bottom inset inside pane frame
+    let slidHorizontally: Bool // true when glided right out of a dense paragraph into clear right margin
+    let ghostFade: Bool        // true only when both current column AND right margin are full of text
 }
 
 struct AnchorTarget: Equatable {
@@ -265,27 +267,28 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             let innerH = max(120, paneSize.height - usableTopChrome)
             let charW = max(5.0, paneSize.width / CGFloat(cols))
             let charH = max(10.0, innerH / CGFloat(rows))
-
-            // Compute exact column threshold from the creature's ACTUAL horizontal position.
-            let petRightPx = max(petSize.width, paneSize.width - preferredRightInset)
-            let petLeftPx = max(0, petRightPx - petSize.width)
-            let safeColThreshold = max(4, Int(floor(petLeftPx / charW)) - 1)
             let petRows = max(3, Int(ceil(petSize.height / charH)))
 
-            // 6 ordered candidate bottom insets inside pane: slot 0 is the user's resting inset,
-            // slots 1..5 step upward cleanly to the top margin so the creature always finds a clear pocket.
-            let maxInsetBottom = max(preferredBottomInset, paneSize.height - petSize.height - 44)
-            let insetSpan = max(0, maxInsetBottom - preferredBottomInset)
+            // Full-pane vertical candidate insets: slot 0 is the user's resting bottom inset,
+            // slots 1..6 cover the entire vertical span (both below and above resting inset).
+            let minInsetBottom: CGFloat = 78
+            let maxInsetBottom = max(minInsetBottom, paneSize.height - petSize.height - 44)
+            let fullSpan = max(0, maxInsetBottom - minInsetBottom)
             let slotInsets: [CGFloat] = [
-                preferredBottomInset,
-                preferredBottomInset + insetSpan * 0.22,
-                preferredBottomInset + insetSpan * 0.44,
-                preferredBottomInset + insetSpan * 0.66,
-                preferredBottomInset + insetSpan * 0.84,
+                min(max(preferredBottomInset, minInsetBottom), maxInsetBottom),
+                minInsetBottom,
+                minInsetBottom + fullSpan * 0.22,
+                minInsetBottom + fullSpan * 0.44,
+                minInsetBottom + fullSpan * 0.66,
+                minInsetBottom + fullSpan * 0.84,
                 maxInsetBottom,
             ]
 
-            func slotIsClear(_ bottomInset: CGFloat) -> Bool {
+            func rectIsClear(rightInset: CGFloat, bottomInset: CGFloat) -> Bool {
+                let petRightPx = max(petSize.width, paneSize.width - rightInset)
+                let petLeftPx = max(0, petRightPx - petSize.width)
+                let safeColThreshold = max(4, Int(floor(petLeftPx / charW)) - 1)
+
                 let rowsFromBottom = Int(floor(bottomInset / charH))
                 let endRow = max(1, min(widths.count, rows - rowsFromBottom))
                 let startRow = max(0, endRow - petRows)
@@ -298,38 +301,103 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 return true
             }
 
-            let clearFlags = slotInsets.map { slotIsClear($0) }
+            // 1. Check resting slot (preferredRightInset, preferredBottomInset).
+            let clearCurrentCol = slotInsets.map { rectIsClear(rightInset: preferredRightInset, bottomInset: $0) }
             let cur = min(max(0, self.lastSlot), slotInsets.count - 1)
 
-            // Prefer returning smoothly toward slot 0 once clear; otherwise hold current clear slot.
-            if clearFlags[0] && (cur == 0 || now.timeIntervalSince(self.lastSlotSwitchAt) >= 1.6) {
+            if clearCurrentCol[0] && (cur == 0 || forceNow || now.timeIntervalSince(self.lastSlotSwitchAt) >= 1.4) {
                 if cur != 0 {
                     self.lastSlot = 0
                     self.lastSlotSwitchAt = now
                 }
-                completion(TextAvoidanceResult(slotIndex: 0, insetBottom: floor(slotInsets[0]), ghostFade: false))
-                return
-            }
-            if clearFlags[cur] {
-                completion(TextAvoidanceResult(slotIndex: cur, insetBottom: floor(slotInsets[cur]), ghostFade: false))
+                completion(TextAvoidanceResult(
+                    slotIndex: 0,
+                    insetRight: floor(preferredRightInset),
+                    insetBottom: floor(slotInsets[0]),
+                    slidHorizontally: false,
+                    ghostFade: false
+                ))
                 return
             }
 
-            // Pick nearest clear slot (minimal vertical jump) with anti-jitter cooldown.
-            let candidates = (0..<slotInsets.count).filter { clearFlags[$0] }
-            if let best = candidates.min(by: { abs($0 - cur) < abs($1 - cur) }) {
-                if forceNow || now.timeIntervalSince(self.lastSlotSwitchAt) >= 0.9 {
+            // 2. Stay put if currently holding a clear vertical slot at user's column.
+            if clearCurrentCol[cur] {
+                completion(TextAvoidanceResult(
+                    slotIndex: cur,
+                    insetRight: floor(preferredRightInset),
+                    insetBottom: floor(slotInsets[cur]),
+                    slidHorizontally: false,
+                    ghostFade: false
+                ))
+                return
+            }
+
+            // 3. Vertical glide: pick nearest clear vertical pocket at current column (minimizes vertical travel).
+            let verticalCandidates = (0..<slotInsets.count).filter { clearCurrentCol[$0] }
+            if let best = verticalCandidates.min(by: { abs(slotInsets[$0] - slotInsets[cur]) < abs(slotInsets[$1] - slotInsets[cur]) }) {
+                if forceNow || now.timeIntervalSince(self.lastSlotSwitchAt) >= 0.8 {
                     self.lastSlot = best
                     self.lastSlotSwitchAt = now
-                    completion(TextAvoidanceResult(slotIndex: best, insetBottom: floor(slotInsets[best]), ghostFade: false))
+                    completion(TextAvoidanceResult(
+                        slotIndex: best,
+                        insetRight: floor(preferredRightInset),
+                        insetBottom: floor(slotInsets[best]),
+                        slidHorizontally: false,
+                        ghostFade: false
+                    ))
                 } else {
-                    completion(TextAvoidanceResult(slotIndex: cur, insetBottom: floor(slotInsets[cur]), ghostFade: false))
+                    completion(TextAvoidanceResult(
+                        slotIndex: cur,
+                        insetRight: floor(preferredRightInset),
+                        insetBottom: floor(slotInsets[cur]),
+                        slidHorizontally: false,
+                        ghostFade: false
+                    ))
                 }
                 return
             }
 
-            // All vertical slots at this horizontal column collide with text -> ghost fade 18% + click-through!
-            completion(TextAvoidanceResult(slotIndex: cur, insetBottom: floor(slotInsets[cur]), ghostFade: true))
+            // 4. Horizontal glide: if current column is completely filled with text (e.g. dragged onto
+            // a paragraph), check the clean right-hand margin (rightInset = 24pt) before giving up to ghost fade!
+            let safeRightMargin: CGFloat = 24
+            if preferredRightInset > safeRightMargin + 16 {
+                let clearRightCol = slotInsets.map { rectIsClear(rightInset: safeRightMargin, bottomInset: $0) }
+                // Prefer gliding straight right at the exact same height first; otherwise nearest clear pocket on right.
+                if clearRightCol[0] {
+                    self.lastSlot = 0
+                    self.lastSlotSwitchAt = now
+                    completion(TextAvoidanceResult(
+                        slotIndex: 1,
+                        insetRight: safeRightMargin,
+                        insetBottom: floor(slotInsets[0]),
+                        slidHorizontally: true,
+                        ghostFade: false
+                    ))
+                    return
+                }
+                let rightCandidates = (0..<slotInsets.count).filter { clearRightCol[$0] }
+                if let bestR = rightCandidates.min(by: { abs(slotInsets[$0] - slotInsets[0]) < abs(slotInsets[$1] - slotInsets[0]) }) {
+                    self.lastSlot = bestR
+                    self.lastSlotSwitchAt = now
+                    completion(TextAvoidanceResult(
+                        slotIndex: max(1, bestR),
+                        insetRight: safeRightMargin,
+                        insetBottom: floor(slotInsets[bestR]),
+                        slidHorizontally: true,
+                        ghostFade: false
+                    ))
+                    return
+                }
+            }
+
+            // 5. Full-width screen saturation: every pocket in both columns collides -> ghost fade 18% + click-through!
+            completion(TextAvoidanceResult(
+                slotIndex: cur,
+                insetRight: floor(preferredRightInset),
+                insetBottom: floor(slotInsets[cur]),
+                slidHorizontally: false,
+                ghostFade: true
+            ))
         }
     }
 
