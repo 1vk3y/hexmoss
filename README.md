@@ -6,12 +6,16 @@ Every turn, tool call, parallel subagent swarm, approval review, and error recov
 
 ## Highlights
 
-- **Single-Word CLI (`nyxo`)**: Clean commands (`config`, `stats`, `atlas`, `lock`, `emit`, `init`, `preview`, `list`, `watch`, `tmux`).
-- **Unified Behavior Switches (`~/.config/nyxo/config.json`)**: All visibility, layering, text-dodge, click-through, scale, and speed options are toggleable via `nyxo config set <key> <value>` or the `Nyxo.app` menu bar with instant 2-way hot-sync.
-- **Zero Hardcoded Creatures**: All species and multi-stage evolution lines live in declarative, sandbox-validated JSON packs (`pkg/sprite/packs/*.json`, `~/.config/nyxo/packs/*.json`, `~/.cache/nyxo/packs/*.json`).
-- **Bilingual Elements & Atlas (中英文对照)**:
-  - `#001–#003` **`astra`** (`星 / Cosmic`): 星芽 Sprout → 星电 Volt (Lv.10) → 星龙 Astra (Lv.25)
-  - `#004–#006` **`pyro`** (`火 / Flame`): 火苗 Ember → 焰灵 Pyro (Lv.10) → 炎凤 Solar (Lv.25)
+- **Single-Word CLI (`nyxo`)**: Clean commands (`start`, `hatch`, `config`, `stats`, `atlas`, `lock`, `emit`, `init`, `preview`, `list`, `watch`, `tmux`).
+- **Interactive Starter Trio & 3 Mystery Eggs (`nyxo start` / `nyxo hatch`)**:
+  - Data-driven starters (`"starter": true` in JSON, zero hardcoded IDs):
+    - `#001–#003` **`astra`** (`星 / Cosmic`): 星芽 Sprout → 星电 Volt (Lv.10) → 星龙 Astra (Lv.25)
+    - `#004–#006` **`pyro`** (`火 / Flame`): 火苗 Ember → 焰灵 Pyro (Lv.10) → 炎凤 Solar (Lv.25)
+    - `#007–#009` **`sylva`** (`草 / Grass`): 芽宝 Moss → 藤狐 Fern (Lv.10) → 森鹿 Sylva (Lv.25)
+  - 3 Candidate Mystery Eggs (`脉冲蛋 Pulse Egg`, `余烬蛋 Ember Egg`, `幽影蛋 Shadow Egg`) with anti-cheese dual-factor incubation (real companion time + AI coding heat) and 3-stage shell progression.
+- **5-Dimensional AI Feeding Nutrients & Rich Postures**: Feeds `算力 / Compute`, `工具 / Craft`, `协作 / Swarm`, `韧性 / Grit`, and `夜行 / Night` from real CLI turns, tools, context usage, subagents, approvals, recoveries, and late-night sessions; supports `idle`, `thinking`, `working`, `subagents_running`, `waiting_approval`, `error`, `sleeping` (`Zzz`), and `hatching`.
+- **Unified Behavior Switches (`~/.config/nyxo/config.json`)**: Interactive TUI (`nyxo config`) & `Nyxo.app` menu bar (`简体中文` / `English` switchable) with instant 2-way hot-sync, `⌃⌥N` global menu hotkey, and hold-`⌥` grab.
+- **Zero Hardcoded Creatures**: All species, eggs, and multi-stage evolution lines live in declarative, sandbox-validated JSON packs (`pkg/sprite/packs/*.json`, `~/.config/nyxo/packs/*.json`, `~/.cache/nyxo/packs/*.json`).
 - **Split-Free macOS Overlay (`Nyxo.app`)**:
   - Anchors directly inside the active AI CLI terminal window/pane (supports iTerm2 tabs & `Cmd+D` / `Cmd+Shift+D` splits).
   - Respects native macOS z-order (`occlusion_sync = true`) and automatically dodges or ghost-fades over terminal text (`avoid_text = true`).

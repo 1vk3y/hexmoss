@@ -21,8 +21,8 @@ import (
 	"github.com/1vk3y/nyxo/pkg/sprite"
 )
 
-// Version is overridden at build time via -ldflags "-X main.Version=v0.1.0".
-var Version = "v0.1.0-m1"
+// Version is overridden at build time via -ldflags "-X main.Version=v0.2.0".
+var Version = "v0.2.0-m2"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -38,6 +38,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	rest := args[1:]
 
 	switch sub {
+	case "start", "adopt":
+		return runStartCmd(rest, stdout, stderr)
+	case "hatch", "egg":
+		return runHatchCmd(rest, stdout, stderr)
 	case "config", "cfg":
 		return runConfigCmd(rest, stdout, stderr)
 	case "stats":
@@ -78,8 +82,10 @@ Usage:
   nyxo <command> [flags]
 
 Commands:
+  start     交互式开局向导：挑选御三家或 3 枚候选神秘蛋（支持 --pick / --fast）
+  hatch     查看神秘蛋双因子孵化进度（真实时长 + AI 热量）并触发破壳诞生
   config    交互式配置开关面板 (TTY) 或 list/get/set/reset，与 Nyxo.app 双向实时同步
-  stats     查看成长档案、等级 XP 进度条、成就与多 CLI 统计
+  stats     查看成长档案、5 维 AI 养分、等级 XP 进度条、成就与多 CLI 统计
   atlas     查看图鉴名录、属性对照与各阶段解锁状态
   lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
   emit      接收并归一化 agy / Claude / Gemini / Codex / OpenCode 事件
@@ -87,15 +93,16 @@ Commands:
   watch     在终端分屏运行无边框像素伴侣
   tmux      在 tmux 右侧开启 28 列无焦点伴侣分屏
   preview   非交互式预览 TrueColor 像素物种与进化阶段 (--stage 1|2|3)
-  list      列出内置与本地发现的 JSON 物种包 (支持 --json 导出)
+  list      列出内置与本地发现的 JSON 物种包与神秘蛋 (支持 --json 导出)
   version   显示版本信息
 
 Examples:
-  nyxo config list
-  nyxo config set avoid_text true
+  nyxo start
+  nyxo hatch
+  nyxo config
   nyxo stats
   nyxo atlas
-  nyxo preview astra --stage 2
+  nyxo preview sylva --stage 2
   nyxo init claude
 
 Run "nyxo <command> --help" for command-specific flags.
@@ -591,8 +598,14 @@ func runPreviewCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, headerCard)
 
 		rowGroups := [][]sprite.BuddyState{
-			{states[0], states[1], states[2]},
-			{states[3], states[4]},
+			{states[0], sprite.StateThinking, states[1]},
+			{states[2], states[3], states[4]},
+			{sprite.StateSleeping},
+		}
+		if t.IsEgg() {
+			rowGroups = [][]sprite.BuddyState{
+				{sprite.StateIdle, sprite.StateWorking, sprite.StateHatching},
+			}
 		}
 		for _, grp := range rowGroups {
 			cards := make([]string, 0, len(grp)*2)
@@ -671,13 +684,27 @@ func runListCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	for _, t := range themes {
+	speciesList := reg.ListSpecies()
+	eggList := reg.Eggs()
+	fmt.Fprintln(stdout, "Species / 物种:")
+	for _, t := range speciesList {
 		kind := fmt.Sprintf("text %dx%d", t.Width, t.Height)
 		if t.IsPixel() {
 			kind = fmt.Sprintf("pixel %dx%dpx", t.Width, t.Height*2)
 		}
-		fmt.Fprintf(stdout, "  %-10s %-16s [%-12s · %d stages · %s, %s]\n",
-			t.Name, t.DisplayName, sprite.ElementLabel(t.Element), t.StageCount(), kind, t.Source)
+		starterTag := ""
+		if t.Starter {
+			starterTag = " · starter"
+		}
+		fmt.Fprintf(stdout, "  %-10s %-16s [%-12s · %d stages%s · %s, %s]\n",
+			t.Name, t.DisplayName, sprite.ElementLabel(t.Element), t.StageCount(), starterTag, kind, t.Source)
+	}
+	if len(eggList) > 0 {
+		fmt.Fprintln(stdout, "\nMystery Eggs / 候选神秘蛋:")
+		for _, t := range eggList {
+			fmt.Fprintf(stdout, "  %-10s %-18s [%-12s · %d incubation stages, %s]\n",
+				t.Name, t.DisplayName, sprite.ElementLabel(t.Element), t.StageCount(), t.Source)
+		}
 	}
 	for _, w := range loadRes.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w.String())

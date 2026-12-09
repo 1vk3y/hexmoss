@@ -267,7 +267,7 @@ func FormatAgyTitle(raw []byte) string {
 		icon = "✕"
 	case sprite.StateSubagentsRunning:
 		icon = "⚡"
-	case sprite.StateWorking:
+	case sprite.StateWorking, sprite.StateThinking:
 		icon = "✦"
 	}
 	title := cleanField(p.ConversationTitle, 40)
@@ -365,7 +365,7 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 		}
 		ev.Label = shortToolLabel(p.ToolName)
 	case "UserPromptSubmit":
-		ev.State = sprite.StateWorking
+		ev.State = sprite.StateThinking
 		ev.Label = "thinking"
 	case "Stop", "SessionStart", "SessionEnd":
 		ev.State = sprite.StateIdle
@@ -420,7 +420,7 @@ func parseGemini(raw []byte, now time.Time) (Event, error) {
 		}
 		ev.Label = shortToolLabel(p.ToolName)
 	case "BeforeAgent", "BeforeModel", "BeforeToolSelection":
-		ev.State = sprite.StateWorking
+		ev.State = sprite.StateThinking
 		ev.Label = "thinking"
 	case "AfterAgent", "SessionStart", "SessionEnd":
 		if strings.EqualFold(p.Status, "error") || hasNonEmptyJSON(p.Error) {

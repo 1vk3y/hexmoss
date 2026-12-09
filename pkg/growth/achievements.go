@@ -106,6 +106,27 @@ func AllAchievements() []AchievementDef {
 			Description: "Evolve any species to Stage 3 (Lv.25).",
 			RewardXP:    60,
 		},
+		{
+			ID:          "egg_keeper",
+			Name:        "Egg Keeper",
+			Title:       "孵蛋守护者",
+			Description: "Incubate and hatch your first mystery egg.",
+			RewardXP:    30,
+		},
+		{
+			ID:          "balanced_diet",
+			Name:        "Balanced Diet",
+			Title:       "五维均衡",
+			Description: "Accumulate at least 20 points across all 5 AI feeding nutrients.",
+			RewardXP:    45,
+		},
+		{
+			ID:          "trio_collector",
+			Name:        "Trio Collector",
+			Title:       "三栖伙伴",
+			Description: "Adopt or train 3 distinct species in your Atlas.",
+			RewardXP:    60,
+		},
 	}
 }
 
@@ -150,6 +171,12 @@ func achievementSatisfied(id string, p *Profile, turnCompleted bool, now time.Ti
 		return p.HighestStageAcrossSpecies() >= 2
 	case "apex_form":
 		return p.HighestStageAcrossSpecies() >= 3
+	case "egg_keeper":
+		return p.TotalHatched >= 1
+	case "balanced_diet":
+		return p.Nutrients.AllAtLeast(20)
+	case "trio_collector":
+		return p.OwnedSpeciesCount() >= 3
 	default:
 		return false
 	}

@@ -6,7 +6,7 @@ import (
 )
 
 func TestAllBuiltinThemesStrictGridAndStates(t *testing.T) {
-	expectedNames := []string{"astra", "pyro"}
+	expectedNames := []string{"astra", "pyro", "sylva", "egg_ember", "egg_pulse", "egg_shadow"}
 	themes := BuiltinThemes()
 
 	if len(themes) != len(expectedNames) {
@@ -122,14 +122,20 @@ func TestExampleMugJSONLoadsCleanly(t *testing.T) {
 
 func TestEmbeddedSpeciesPacksEvolutionsAndAtlas(t *testing.T) {
 	reg := NewRegistry()
-	allStates := AllStates()
+	allStates := append(AllStates(), StateThinking, StateSleeping)
+
+	starters := reg.Starters()
+	if len(starters) != 3 {
+		t.Fatalf("Starters() = %d, want 3", len(starters))
+	}
+	eggs := reg.Eggs()
+	if len(eggs) != 3 {
+		t.Fatalf("Eggs() = %d, want 3", len(eggs))
+	}
 
 	var totalDex int
-	for _, name := range []string{"astra", "pyro"} {
-		th, ok := reg.Get(name)
-		if !ok {
-			t.Fatalf("missing embedded species %q", name)
-		}
+	for _, th := range starters {
+		name := th.Name
 		if th.StageCount() != 3 {
 			t.Fatalf("species %q StageCount = %d, want 3", name, th.StageCount())
 		}
@@ -171,7 +177,7 @@ func TestEmbeddedSpeciesPacksEvolutionsAndAtlas(t *testing.T) {
 			}
 		}
 	}
-	if totalDex != 6 {
-		t.Fatalf("total starter Atlas entries = %d, want 6", totalDex)
+	if totalDex != 9 {
+		t.Fatalf("total starter Atlas entries = %d, want 9", totalDex)
 	}
 }

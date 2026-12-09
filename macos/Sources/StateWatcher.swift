@@ -143,6 +143,41 @@ final class StateWatcher {
         }
     }
 
+    /// Runs the companion `nyxo` CLI asynchronously off the main thread (single
+    /// source of truth for egg adoption & hatching) and triggers immediate profile reload.
+    func runNyxoCLI(arguments: [String], onComplete: (@MainActor (Bool) -> Void)? = nil) {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.local/bin/nyxo",
+            "/opt/homebrew/bin/nyxo",
+            "/usr/local/bin/nyxo",
+        ]
+        guard let binPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            onComplete?(false)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: binPath)
+            proc.arguments = arguments
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            var ok = false
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                ok = (proc.terminationStatus == 0)
+            } catch {
+                ok = false
+            }
+            Task { @MainActor in
+                self?.lastProfileMod = nil
+                self?.scanProfile(forceEmit: true)
+                onComplete?(ok)
+            }
+        }
+    }
+
     private func ensureDirectories() {
         let fm = FileManager.default
         try? fm.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)

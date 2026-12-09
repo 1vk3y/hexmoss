@@ -62,7 +62,7 @@ func ProfilePathForState(statePath string) string {
 	return filepath.Join(filepath.Dir(statePath), "profile.json")
 }
 
-// SpeciesProgress stores per-species growth and evolution state.
+// SpeciesProgress stores per-species growth, nutrient, and evolution state.
 type SpeciesProgress struct {
 	Species              string    `json:"species"`
 	Level                int       `json:"level"`
@@ -72,6 +72,11 @@ type SpeciesProgress struct {
 	UnlockedStages       []int     `json:"unlocked_stages"`
 	Locked               bool      `json:"locked,omitempty"`
 	DisplayStageOverride int       `json:"display_stage_override,omitempty"`
+	Nutrients            Nutrients `json:"nutrients,omitempty"`
+	AdoptedAt            time.Time `json:"adopted_at,omitempty"`
+	ActiveDays           int       `json:"active_days,omitempty"`
+	LastActiveDate       string    `json:"last_active_date,omitempty"`
+	HatchedFrom          string    `json:"hatched_from,omitempty"`
 	EvolvedAt            time.Time `json:"evolved_at,omitempty"`
 }
 
@@ -135,6 +140,7 @@ type NoticeEvent struct {
 type SessionEdge struct {
 	LastState        sprite.BuddyState `json:"last_state"`
 	LastLabel        string            `json:"last_label,omitempty"`
+	LastContextPct   int               `json:"last_context_pct,omitempty"`
 	ActiveSince      time.Time         `json:"active_since,omitempty"`
 	LastPulseAt      time.Time         `json:"last_pulse_at,omitempty"`
 	LastSubagentXPAt time.Time         `json:"last_subagent_xp_at,omitempty"`
@@ -143,11 +149,16 @@ type SessionEdge struct {
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
-// Profile persists trainer stats, per-species levels/evolutions, and achievements.
+// Profile persists trainer stats, 5-dimension nutrients, mystery egg incubation,
+// per-species levels/evolutions, and achievements.
 type Profile struct {
 	Version              int                         `json:"version"`
+	Onboarded            bool                        `json:"onboarded,omitempty"`
 	ActiveSpecies        string                      `json:"active_species"`
 	Species              map[string]*SpeciesProgress `json:"species"`
+	Nutrients            Nutrients                   `json:"nutrients,omitempty"`
+	ActiveEgg            *ActiveEgg                  `json:"active_egg,omitempty"`
+	TotalHatched         int                         `json:"total_hatched,omitempty"`
 	Achievements         map[string]time.Time        `json:"achievements"`
 	TotalTurns           int                         `json:"total_turns"`
 	TotalTools           int                         `json:"total_tools"`
@@ -160,6 +171,7 @@ type Profile struct {
 	LastActiveDate       string                      `json:"last_active_date,omitempty"`
 	LastEvolution        *NoticeEvent                `json:"last_evolution,omitempty"`
 	LastAchievement      *NoticeEvent                `json:"last_achievement,omitempty"`
+	LastHatch            *NoticeEvent                `json:"last_hatch,omitempty"`
 	UpdatedAt            time.Time                   `json:"updated_at"`
 	SessionEdges         map[string]*SessionEdge     `json:"session_edges,omitempty"`
 }
@@ -209,6 +221,24 @@ func (p *Profile) EnsureSpecies(name string) *SpeciesProgress {
 	}
 	p.Species[key] = sp
 	return sp
+}
+
+// OwnedSpeciesCount returns how many distinct species the user has adopted,
+// hatched, or actively trained.
+func (p *Profile) OwnedSpeciesCount() int {
+	if p == nil {
+		return 0
+	}
+	count := 0
+	for _, sp := range p.Species {
+		if sp == nil {
+			continue
+		}
+		if sp.TotalXP > 0 || !sp.AdoptedAt.IsZero() || sp.HatchedFrom != "" || sp.Species == p.ActiveSpecies {
+			count++
+		}
+	}
+	return count
 }
 
 // HighestStageAcrossSpecies returns the highest evolution stage achieved on any species.
@@ -275,7 +305,13 @@ func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Tim
 
 	// 1. Daily check-in & streak tracking (once per local date on any active event).
 	earnedXP := 0
-	if ev.State != sprite.StateIdle {
+	var nutDelta Nutrients
+	eggHeatDelta := 0
+	isActiveState := func(s sprite.BuddyState) bool {
+		return s == sprite.StateWorking || s == sprite.StateThinking || s == sprite.StateSubagentsRunning
+	}
+
+	if ev.State != sprite.StateIdle && ev.State != sprite.StateSleeping {
 		today := now.Local().Format("2006-01-02")
 		if p.LastActiveDate != today {
 			if p.LastActiveDate != "" {
@@ -290,6 +326,15 @@ func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Tim
 			}
 			p.LastActiveDate = today
 			earnedXP += XPDailyCheckIn
+			eggHeatDelta += 12
+			out.ProfileChanged = true
+		}
+		if sp.LastActiveDate != today {
+			sp.LastActiveDate = today
+			sp.ActiveDays++
+			if sp.AdoptedAt.IsZero() {
+				sp.AdoptedAt = now.UTC()
+			}
 			out.ProfileChanged = true
 		}
 	}
@@ -311,10 +356,30 @@ func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Tim
 	prevState := edge.LastState
 	newState := ev.State
 
-	// Approval bond: responding to waiting_approval -> working/subagents.
-	if prevState == sprite.StateWaitingApproval && (newState == sprite.StateWorking || newState == sprite.StateSubagentsRunning) {
+	// Context-window growth feeds Compute nutrient smoothly (capped per step).
+	if ev.ContextPct > edge.LastContextPct && ev.ContextPct <= 100 {
+		diff := ev.ContextPct - edge.LastContextPct
+		if diff >= 2 {
+			gain := diff / 2
+			if gain > 8 {
+				gain = 8
+			}
+			nutDelta.Compute += gain
+			eggHeatDelta += gain
+			out.ProfileChanged = true
+		}
+		edge.LastContextPct = ev.ContextPct
+	} else if ev.ContextPct > 0 && ev.ContextPct < edge.LastContextPct {
+		// Session compacted or restarted context window.
+		edge.LastContextPct = ev.ContextPct
+	}
+
+	// Approval bond: responding to waiting_approval -> thinking/working/subagents.
+	if prevState == sprite.StateWaitingApproval && isActiveState(newState) {
 		p.TotalApprovals++
 		earnedXP += XPApprovalBond
+		nutDelta.Grit += 6
+		eggHeatDelta += 8
 		out.ProfileChanged = true
 	}
 
@@ -328,6 +393,15 @@ func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Tim
 			p.TotalSubagentRuns++
 			edge.LastSubagentXPAt = now
 			earnedXP += XPSubagentSynergy
+			mult := ev.SubagentCount
+			if mult < 1 {
+				mult = 1
+			}
+			if mult > 4 {
+				mult = 4
+			}
+			nutDelta.Swarm += 6 * mult
+			eggHeatDelta += 10
 			out.ProfileChanged = true
 		}
 	}
@@ -336,9 +410,14 @@ func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Tim
 	if newState == sprite.StateError {
 		edge.HadError = true
 	}
-	if newState == sprite.StateWorking || newState == sprite.StateSubagentsRunning {
-		if edge.ActiveSince.IsZero() || prevState == sprite.StateIdle {
+	if isActiveState(newState) {
+		if edge.ActiveSince.IsZero() || prevState == sprite.StateIdle || prevState == sprite.StateSleeping {
 			edge.ActiveSince = now
+		}
+		if newState == sprite.StateThinking && prevState != sprite.StateThinking {
+			nutDelta.Compute += 3
+			eggHeatDelta += 3
+			out.ProfileChanged = true
 		}
 		// Count distinct tool executions (ignoring generic "working"/"thinking" labels).
 		lbl := strings.ToLower(strings.TrimSpace(ev.Label))
@@ -347,6 +426,8 @@ func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Tim
 				p.TotalTools++
 				edge.LastLabel = lbl
 				edge.LastToolAt = now
+				nutDelta.Craft += 3
+				eggHeatDelta += 4
 				out.ProfileChanged = true
 			}
 		}
@@ -355,28 +436,60 @@ func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Tim
 			(edge.LastPulseAt.IsZero() || now.Sub(edge.LastPulseAt) >= ActivePulseGap) {
 			edge.LastPulseAt = now
 			earnedXP += XPActivePulse
+			nutDelta.Compute += 2
+			nutDelta.Craft += 2
+			eggHeatDelta += 6
 			out.ProfileChanged = true
 		}
 	}
 
 	// Turn completion: active -> idle after at least MinTurnDuration.
-	if newState == sprite.StateIdle && (prevState == sprite.StateWorking || prevState == sprite.StateSubagentsRunning) {
+	if (newState == sprite.StateIdle || newState == sprite.StateSleeping) && isActiveState(prevState) {
 		if !edge.ActiveSince.IsZero() && now.Sub(edge.ActiveSince) >= MinTurnDuration {
 			p.TotalTurns++
 			out.TurnCompleted = true
 			earnedXP += XPTurnComplete
+			nutDelta.Compute += 5
+			eggHeatDelta += 12
 			if ev.Source != "" && ev.Source != adapter.SourceGeneric {
 				p.CLICounts[string(ev.Source)]++
+			}
+			// Late-night (00:00-05:00 local) or polyglot multi-CLI coding feeds Night nutrient.
+			localHour := now.Local().Hour()
+			if localHour >= 0 && localHour < 5 {
+				nutDelta.Night += 8
+			}
+			activeCLIs := 0
+			for k, v := range p.CLICounts {
+				if k != "" && k != "generic" && v > 0 {
+					activeCLIs++
+				}
+			}
+			if activeCLIs >= 2 {
+				nutDelta.Night += 3
 			}
 			if edge.HadError {
 				p.TotalRecoveries++
 				earnedXP += XPErrorRecovery
+				nutDelta.Grit += 8
+				eggHeatDelta += 8
 				edge.HadError = false
 			}
 			out.ProfileChanged = true
 		}
 		edge.ActiveSince = time.Time{}
 		edge.LastLabel = ""
+	}
+
+	if nutDelta.Total() > 0 {
+		p.Nutrients.Add(nutDelta)
+		sp.Nutrients.Add(nutDelta)
+		out.ProfileChanged = true
+	}
+	if p.ActiveEgg != nil {
+		if FeedActiveEgg(p, eggHeatDelta, nutDelta, now) {
+			out.ProfileChanged = true
+		}
 	}
 
 	if edge.LastState != newState {
@@ -486,8 +599,25 @@ func ApplyXP(p *Profile, sp *SpeciesProgress, delta int, theme *sprite.Theme, no
 	}
 
 	targetStage := 1
-	if theme != nil {
-		targetStage = theme.StageForLevel(sp.Level)
+	if theme != nil && len(theme.Evolutions) > 0 {
+		for _, ev := range theme.Evolutions {
+			minLv := ev.MinLevel
+			if minLv < 1 {
+				minLv = 1
+			}
+			if sp.Level < minLv {
+				continue
+			}
+			if ev.MinDays > 0 && sp.ActiveDays < ev.MinDays {
+				continue
+			}
+			if ev.MinNutrient != "" && ev.MinNutrientValue > 0 && sp.Nutrients.Get(ev.MinNutrient) < ev.MinNutrientValue {
+				continue
+			}
+			if ev.Stage > targetStage {
+				targetStage = ev.Stage
+			}
+		}
 	} else {
 		if sp.Level >= 25 {
 			targetStage = 3

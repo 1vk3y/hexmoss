@@ -46,7 +46,7 @@ func TestResolveStatePriority(t *testing.T) {
 					{Name: "stopped", Status: "idle"},
 				},
 			},
-			want: StateWorking,
+			want: StateThinking,
 		},
 		{
 			name: "agent_state working",
@@ -56,7 +56,7 @@ func TestResolveStatePriority(t *testing.T) {
 		{
 			name: "agent_state thinking",
 			snap: SessionSnapshot{AgentState: "thinking"},
-			want: StateWorking,
+			want: StateThinking,
 		},
 		{
 			name: "agent_state tool_use",
@@ -139,8 +139,8 @@ func TestParseSessionSnapshot(t *testing.T) {
 	if nested.Model != "Gemini 4" || nested.Branch != "main" || nested.ContextPercent != 43 || nested.SessionID != "conv-42" {
 		t.Fatalf("unexpected nested parsed fields: %+v", nested)
 	}
-	if got := ResolveState(nested); got != StateWorking {
-		t.Fatalf("ResolveState(nested) = %q, want %q", got, StateWorking)
+	if got := ResolveState(nested); got != StateThinking {
+		t.Fatalf("ResolveState(nested) = %q, want %q", got, StateThinking)
 	}
 
 	// Minimal JSON with missing optional fields defaults cleanly.
@@ -192,7 +192,9 @@ func TestSpeedModeAndBuddyStateParsing(t *testing.T) {
 	stateCases := map[string]BuddyState{
 		"idle":      StateIdle,
 		"working":   StateWorking,
-		"thinking":  StateWorking,
+		"thinking":  StateThinking,
+		"sleeping":  StateSleeping,
+		"hatching":  StateHatching,
 		"subagents": StateSubagentsRunning,
 		"approval":  StateWaitingApproval,
 		"error":     StateError,

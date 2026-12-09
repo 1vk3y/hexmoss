@@ -11,13 +11,16 @@ type BuddyState string
 
 const (
 	StateIdle             BuddyState = "idle"
+	StateThinking         BuddyState = "thinking"
 	StateWorking          BuddyState = "working"
 	StateSubagentsRunning BuddyState = "subagents_running"
 	StateWaitingApproval  BuddyState = "waiting_approval"
 	StateError            BuddyState = "error"
+	StateSleeping         BuddyState = "sleeping"
+	StateHatching         BuddyState = "hatching"
 )
 
-// AllStates returns all supported Terminal Buddy states in canonical order.
+// AllStates returns the 5 canonical core states in display order.
 func AllStates() []BuddyState {
 	return []BuddyState{
 		StateIdle,
@@ -28,10 +31,19 @@ func AllStates() []BuddyState {
 	}
 }
 
+// ExtendedStates returns optional M2+ posture states supported by species & egg packs.
+func ExtendedStates() []BuddyState {
+	return []BuddyState{
+		StateThinking,
+		StateSleeping,
+		StateHatching,
+	}
+}
+
 // IsValid reports whether s is one of the recognized BuddyState values.
 func (s BuddyState) IsValid() bool {
 	switch s {
-	case StateIdle, StateWorking, StateSubagentsRunning, StateWaitingApproval, StateError:
+	case StateIdle, StateThinking, StateWorking, StateSubagentsRunning, StateWaitingApproval, StateError, StateSleeping, StateHatching:
 		return true
 	default:
 		return false
@@ -43,6 +55,8 @@ func (s BuddyState) Label() string {
 	switch s {
 	case StateIdle:
 		return "idle"
+	case StateThinking:
+		return "thinking"
 	case StateWorking:
 		return "working"
 	case StateSubagentsRunning:
@@ -51,6 +65,10 @@ func (s BuddyState) Label() string {
 		return "approval?"
 	case StateError:
 		return "error!"
+	case StateSleeping:
+		return "sleeping"
+	case StateHatching:
+		return "hatching"
 	default:
 		return string(s)
 	}
@@ -61,7 +79,9 @@ func ParseBuddyState(raw string) (BuddyState, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "idle":
 		return StateIdle, nil
-	case "working", "work", "thinking", "tool_use", "reviewing":
+	case "thinking", "think", "reasoning", "planning":
+		return StateThinking, nil
+	case "working", "work", "tool_use", "reviewing":
 		return StateWorking, nil
 	case "subagents_running", "subagents", "subagent":
 		return StateSubagentsRunning, nil
@@ -69,6 +89,10 @@ func ParseBuddyState(raw string) (BuddyState, error) {
 		return StateWaitingApproval, nil
 	case "error", "err", "fail", "failed":
 		return StateError, nil
+	case "sleeping", "sleep", "zzz", "nap":
+		return StateSleeping, nil
+	case "hatching", "hatch", "incubating":
+		return StateHatching, nil
 	default:
 		return "", fmt.Errorf("unknown buddy state %q", raw)
 	}
@@ -112,8 +136,9 @@ func RunningSubagentCount(snapshot SessionSnapshot) int {
 //  1. tool_confirmation_pending == true -> StateWaitingApproval
 //  2. agent_state == "error" -> StateError
 //  3. any subagent entry has status == "running" -> StateSubagentsRunning
-//  4. agent_state in {"thinking", "working", "tool_use", "reviewing"} -> StateWorking
-//  5. default -> StateIdle
+//  4. agent_state in {"thinking", "reasoning", "planning"} -> StateThinking
+//  5. agent_state in {"working", "tool_use", "reviewing"} -> StateWorking
+//  6. default -> StateIdle
 func ResolveState(snapshot SessionSnapshot) BuddyState {
 	if snapshot.ToolConfirmationPending {
 		return StateWaitingApproval
@@ -129,7 +154,9 @@ func ResolveState(snapshot SessionSnapshot) BuddyState {
 	}
 
 	switch agentState {
-	case "thinking", "working", "tool_use", "reviewing":
+	case "thinking", "reasoning", "planning":
+		return StateThinking
+	case "working", "tool_use", "reviewing":
 		return StateWorking
 	default:
 		return StateIdle

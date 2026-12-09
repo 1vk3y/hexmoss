@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -182,6 +183,75 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 
 	fmt.Fprintln(stdout, lipgloss.JoinHorizontal(lipgloss.Top, portraitCard, "  ", rightCard))
 
+	// Active Egg Banner (if incubating)
+	if prof.ActiveEgg != nil {
+		now := time.Now().UTC()
+		egg := prof.ActiveEgg
+		growth.SyncEggProgress(egg, now)
+		elapsedMin, tPct := egg.TimeProgress(now)
+		hPct := egg.HeatProgress()
+		eggName := egg.EggID
+		if eth, ok := reg.Get(egg.EggID); ok {
+			eggName = eth.DisplayName
+		}
+		bannerMsg := fmt.Sprintf("🥚 神秘蛋温育中 / Incubating %s  ·  时长 %.0f/%d min (%d%%)  ·  热量 %d/%d (%d%%)",
+			eggName, elapsedMin, egg.RequiredMinutes, tPct, egg.CurrentHeat, egg.RequiredHeat, hPct)
+		if egg.ReadyToHatch {
+			bannerMsg = fmt.Sprintf("✨ %s 已就绪！运行 `nyxo hatch` 立即破壳诞生！", eggName)
+		}
+		fmt.Fprintln(stdout)
+		fmt.Fprintln(stdout, r.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#FFD166")).
+			Foreground(lipgloss.Color("#FFE89E")).
+			Bold(true).
+			Padding(0, 2).
+			Render(bannerMsg))
+	}
+
+	// 5-Dimensional AI Feeding Nutrients Card
+	fmt.Fprintln(stdout)
+	domKey, domVal := prof.Nutrients.Dominant()
+	maxVal := domVal
+	if maxVal < 20 {
+		maxVal = 20
+	}
+	nutColors := map[string]lipgloss.Color{
+		"compute": "#64D2FF",
+		"craft":   "#FFAB5E",
+		"swarm":   "#7BF7DE",
+		"grit":    "#FFD166",
+		"night":   "#C29BFF",
+	}
+	var nutRows []string
+	nutHeader := r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("⚡ 5 维 AI 养分 / AI Feeding Nutrients")
+	if domVal > 0 {
+		nutHeader += "   " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(nutColors[domKey]).Bold(true).Padding(0, 1).
+			Render("主导: "+growth.NutrientLabel(domKey))
+	}
+	nutRows = append(nutRows, nutHeader, "")
+	for _, spec := range growth.AllNutrientSpecs() {
+		v := prof.Nutrients.Get(spec.Key)
+		barPct := (v * 100) / maxVal
+		if barPct > 100 {
+			barPct = 100
+		}
+		accent := nutColors[spec.Key]
+		row := fmt.Sprintf("  %s  %s  %s  %s",
+			r.NewStyle().Foreground(accent).Bold(true).Render(padRightDisplay(spec.Label, 16)),
+			renderColoredProgressBar(r, barPct, 18, accent),
+			r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(padRightDisplay(fmt.Sprintf("%4d", v), 5)),
+			r.NewStyle().Foreground(lipgloss.Color("#637491")).Render(spec.Hint),
+		)
+		nutRows = append(nutRows, row)
+	}
+	nutCard := r.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#2E4466")).
+		Padding(0, 2).
+		Render(strings.Join(nutRows, "\n"))
+	fmt.Fprintln(stdout, nutCard)
+
 	// Achievements card
 	if len(prof.Achievements) > 0 {
 		fmt.Fprintln(stdout)
@@ -262,7 +332,7 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 		r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(fmt.Sprintf("%d / %d (%d%%)", unlockedAtlas, totalAtlas, pct)),
 	)
 
-	for _, th := range reg.List() {
+	for _, th := range reg.ListSpecies() {
 		sp := prof.EnsureSpecies(th.Name)
 		ev := visualForElement(th.Element)
 		isActive := strings.EqualFold(prof.ActiveSpecies, th.Name)
@@ -279,6 +349,10 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 		if isActive {
 			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(ev.FG).Bold(true).Padding(0, 1).
 				Render("● 当前伴侣")
+		}
+		if sp.HatchedFrom != "" {
+			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Background(lipgloss.Color("#2E2710")).Padding(0, 1).
+				Render("🥚 孵化诞生")
 		}
 
 		// Evolution stages table
@@ -435,7 +509,7 @@ func countAtlasProgress(reg *sprite.Registry, prof *growth.Profile) (unlocked in
 	if reg == nil {
 		return 0, 0
 	}
-	for _, th := range reg.List() {
+	for _, th := range reg.ListSpecies() {
 		sp := prof.EnsureSpecies(th.Name)
 		for _, entry := range th.AtlasEntries() {
 			total++

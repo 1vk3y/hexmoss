@@ -160,3 +160,45 @@ func TestConfigTUIInteractiveToggleAndPersist(t *testing.T) {
 		t.Fatalf("expected reset to defaults, got species=%q terminal_only=%v", m.cfg.ActiveSpecies, m.cfg.TerminalOnly)
 	}
 }
+
+func TestStartAndHatchCLIFlow(t *testing.T) {
+	dir := t.TempDir()
+	profileFile := filepath.Join(dir, "profile.json")
+	configFile := filepath.Join(dir, "config.json")
+	var out, errBuf bytes.Buffer
+
+	// 1. Pick grass starter sylva non-interactively
+	if code := run([]string{"start", "--pick", "sylva", "--profile-file", profileFile, "--config-file", configFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Sylva") {
+		t.Fatalf("start --pick sylva failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 2. Adopt mystery egg in --fast demo mode
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"start", "--pick", "egg_pulse", "--fast", "--profile-file", profileFile, "--config-file", configFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Pulse Egg") {
+		t.Fatalf("start --pick egg_pulse failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 3. Inspect hatch progress (should show incubation card, not ready yet)
+	out.Reset()
+	if code := run([]string{"hatch", "--profile-file", profileFile, "--config-file", configFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "陪伴时长") {
+		t.Fatalf("hatch status failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 4. Test startTUIModel navigation across 3 starters + 3 eggs
+	reg := sprite.NewRegistry()
+	m := newStartTUIModel(reg, profileFile, configFile, false, sprite.ColorSchemeDark, &out)
+	if len(m.options) != 6 {
+		t.Fatalf("expected 6 start options (3 starters + 3 eggs), got %d", len(m.options))
+	}
+	if !strings.Contains(m.View(), "Mystery Egg") && !strings.Contains(m.View(), "御三家") {
+		t.Fatalf("unexpected startTUIModel view")
+	}
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	u, _ = u.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	u, _ = u.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	fm := u.(startTUIModel)
+	if fm.chosen == nil || fm.chosen.theme.Name != "pyro" || !fm.fastDemo {
+		t.Fatalf("unexpected TUI choice: chosen=%v fast=%v", fm.chosen, fm.fastDemo)
+	}
+}

@@ -51,6 +51,8 @@ func visualForElement(element string) elementVisual {
 
 func colorForState(st sprite.BuddyState) lipgloss.Color {
 	switch st {
+	case sprite.StateThinking:
+		return "#A78BFA"
 	case sprite.StateWorking:
 		return "#4CE0C5"
 	case sprite.StateSubagentsRunning:
@@ -59,6 +61,10 @@ func colorForState(st sprite.BuddyState) lipgloss.Color {
 		return "#FFD166"
 	case sprite.StateError:
 		return "#FF5A73"
+	case sprite.StateSleeping:
+		return "#64748B"
+	case sprite.StateHatching:
+		return "#FFE066"
 	default:
 		return "#7D95BD"
 	}
@@ -66,6 +72,8 @@ func colorForState(st sprite.BuddyState) lipgloss.Color {
 
 func stateShortPill(st sprite.BuddyState) string {
 	switch st {
+	case sprite.StateThinking:
+		return "◌ thinking"
 	case sprite.StateWorking:
 		return "✦ working"
 	case sprite.StateSubagentsRunning:
@@ -74,6 +82,10 @@ func stateShortPill(st sprite.BuddyState) string {
 		return "◈ approval?"
 	case sprite.StateError:
 		return "✕ error"
+	case sprite.StateSleeping:
+		return "☽ sleeping"
+	case sprite.StateHatching:
+		return "🥚 hatching"
 	default:
 		return "· idle"
 	}

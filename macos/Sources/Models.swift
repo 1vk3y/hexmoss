@@ -17,63 +17,88 @@ enum UILocale: String, CaseIterable {
 
 enum BuddyState: String, CaseIterable {
     case idle
+    case thinking
     case working
     case subagentsRunning = "subagents_running"
     case waitingApproval = "waiting_approval"
     case error
+    case sleeping
+    case hatching
+
+    static let previewCases: [BuddyState] = [
+        .idle, .thinking, .working, .subagentsRunning, .waitingApproval, .error, .sleeping
+    ]
 
     var icon: String {
         switch self {
         case .idle: return "·"
+        case .thinking: return "◌"
         case .working: return "✦"
         case .subagentsRunning: return "⚡"
         case .waitingApproval: return "◈"
         case .error: return "✕"
+        case .sleeping: return "☽"
+        case .hatching: return "🥚"
         }
     }
 
     var shortLabel: String {
         switch self {
         case .idle: return "idle"
+        case .thinking: return "thinking"
         case .working: return "working"
         case .subagentsRunning: return "subagents"
         case .waitingApproval: return "approval?"
         case .error: return "error!"
+        case .sleeping: return "sleeping"
+        case .hatching: return "hatching"
         }
     }
 
     func menuTitle(for locale: UILocale) -> String {
         switch (self, locale) {
         case (.idle, .zh): return "· 空闲"
+        case (.thinking, .zh): return "◌ 思考中"
         case (.working, .zh): return "✦ 工作中"
         case (.subagentsRunning, .zh): return "⚡ 子代理并行"
         case (.waitingApproval, .zh): return "◈ 等待审批"
         case (.error, .zh): return "✕ 出错"
+        case (.sleeping, .zh): return "☽ 打盹 (Zzz)"
+        case (.hatching, .zh): return "🥚 破壳孵化"
         case (.idle, .en): return "· Idle"
+        case (.thinking, .en): return "◌ Thinking"
         case (.working, .en): return "✦ Working"
         case (.subagentsRunning, .en): return "⚡ Subagents"
         case (.waitingApproval, .en): return "◈ Approval?"
         case (.error, .en): return "✕ Error"
+        case (.sleeping, .en): return "☽ Sleeping (Zzz)"
+        case (.hatching, .en): return "🥚 Hatching"
         }
     }
 
     var accentColor: NSColor {
         switch self {
         case .idle: return NSColor(hex: "#8AA8D6") ?? .systemBlue
+        case .thinking: return NSColor(hex: "#A78BFA") ?? .systemPurple
         case .working: return NSColor(hex: "#4CE0C5") ?? .systemTeal
         case .subagentsRunning: return NSColor(hex: "#7BF7DE") ?? .systemCyan
         case .waitingApproval: return NSColor(hex: "#FFD166") ?? .systemYellow
         case .error: return NSColor(hex: "#FF5A73") ?? .systemRed
+        case .sleeping: return NSColor(hex: "#64748B") ?? .systemGray
+        case .hatching: return NSColor(hex: "#FFE066") ?? .systemYellow
         }
     }
 
     var defaultFPS: Double {
         switch self {
         case .idle: return 2.5
+        case .thinking: return 3.0
         case .working: return 5.0
         case .subagentsRunning: return 6.0
         case .waitingApproval: return 4.0
         case .error: return 4.0
+        case .sleeping: return 2.0
+        case .hatching: return 5.0
         }
     }
 
@@ -241,6 +266,7 @@ struct StateEvent: Decodable, Equatable {
     }
 
     static let defaultIdleAfter: TimeInterval = 45.0
+    static let sleepAfter: TimeInterval = 300.0
     static let minApprovalHold: TimeInterval = 300.0
     static let legacyFreshWindow: TimeInterval = 7200.0
 
@@ -265,7 +291,10 @@ struct StateEvent: Decodable, Equatable {
 
     func effectiveState(now: Date = Date(), idleAfter: TimeInterval = StateEvent.defaultIdleAfter) -> (BuddyState, Bool) {
         let st = parsedState
-        if st == .idle || idleAfter <= 0 {
+        if let updated = updatedAt, (st == .idle || st == .sleeping), now.timeIntervalSince(updated) >= StateEvent.sleepAfter {
+            return (.sleeping, true)
+        }
+        if st == .idle || st == .sleeping || idleAfter <= 0 {
             return (st, false)
         }
         guard let updated = updatedAt else {
@@ -275,7 +304,11 @@ struct StateEvent: Decodable, Equatable {
         if st == .waitingApproval && limit < StateEvent.minApprovalHold {
             limit = StateEvent.minApprovalHold
         }
-        if now.timeIntervalSince(updated) > limit {
+        let elapsed = now.timeIntervalSince(updated)
+        if elapsed >= StateEvent.sleepAfter {
+            return (.sleeping, true)
+        }
+        if elapsed > limit {
             return (.idle, true)
         }
         return (st, false)
@@ -380,10 +413,79 @@ struct NoticeEvent: Decodable, Equatable {
     }
 }
 
+struct NutrientsModel: Decodable, Equatable {
+    let compute: Int?
+    let craft: Int?
+    let swarm: Int?
+    let grit: Int?
+    let night: Int?
+
+    var computeVal: Int { compute ?? 0 }
+    var craftVal: Int { craft ?? 0 }
+    var swarmVal: Int { swarm ?? 0 }
+    var gritVal: Int { grit ?? 0 }
+    var nightVal: Int { night ?? 0 }
+}
+
+struct ActiveEggModel: Decodable, Equatable {
+    let eggID: String
+    let startedAt: Date?
+    let requiredMinutes: Int?
+    let requiredHeat: Int?
+    let currentHeat: Int?
+    let nutrients: NutrientsModel?
+    let stage: Int?
+    let readyToHatch: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case eggID = "egg_id"
+        case startedAt = "started_at"
+        case requiredMinutes = "required_minutes"
+        case requiredHeat = "required_heat"
+        case currentHeat = "current_heat"
+        case nutrients
+        case stage
+        case readyToHatch = "ready_to_hatch"
+    }
+
+    func timePercent(now: Date = Date()) -> Int {
+        guard let started = startedAt else { return 0 }
+        let req = max(1, requiredMinutes ?? 120)
+        let elapsedMin = max(0, now.timeIntervalSince(started) / 60.0)
+        return min(100, Int((elapsedMin * 100.0) / Double(req)))
+    }
+
+    var heatPercent: Int {
+        let req = max(1, requiredHeat ?? 100)
+        return min(100, max(0, ((currentHeat ?? 0) * 100) / req))
+    }
+
+    func isReady(now: Date = Date()) -> Bool {
+        if readyToHatch == true { return true }
+        return timePercent(now: now) >= 100 && heatPercent >= 100
+    }
+
+    func overallPercent(now: Date = Date()) -> Int {
+        let t = timePercent(now: now)
+        let h = heatPercent
+        if t >= 100 && h >= 100 { return 100 }
+        return min(99, (t + h) / 2)
+    }
+
+    func liveStage(now: Date = Date()) -> Int {
+        if isReady(now: now) || overallPercent(now: now) >= 85 { return 3 }
+        if overallPercent(now: now) >= 40 { return 2 }
+        return max(1, stage ?? 1)
+    }
+}
+
 struct GrowthProfile: Decodable, Equatable {
     let version: Int?
     let activeSpecies: String?
     let species: [String: SpeciesProgress]?
+    let nutrients: NutrientsModel?
+    let activeEgg: ActiveEggModel?
+    let totalHatched: Int?
     let achievements: [String: Date]?
     let totalTurns: Int?
     let totalTools: Int?
@@ -395,11 +497,15 @@ struct GrowthProfile: Decodable, Equatable {
     let streakDays: Int?
     let lastEvolution: NoticeEvent?
     let lastAchievement: NoticeEvent?
+    let lastHatch: NoticeEvent?
 
     enum CodingKeys: String, CodingKey {
         case version
         case activeSpecies = "active_species"
         case species
+        case nutrients
+        case activeEgg = "active_egg"
+        case totalHatched = "total_hatched"
         case achievements
         case totalTurns = "total_turns"
         case totalTools = "total_tools"
@@ -411,6 +517,7 @@ struct GrowthProfile: Decodable, Equatable {
         case streakDays = "streak_days"
         case lastEvolution = "last_evolution"
         case lastAchievement = "last_achievement"
+        case lastHatch = "last_hatch"
     }
 
     static func xpForNextLevel(_ level: Int) -> Int {
@@ -468,6 +575,9 @@ enum AchievementCatalog {
         AchievementMeta(id: "streak_3", title: "三日连击", name: "3-Day Streak", rewardXP: 40),
         AchievementMeta(id: "first_evolution", title: "初次进化", name: "First Evolution", rewardXP: 50),
         AchievementMeta(id: "apex_form", title: "终极形态", name: "Apex Form", rewardXP: 60),
+        AchievementMeta(id: "egg_keeper", title: "孵蛋守护者", name: "Egg Keeper", rewardXP: 30),
+        AchievementMeta(id: "balanced_diet", title: "五维均衡", name: "Balanced Diet", rewardXP: 45),
+        AchievementMeta(id: "trio_collector", title: "三栖伙伴", name: "Trio Collector", rewardXP: 60),
     ]
 }
 
@@ -498,6 +608,8 @@ struct ThemeSpec: Decodable {
     let name: String
     let displayName: String?
     let description: String?
+    let kind: String?
+    let starter: Bool?
     let dexNumber: Int?
     let element: String?
     let rarity: String?
@@ -542,7 +654,7 @@ struct CompiledStage {
         if let anim = animations[state], !anim.frames.isEmpty {
             return anim
         }
-        if state == .subagentsRunning, let work = animations[.working], !work.frames.isEmpty {
+        if (state == .subagentsRunning || state == .thinking), let work = animations[.working], !work.frames.isEmpty {
             return work
         }
         if let idle = animations[.idle], !idle.frames.isEmpty {
@@ -558,12 +670,16 @@ struct CompiledStage {
 struct CompiledTheme {
     let name: String
     let displayName: String
+    let kind: String
+    let isStarter: Bool
     let element: String
     let rarity: String
     let pixelWidth: Int
     let pixelHeight: Int
     let stages: [CompiledStage]
     let isCustom: Bool
+
+    var isEgg: Bool { kind == "egg" }
 
     func stageObj(for stageNum: Int) -> CompiledStage {
         if let exact = stages.first(where: { $0.stage == stageNum }) {
@@ -681,6 +797,8 @@ struct CompiledTheme {
         return CompiledTheme(
             name: spec.name.lowercased(),
             displayName: display,
+            kind: (spec.kind ?? "species").lowercased(),
+            isStarter: spec.starter ?? false,
             element: spec.element ?? "custom",
             rarity: spec.rarity ?? "common",
             pixelWidth: pxW,

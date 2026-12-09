@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let launchedAt = Date()
     private var lastCelebratedEvolutionAt: Date?
     private var lastCelebratedAchievementAt: Date?
+    private var lastCelebratedHatchAt: Date?
     private var evoAnimTimer: Timer?
     private var evoAnimStep: Int = 0
     private var evoFromStage: Int = 1
@@ -274,8 +275,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var speciesThemes: [CompiledTheme] {
+        themes.filter { !$0.isEgg }
+    }
+
+    private var eggThemes: [CompiledTheme] {
+        themes.filter { $0.isEgg }
+    }
+
     private func currentTheme() -> CompiledTheme? {
-        themes.first(where: { $0.name == activeThemeName }) ?? themes.first
+        speciesThemes.first(where: { $0.name == activeThemeName }) ?? speciesThemes.first ?? themes.first
+    }
+
+    private func displayedTheme() -> CompiledTheme? {
+        if !isPreviewActive,
+           let egg = growthProfile?.activeEgg,
+           let eggTheme = eggThemes.first(where: { $0.name == egg.eggID.lowercased() }) {
+            return eggTheme
+        }
+        return currentTheme()
+    }
+
+    private var isShowingEgg: Bool {
+        !isPreviewActive && growthProfile?.activeEgg != nil && displayedTheme()?.isEgg == true
     }
 
     private func currentSpeciesProgress() -> SpeciesProgress {
@@ -299,6 +321,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let preview = previewStageOverride {
             return preview
+        }
+        if isShowingEgg, let egg = growthProfile?.activeEgg {
+            return egg.liveStage()
         }
         return currentSpeciesProgress().effectiveDisplayStage
     }
@@ -410,12 +435,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func resizePanelForThemeOrScale() {
-        let newSize = PixelCanvasView.preferredSize(for: currentTheme(), scale: scale.cgFloat)
+        let th = displayedTheme()
+        let newSize = PixelCanvasView.preferredSize(for: th, scale: scale.cgFloat)
         var frame = panel.frame
         frame.size = newSize
         panel.setFrame(frame, display: true)
         canvasView.pixelScale = scale.cgFloat
-        canvasView.theme = currentTheme()
+        canvasView.theme = th
         canvasView.activeStage = resolvedStageNumber()
         reconcileAll(forceOrder: true)
     }
@@ -452,20 +478,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleProfileUpdate(_ prof: GrowthProfile) {
         let firstLoad = (growthProfile == nil)
+        let prevEggID = growthProfile?.activeEgg?.eggID
         growthProfile = prof
 
         if firstLoad {
             lastCelebratedEvolutionAt = prof.lastEvolution?.at
             lastCelebratedAchievementAt = prof.lastAchievement?.at
+            lastCelebratedHatchAt = prof.lastHatch?.at
         } else {
-            if let evo = prof.lastEvolution, let ts = evo.at,
+            if let hatch = prof.lastHatch, let ts = hatch.at,
+               ts > launchedAt, ts != lastCelebratedHatchAt {
+                lastCelebratedHatchAt = ts
+                if let spName = hatch.species, !spName.isEmpty {
+                    activeThemeName = spName.lowercased()
+                }
+                let label = hatch.stageName ?? activeThemeName
+                startEvolutionFlash(from: 1, to: 1, toast: t("✨ 破壳诞生！\(label)", "✨ Hatched! \(label)"))
+            } else if let evo = prof.lastEvolution, let ts = evo.at,
                ts > launchedAt, ts != lastCelebratedEvolutionAt {
                 lastCelebratedEvolutionAt = ts
                 let fromS = evo.fromStage ?? 1
                 let toS = evo.toStage ?? 2
                 let label = evo.stageName ?? "Stage \(toS)"
                 let lv = evo.level ?? currentSpeciesProgress().level
-                startEvolutionFlash(from: fromS, to: toS, toast: "★ 进化！\(label) (Lv.\(lv))")
+                startEvolutionFlash(from: fromS, to: toS, toast: t("★ 进化！\(label) (Lv.\(lv))", "★ Evolved! \(label) (Lv.\(lv))"))
             } else if let ach = prof.lastAchievement, let ts = ach.at,
                       ts > launchedAt, ts != lastCelebratedAchievementAt {
                 lastCelebratedAchievementAt = ts
@@ -475,7 +511,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        if prevEggID != prof.activeEgg?.eggID {
+            canvasView?.theme = displayedTheme()
+            frameIndex = 0
+        }
         if !isPlayingEvolution {
+            canvasView?.theme = displayedTheme()
             canvasView?.activeStage = resolvedStageNumber()
         }
         reconcileAll(forceOrder: false)
@@ -600,6 +641,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let stObj = th.stageObj(for: previewStage)
             return "★ \(stObj.dexTag) \(stObj.title.isEmpty ? stObj.name : stObj.title)"
         }
+        if isShowingEgg, let egg = growthProfile?.activeEgg {
+            if egg.isReady() {
+                return t("✨ 神秘蛋可破壳！(点菜单孵化)", "✨ Egg Ready! (Hatch in Menu)")
+            }
+            let pct = egg.overallPercent()
+            return t("🥚 孵化中 \(pct)% · 时长\(egg.timePercent())% 热量\(egg.heatPercent)%", "🥚 Incubating \(pct)% · T:\(egg.timePercent())% H:\(egg.heatPercent)%")
+        }
         if let ev = activeEvent {
             return ev.caption(effectiveState: displayedState, isStale: displayedStale, levelTag: "Lv.\(lv)")
         }
@@ -631,11 +679,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let nextState: BuddyState
         let nextStale: Bool
         if demoMode {
-            let states = BuddyState.allCases
+            let states = BuddyState.previewCases
             nextState = states[demoIndex % states.count]
             nextStale = false
         } else if let manual = manualOverrideState {
             nextState = manual
+            nextStale = false
+        } else if isShowingEgg, let egg = growthProfile?.activeEgg, egg.isReady(now: now) {
+            nextState = .hatching
             nextStale = false
         } else if let ev = resolvedEvent {
             (nextState, nextStale) = ev.effectiveState(now: now)
@@ -652,6 +703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if !isPlayingEvolution {
+            canvasView.theme = displayedTheme()
             canvasView.activeStage = resolvedStageNumber()
         }
         canvasView.effectiveState = displayedState
@@ -791,7 +843,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        let anim = currentTheme()?.animation(for: displayedState, stage: resolvedStageNumber())
+        let anim = displayedTheme()?.animation(for: displayedState, stage: resolvedStageNumber())
         let baseFPS = anim?.fps ?? displayedState.defaultFPS
         let effectiveFPS = max(0.5, min(24.0, baseFPS * speed.multiplier))
         let desiredInterval = 1.0 / effectiveFPS
@@ -810,7 +862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func advanceFrame() {
-        guard let anim = currentTheme()?.animation(for: displayedState, stage: resolvedStageNumber()),
+        guard let anim = displayedTheme()?.animation(for: displayedState, stage: resolvedStageNumber()),
               !anim.frames.isEmpty else { return }
         frameIndex = (frameIndex + 1) % anim.frames.count
         canvasView.frameIndex = frameIndex
@@ -911,8 +963,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         atlasMenu.addItem(evoDemoItem)
         atlasMenu.addItem(.separator())
 
-        let totalForms = themes.reduce(0) { $0 + $1.stages.count }
-        let unlockedForms = themes.reduce(0) { acc, th in
+        let totalForms = speciesThemes.reduce(0) { $0 + $1.stages.count }
+        let unlockedForms = speciesThemes.reduce(0) { acc, th in
             let prog = growthProfile?.progress(for: th.name)
             return acc + th.stages.filter { prog?.hasUnlocked(stage: $0.stage) ?? ($0.stage == 1) }.count
         }
@@ -924,7 +976,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         atlasHeader.isEnabled = false
         atlasMenu.addItem(atlasHeader)
 
-        for th in themes {
+        for th in speciesThemes {
             let prog = growthProfile?.progress(for: th.name)
             let thElem = ElementCatalog.label(th.element)
             for st in th.stages {
@@ -940,11 +992,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 mi.target = self
                 mi.representedObject = "\(th.name):\(st.stage):\(unlocked ? "1" : "0")"
-                let isCurrent = (th.name == activeThemeName && resolvedStageNumber() == st.stage)
+                let isCurrent = (!isShowingEgg && th.name == activeThemeName && resolvedStageNumber() == st.stage)
                 mi.state = isCurrent ? .on : .off
                 atlasMenu.addItem(mi)
             }
         }
+        atlasMenu.addItem(.separator())
+
+        // 5-Dimensional AI Nutrients Submenu
+        let nut = growthProfile?.nutrients
+        let nutRoot = NSMenuItem(title: t("⚡ 5 维 AI 养分", "⚡ 5D AI Nutrients"), action: nil, keyEquivalent: "")
+        let nutMenu = NSMenu()
+        let nutRows: [(String, Int)] = [
+            ("算力 / Compute", nut?.computeVal ?? 0),
+            ("工具 / Craft", nut?.craftVal ?? 0),
+            ("协作 / Swarm", nut?.swarmVal ?? 0),
+            ("韧性 / Grit", nut?.gritVal ?? 0),
+            ("夜行 / Night", nut?.nightVal ?? 0),
+        ]
+        for (lbl, val) in nutRows {
+            let mi = NSMenuItem(title: "\(lbl):  \(val)", action: nil, keyEquivalent: "")
+            mi.isEnabled = false
+            nutMenu.addItem(mi)
+        }
+        nutRoot.submenu = nutMenu
+        atlasMenu.addItem(nutRoot)
+
+        // Mystery Egg Hatchery Submenu
+        let eggRoot = NSMenuItem(title: t("🥚 神秘蛋孵化屋", "🥚 Mystery Egg Hatchery"), action: nil, keyEquivalent: "")
+        let eggMenu = NSMenu()
+        if let activeEgg = growthProfile?.activeEgg {
+            let eggTitle = eggThemes.first(where: { $0.name == activeEgg.eggID.lowercased() })?.displayName ?? activeEgg.eggID
+            let statusStr = activeEgg.isReady()
+                ? t("✨ \(eggTitle) 已就绪！(100%)", "✨ \(eggTitle) Ready to Hatch! (100%)")
+                : t("🥚 \(eggTitle) · 时长 \(activeEgg.timePercent())% · 热量 \(activeEgg.heatPercent)%", "🥚 \(eggTitle) · Time \(activeEgg.timePercent())% · Heat \(activeEgg.heatPercent)%")
+            let stRow = NSMenuItem(title: statusStr, action: nil, keyEquivalent: "")
+            stRow.isEnabled = false
+            eggMenu.addItem(stRow)
+
+            if activeEgg.isReady() {
+                let hatchNow = NSMenuItem(title: t("✨ 立即破壳孵化！", "✨ Hatch Mystery Egg Now!"), action: #selector(hatchEggFromMenu), keyEquivalent: "")
+                hatchNow.target = self
+                eggMenu.addItem(hatchNow)
+            }
+            let cancelEgg = NSMenuItem(title: t("取消当前孵蛋（恢复伙伴）", "Cancel Incubation (Return Partner)"), action: #selector(cancelEggFromMenu), keyEquivalent: "")
+            cancelEgg.target = self
+            eggMenu.addItem(cancelEgg)
+            eggMenu.addItem(.separator())
+        }
+        for eg in eggThemes {
+            let mi = NSMenuItem(
+                title: t("领养 \(eg.displayName) [\(ElementCatalog.label(eg.element))] (标准 2h)", "Adopt \(eg.displayName) [\(ElementCatalog.label(eg.element))] (2h)"),
+                action: #selector(adoptEggFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            mi.target = self
+            mi.representedObject = "\(eg.name):0"
+            eggMenu.addItem(mi)
+
+            let miFast = NSMenuItem(
+                title: t("  ⚡ 快速体验：\(eg.displayName) (1分钟速孵)", "  ⚡ Fast Demo: \(eg.displayName) (1m)"),
+                action: #selector(adoptEggFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            miFast.target = self
+            miFast.representedObject = "\(eg.name):1"
+            eggMenu.addItem(miFast)
+        }
+        eggRoot.submenu = eggMenu
+        atlasMenu.addItem(eggRoot)
         atlasMenu.addItem(.separator())
 
         let unlockedAchMap = growthProfile?.achievements ?? [:]
@@ -1008,7 +1124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 5. Species / Size / Speed
         let themeItem = NSMenuItem(title: t("物种", "Species"), action: nil, keyEquivalent: "")
         let themeMenu = NSMenu()
-        for t in themes {
+        for t in speciesThemes {
             let suffix = t.isCustom ? self.t(" [自定义包]", " [Custom]") : ""
             let prog = growthProfile?.progress(for: t.name)
             let lvStr = "Lv.\(prog?.level ?? 1)"
@@ -1019,7 +1135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
             mi.target = self
             mi.representedObject = t.name
-            mi.state = (t.name == activeThemeName) ? .on : .off
+            mi.state = (!isShowingEgg && t.name == activeThemeName) ? .on : .off
             themeMenu.addItem(mi)
         }
         themeMenu.addItem(.separator())
@@ -1100,7 +1216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         liveItem.target = self
         liveItem.state = (!demoMode && manualOverrideState == nil && previewStageOverride == nil) ? .on : .off
         previewMenu.addItem(liveItem)
-        for st in BuddyState.allCases {
+        for st in BuddyState.previewCases {
             let mi = NSMenuItem(title: st.menuTitle(for: uiLocale), action: #selector(selectPreviewState(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = st.rawValue
@@ -1140,7 +1256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.1.0-m1)", "Quit Nyxo (v0.1.0-m1)"), action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.2.0-m2)", "Quit Nyxo (v0.2.0-m2)"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -1156,6 +1272,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleFormLock() {
         let sp = currentSpeciesProgress()
         watcher.patchProfilePreferences(speciesKey: sp.species, locked: !sp.isLocked)
+    }
+
+    @objc private func adoptEggFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        let parts = raw.split(separator: ":")
+        guard parts.count == 2 else { return }
+        let eggID = String(parts[0])
+        let fast = (parts[1] == "1")
+        var args = ["hatch", "--adopt", eggID]
+        if fast { args.append("--fast") }
+        previewStageOverride = nil
+        manualOverrideState = nil
+        demoMode = false
+        watcher.runNyxoCLI(arguments: args) { [weak self] ok in
+            guard let self = self, ok else { return }
+            self.showToast(
+                self.t("🥚 开始温育神秘蛋！", "🥚 Egg incubation started!"),
+                accent: NSColor(hex: "#FFD166")!,
+                duration: 2.8
+            )
+            self.reconcileAll(forceOrder: true)
+        }
+    }
+
+    @objc private func hatchEggFromMenu() {
+        watcher.runNyxoCLI(arguments: ["hatch", "--now"]) { [weak self] ok in
+            guard let self = self, !ok else { return }
+            self.showToast(
+                self.t("🥚 时长或热量未满，继续编码温育吧！", "🥚 Needs more time or coding heat!"),
+                accent: NSColor(hex: "#FFD166")!,
+                duration: 2.5
+            )
+        }
+    }
+
+    @objc private func cancelEggFromMenu() {
+        watcher.runNyxoCLI(arguments: ["hatch", "--cancel"]) { [weak self] _ in
+            self?.reconcileAll(forceOrder: true)
+        }
     }
 
     @objc private func triggerDemoEvolutionFlash() {
@@ -1298,7 +1453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self = self else { return }
-                    self.demoIndex = (self.demoIndex + 1) % BuddyState.allCases.count
+                    self.demoIndex = (self.demoIndex + 1) % BuddyState.previewCases.count
                     self.reconcileAll(forceOrder: false)
                 }
             }

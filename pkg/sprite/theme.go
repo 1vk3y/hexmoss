@@ -45,18 +45,27 @@ type StateAnimation struct {
 	Frames []Frame `json:"frames"`
 }
 
+// PackKind distinguishes collectable creature species from mystery egg shells.
+const (
+	KindSpecies = "species"
+	KindEgg     = "egg"
+)
+
 // EvolutionStage defines one growth/evolution form of a species (e.g. Stage 1
 // starter -> Stage 2 Lv.10 -> Stage 3 Lv.25) in a pure-JSON data-driven pack.
 type EvolutionStage struct {
-	Stage           int                           `json:"stage"`
-	DexNumber       int                           `json:"dexNumber,omitempty"`
-	Name            string                        `json:"name"`
-	Title           string                        `json:"title,omitempty"`
-	MinLevel        int                           `json:"minLevel"`
-	Description     string                        `json:"description,omitempty"`
-	Palette         map[string]string             `json:"palette,omitempty"`
-	States          map[BuddyState]StateAnimation `json:"states"`
-	compiledPalette map[rune]RGB
+	Stage            int                           `json:"stage"`
+	DexNumber        int                           `json:"dexNumber,omitempty"`
+	Name             string                        `json:"name"`
+	Title            string                        `json:"title,omitempty"`
+	MinLevel         int                           `json:"minLevel"`
+	MinDays          int                           `json:"minDays,omitempty"`
+	MinNutrient      string                        `json:"minNutrient,omitempty"`
+	MinNutrientValue int                           `json:"minNutrientValue,omitempty"`
+	Description      string                        `json:"description,omitempty"`
+	Palette          map[string]string             `json:"palette,omitempty"`
+	States           map[BuddyState]StateAnimation `json:"states"`
+	compiledPalette  map[rune]RGB
 }
 
 // CompiledPalette returns a copy of the stage's validated rune -> RGB palette.
@@ -118,15 +127,33 @@ type ThemeMetadata struct {
 	DisplayName string      `json:"displayName"`
 	Description string      `json:"description,omitempty"`
 	Author      string      `json:"author,omitempty"`
+	Kind        string      `json:"kind,omitempty"`    // "species" (default) or "egg"
+	Starter     bool        `json:"starter,omitempty"` // data-driven starter roster flag
 	DexNumber   int         `json:"dexNumber,omitempty"`
 	Element     string      `json:"element,omitempty"`
+	Locomotion  string      `json:"locomotion,omitempty"` // M3+: walker | flier | swimmer | phaser | rooted
 	Rarity      string      `json:"rarity,omitempty"`
 	UnlockRule  string      `json:"unlockRule,omitempty"`
+	EggPool     []string    `json:"eggPool,omitempty"`     // candidate species slugs for egg packs
+	EggAffinity []string    `json:"eggAffinity,omitempty"` // nutrient/element hints for egg packs
 	RenderMode  string      `json:"renderMode,omitempty"`
 	Width       int         `json:"width"`
 	Height      int         `json:"height"`
 	Source      ThemeSource `json:"-"`
 	SourcePath  string      `json:"-"`
+}
+
+// EffectiveKind returns "egg" for mystery egg packs and "species" otherwise.
+func (m ThemeMetadata) EffectiveKind() string {
+	if strings.EqualFold(strings.TrimSpace(m.Kind), KindEgg) {
+		return KindEgg
+	}
+	return KindSpecies
+}
+
+// IsEgg reports whether this pack represents a mystery egg shell.
+func (m ThemeMetadata) IsEgg() bool {
+	return m.EffectiveKind() == KindEgg
 }
 
 // Theme is a complete Terminal Buddy theme / species pack specification.
@@ -192,7 +219,7 @@ func (t *Theme) ResolveAnimation(state BuddyState) (StateAnimation, BuddyState) 
 	if anim, ok := t.States[state]; ok && len(anim.Frames) > 0 {
 		return anim, state
 	}
-	if state == StateSubagentsRunning {
+	if state == StateSubagentsRunning || state == StateThinking {
 		if anim, ok := t.States[StateWorking]; ok && len(anim.Frames) > 0 {
 			return anim, StateWorking
 		}
@@ -281,7 +308,7 @@ func (t *Theme) ResolveAnimationForStage(stageNum int, state BuddyState) (StateA
 	if anim, ok := st.States[state]; ok && len(anim.Frames) > 0 {
 		return anim, state, pal
 	}
-	if state == StateSubagentsRunning {
+	if state == StateSubagentsRunning || state == StateThinking {
 		if anim, ok := st.States[StateWorking]; ok && len(anim.Frames) > 0 {
 			return anim, StateWorking, pal
 		}
@@ -352,11 +379,13 @@ func ValidateThemeName(name string) error {
 // DefaultFPSForState returns a sensible default FPS when a custom theme omits fps.
 func DefaultFPSForState(state BuddyState) int {
 	switch state {
-	case StateIdle:
+	case StateIdle, StateSleeping:
 		return 2
+	case StateThinking:
+		return 3
 	case StateSubagentsRunning:
 		return 6
-	case StateWaitingApproval, StateError:
+	case StateWaitingApproval, StateError, StateHatching:
 		return 4
 	default:
 		return 4
@@ -589,15 +618,18 @@ func NormalizeTheme(t *Theme) (*Theme, error) {
 				stageName = out.DisplayName
 			}
 			out.Evolutions = append(out.Evolutions, EvolutionStage{
-				Stage:           ev.Stage,
-				DexNumber:       ev.DexNumber,
-				Name:            stageName,
-				Title:           strings.TrimSpace(ev.Title),
-				MinLevel:        minLv,
-				Description:     ev.Description,
-				Palette:         palCopy,
-				States:          normalizeStateMap(ev.States, mode, stagePal, out.Width, out.Height),
-				compiledPalette: stagePal,
+				Stage:            ev.Stage,
+				DexNumber:        ev.DexNumber,
+				Name:             stageName,
+				Title:            strings.TrimSpace(ev.Title),
+				MinLevel:         minLv,
+				MinDays:          ev.MinDays,
+				MinNutrient:      strings.ToLower(strings.TrimSpace(ev.MinNutrient)),
+				MinNutrientValue: ev.MinNutrientValue,
+				Description:      ev.Description,
+				Palette:          palCopy,
+				States:           normalizeStateMap(ev.States, mode, stagePal, out.Width, out.Height),
+				compiledPalette:  stagePal,
 			})
 		}
 		sort.Slice(out.Evolutions, func(i, j int) bool {
@@ -730,6 +762,43 @@ func (r *Registry) List() []*Theme {
 		result = append(result, r.themes[name])
 	}
 	return result
+}
+
+// ListSpecies returns all registered non-egg creature species in deterministic order.
+func (r *Registry) ListSpecies() []*Theme {
+	all := r.List()
+	out := make([]*Theme, 0, len(all))
+	for _, t := range all {
+		if !t.IsEgg() {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Starters returns all species marked with `"starter": true` in their JSON pack.
+// Starter roster selection is 100% data-driven with zero hardcoded species IDs.
+func (r *Registry) Starters() []*Theme {
+	all := r.ListSpecies()
+	out := make([]*Theme, 0, 3)
+	for _, t := range all {
+		if t.Starter {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Eggs returns all registered mystery egg shell packs (`"kind": "egg"`).
+func (r *Registry) Eggs() []*Theme {
+	all := r.List()
+	out := make([]*Theme, 0, 3)
+	for _, t := range all {
+		if t.IsEgg() {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // Names returns all registered theme names in List() order.

@@ -130,7 +130,7 @@ func runConfigInteractive(configFile string, stdout, stderr io.Writer) int {
 	cfg, _ := config.Load(configFile)
 	reg, _ := loadRegistry("")
 	var species []string
-	for _, th := range reg.List() {
+	for _, th := range reg.ListSpecies() {
 		species = append(species, th.Name)
 	}
 	m := newConfigTUIModel(configFile, cfg, species, stdout)

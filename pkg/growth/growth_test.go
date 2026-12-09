@@ -139,4 +139,69 @@ func TestApprovalBondErrorRecoveryAndPolyglotAchievements(t *testing.T) {
 			t.Fatalf("expected achievement %q unlocked, have %v", want, p.Achievements)
 		}
 	}
+	if p.Nutrients.Compute <= 0 || p.Nutrients.Craft <= 0 || p.Nutrients.Swarm <= 0 || p.Nutrients.Grit <= 0 || p.Nutrients.Night <= 0 {
+		t.Fatalf("expected all 5 nutrients > 0 after polyglot+tool+swarm+grit flow, got %+v", p.Nutrients)
+	}
+}
+
+func TestDualFactorMysteryEggIncubationAndHatch(t *testing.T) {
+	reg := sprite.NewRegistry()
+	eggPack, ok := reg.Get("egg_shadow")
+	if !ok || !eggPack.IsEgg() {
+		t.Fatalf("expected egg_shadow pack in registry")
+	}
+
+	p := NewProfile()
+	t0 := time.Date(2026, 12, 9, 2, 0, 0, 0, time.Local) // 02:00 local -> Night nutrient!
+	egg, err := AdoptEgg(p, eggPack, false, t0)
+	if err != nil {
+		t.Fatalf("AdoptEgg failed: %v", err)
+	}
+	if egg.Stage != 1 || egg.ReadyToHatch {
+		t.Fatalf("unexpected initial egg state: %+v", egg)
+	}
+
+	// Anti-cheese check 1: lots of AI heat in only 1 minute must NOT allow hatch!
+	FeedActiveEgg(p, 150, Nutrients{Night: 30, Compute: 10}, t0.Add(1*time.Minute))
+	if egg.ReadyToHatch {
+		t.Fatalf("egg must not be ready before RequiredMinutes")
+	}
+	if _, _, err := HatchActiveEgg(p, reg, t0.Add(1*time.Minute)); err == nil {
+		t.Fatalf("expected error hatching before time gate")
+	}
+
+	// Anti-cheese check 2: 3 hours elapsed with zero heat on a fresh egg must NOT allow hatch!
+	p2 := NewProfile()
+	egg2, _ := AdoptEgg(p2, eggPack, false, t0)
+	SyncEggProgress(egg2, t0.Add(3*time.Hour))
+	if egg2.ReadyToHatch {
+		t.Fatalf("egg must not hatch on idle time alone without AI heat")
+	}
+
+	// Both time (2h+) AND heat (100+) satisfied -> Stage 3 & ReadyToHatch!
+	tReady := t0.Add(125 * time.Minute)
+	SyncEggProgress(egg, tReady)
+	if !egg.ReadyToHatch || egg.Stage != 3 {
+		t.Fatalf("expected ready Stage 3 egg, got stage=%d ready=%v", egg.Stage, egg.ReadyToHatch)
+	}
+
+	chosen, sp, err := HatchActiveEgg(p, reg, tReady)
+	if err != nil {
+		t.Fatalf("HatchActiveEgg failed: %v", err)
+	}
+	if chosen == nil || chosen.Name != "sylva" {
+		t.Fatalf("expected egg_shadow + Night nutrient to hatch sylva, got %v", chosen)
+	}
+	if p.ActiveEgg != nil || p.TotalHatched != 1 || p.ActiveSpecies != "sylva" {
+		t.Fatalf("post-hatch profile invalid: egg=%v hatched=%d active=%q", p.ActiveEgg, p.TotalHatched, p.ActiveSpecies)
+	}
+	if sp.HatchedFrom != "egg_shadow" || sp.Nutrients.Night < 30 {
+		t.Fatalf("expected hatched metadata & birth nutrients transferred, got %+v", sp)
+	}
+	if _, ok := p.Achievements["egg_keeper"]; !ok {
+		t.Fatalf("expected egg_keeper achievement unlocked")
+	}
+	if p.LastHatch == nil || p.LastHatch.Species != "sylva" {
+		t.Fatalf("expected LastHatch recorded: %+v", p.LastHatch)
+	}
 }
