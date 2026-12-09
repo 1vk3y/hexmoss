@@ -77,7 +77,7 @@ func ImportFromPNG(opts PNGImportOptions) (*sprite.Theme, error) {
 	}
 	maxCols := opts.MaxColors
 	if maxCols <= 0 || maxCols > 26 {
-		maxCols = 24
+		maxCols = 16
 	}
 	tol := opts.BGTolerance
 	if tol <= 0 {
@@ -128,7 +128,7 @@ func ImportFromPNG(opts PNGImportOptions) (*sprite.Theme, error) {
 			}
 		}
 
-		framesRGBA, err := loadAndSliceImage(stIn.ImagePath, opts.StripFrames)
+		framesRGBA, err := loadAndSliceImage(stIn.ImagePath, opts.StripFrames, bgMode, tol)
 		if err != nil {
 			return nil, fmt.Errorf("stage %d (%s): %w", stageNum, stIn.ImagePath, err)
 		}
@@ -139,9 +139,9 @@ func ImportFromPNG(opts PNGImportOptions) (*sprite.Theme, error) {
 		}
 
 		// Reserve 3 subtle FX spark colors if palette still has headroom (<= 32 total).
-		fxCyan := reservePaletteColor(pal, "#4CE0C5")
-		fxGold := reservePaletteColor(pal, "#FFD166")
-		fxRed := reservePaletteColor(pal, "#FF5A73")
+		fxCyan := reservePaletteColor(pal, "#2DD4BF")
+		fxGold := reservePaletteColor(pal, "#FACC15")
+		fxRed := reservePaletteColor(pal, "#FB7185")
 
 		states := synthesizeAnimatedStates(baseGrids, pxW, pxH, fxCyan, fxGold, fxRed)
 		if idx == 0 {
@@ -204,7 +204,7 @@ func ImportFromPNG(opts PNGImportOptions) (*sprite.Theme, error) {
 	return norm, nil
 }
 
-func loadAndSliceImage(path string, stripFrames int) ([]*image.NRGBA, error) {
+func loadAndSliceImage(path string, stripFrames int, bgMode string, tol int) ([]*image.NRGBA, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -219,16 +219,62 @@ func loadAndSliceImage(path string, stripFrames int) ([]*image.NRGBA, error) {
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("empty image dimensions %dx%d", w, h)
 	}
+	full := toNRGBA(img, b)
+	removeBackground(full, bgMode, tol)
+
 	if stripFrames <= 1 || stripFrames > 8 || w < stripFrames*4 {
-		return []*image.NRGBA{toNRGBA(img, b)}, nil
+		return []*image.NRGBA{full}, nil
 	}
+
+	// Smart horizontal alpha-projection island slicer: cleanly isolates uneven-spaced
+	// frames in AI or hand-drawn sprite sheets without ever clipping tails/wings!
+	if spans := findHorizontalSpriteSpans(full, stripFrames); len(spans) == stripFrames {
+		out := make([]*image.NRGBA, 0, stripFrames)
+		for _, sp := range spans {
+			sub := image.Rect(sp[0], 0, sp[1]+1, h)
+			out = append(out, toNRGBA(full, sub))
+		}
+		return out, nil
+	}
+
+	// Fallback: equal-width strip slice (for tightly packed synthetic strips).
 	frameW := w / stripFrames
-	var out []*image.NRGBA
+	out := make([]*image.NRGBA, 0, stripFrames)
 	for i := 0; i < stripFrames; i++ {
-		sub := image.Rect(b.Min.X+i*frameW, b.Min.Y, b.Min.X+(i+1)*frameW, b.Max.Y)
-		out = append(out, toNRGBA(img, sub))
+		sub := image.Rect(i*frameW, 0, (i+1)*frameW, h)
+		out = append(out, toNRGBA(full, sub))
 	}
 	return out, nil
+}
+
+func findHorizontalSpriteSpans(img *image.NRGBA, expected int) [][2]int {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	minSpanW := maxInt(4, w/(expected*8))
+	var spans [][2]int
+	inSpan := false
+	start := 0
+	for x := 0; x < w; x++ {
+		has := false
+		for y := 0; y < h; y++ {
+			if img.NRGBAAt(x, y).A >= 128 {
+				has = true
+				break
+			}
+		}
+		if has && !inSpan {
+			inSpan = true
+			start = x
+		} else if !has && inSpan {
+			if x-start >= minSpanW {
+				spans = append(spans, [2]int{start, x - 1})
+			}
+			inSpan = false
+		}
+	}
+	if inSpan && w-start >= minSpanW {
+		spans = append(spans, [2]int{start, w - 1})
+	}
+	return spans
 }
 
 func toNRGBA(src image.Image, rect image.Rectangle) *image.NRGBA {
@@ -350,137 +396,115 @@ func removeBackground(img *image.NRGBA, bgMode string, tolerance int) {
 		tryPush(cur.x, cur.y+1)
 		tryPush(cur.x, cur.y-1)
 	}
-}
 
-func quantizeFramesToGrid(frames []*image.NRGBA, pxW, pxH, maxColors int, bgMode string, tol int) (map[string]string, [][]string, error) {
-	// Clean backgrounds and compute shared tight bounding box across frames for steady registration.
-	minX, minY := math.MaxInt32, math.MaxInt32
-	maxX, maxY := -1, -1
-	for _, fr := range frames {
-		removeBackground(fr, bgMode, tol)
-		w, h := fr.Bounds().Dx(), fr.Bounds().Dy()
-		for y := 0; y < h; y++ {
-			for x := 0; x < w; x++ {
-				if fr.NRGBAAt(x, y).A >= 128 {
-					if x < minX {
-						minX = x
+	// Strip washed-out anti-alias halo fringes bordering removed bright solid backgrounds.
+	if rgbLuma(target) >= 200 {
+		for pass := 0; pass < 2; pass++ {
+			var halo []pt
+			for y := 1; y < h-1; y++ {
+				for x := 1; x < w-1; x++ {
+					p := img.NRGBAAt(x, y)
+					if p.A < 128 {
+						continue
 					}
-					if x > maxX {
-						maxX = x
-					}
-					if y < minY {
-						minY = y
-					}
-					if y > maxY {
-						maxY = y
-					}
-				}
-			}
-		}
-	}
-	if maxX < minX || maxY < minY {
-		return nil, nil, fmt.Errorf("image contains no visible opaque pixels after background removal")
-	}
-
-	cropW := maxX - minX + 1
-	cropH := maxY - minY + 1
-
-	// Fit inside (pxW - 2) x (pxH - 2) preserving aspect ratio so sprites never clip or stretch.
-	availW := float64(maxInt(4, pxW-2))
-	availH := float64(maxInt(4, pxH-2))
-	scale := math.Min(availW/float64(cropW), availH/float64(cropH))
-	dstW := maxInt(1, int(math.Round(float64(cropW)*scale)))
-	dstH := maxInt(1, int(math.Round(float64(cropH)*scale)))
-	if dstW > pxW {
-		dstW = pxW
-	}
-	if dstH > pxH {
-		dstH = pxH
-	}
-	offX := (pxW - dstW) / 2
-	offY := pxH - dstH - 1 // anchor neatly 1px above bottom edge for clean ground/ledge stance!
-	if offY < 0 {
-		offY = 0
-	}
-
-	// Resample each frame to an RGB + opaque mask grid using crisp real-color cell sampling.
-	type cell struct {
-		opaque bool
-		col    rgbColor
-	}
-	sampledFrames := make([][][]cell, len(frames))
-	var allOpaque []rgbColor
-
-	for fIdx, fr := range frames {
-		grid := make([][]cell, pxH)
-		for y := 0; y < pxH; y++ {
-			grid[y] = make([]cell, pxW)
-		}
-		for dy := 0; dy < dstH; dy++ {
-			sy0 := minY + int(math.Floor(float64(dy)*float64(cropH)/float64(dstH)))
-			sy1 := minY + int(math.Ceil(float64(dy+1)*float64(cropH)/float64(dstH)))
-			if sy1 <= sy0 {
-				sy1 = sy0 + 1
-			}
-			if sy1 > maxY+1 {
-				sy1 = maxY + 1
-			}
-			for dx := 0; dx < dstW; dx++ {
-				sx0 := minX + int(math.Floor(float64(dx)*float64(cropW)/float64(dstW)))
-				sx1 := minX + int(math.Ceil(float64(dx+1)*float64(cropW)/float64(dstW)))
-				if sx1 <= sx0 {
-					sx1 = sx0 + 1
-				}
-				if sx1 > maxX+1 {
-					sx1 = maxX + 1
-				}
-
-				total := 0
-				var samples []rgbColor
-				var sumR, sumG, sumB int
-				for sy := sy0; sy < sy1; sy++ {
-					for sx := sx0; sx < sx1; sx++ {
-						total++
-						p := fr.NRGBAAt(sx, sy)
-						if p.A >= 128 {
-							c := rgbColor{p.R, p.G, p.B}
-							samples = append(samples, c)
-							sumR += int(c.R)
-							sumG += int(c.G)
-							sumB += int(c.B)
+					if p.R > 205 && p.G > 205 && p.B > 205 {
+						if img.NRGBAAt(x+1, y).A < 128 || img.NRGBAAt(x-1, y).A < 128 ||
+							img.NRGBAAt(x, y+1).A < 128 || img.NRGBAAt(x, y-1).A < 128 {
+							halo = append(halo, pt{x, y})
 						}
 					}
 				}
-				if total == 0 || float64(len(samples))/float64(total) < 0.35 {
-					continue
-				}
-				avg := rgbColor{
-					R: uint8(sumR / len(samples)),
-					G: uint8(sumG / len(samples)),
-					B: uint8(sumB / len(samples)),
-				}
-				// Snap to closest actual pixel in cell to avoid washed-out edge blending.
-				best := samples[0]
-				bestD := rgbDist(best, avg)
-				for _, s := range samples[1:] {
-					if d := rgbDist(s, avg); d < bestD {
-						bestD = d
-						best = s
-					}
-				}
-				grid[offY+dy][offX+dx] = cell{opaque: true, col: best}
-				allOpaque = append(allOpaque, best)
+			}
+			for _, p := range halo {
+				img.SetNRGBA(p.x, p.y, color.NRGBA{0, 0, 0, 0})
 			}
 		}
-		sampledFrames[fIdx] = grid
+	}
+}
+
+type frameBounds struct {
+	x0, x1, y0, y1 int
+	headCX         float64
+}
+
+func quantizeFramesToGrid(frames []*image.NRGBA, pxW, pxH, maxColors int, bgMode string, tol int) (map[string]string, [][]string, error) {
+	bounds := make([]frameBounds, len(frames))
+	globalTop := math.MaxInt32
+	globalBot := -1
+	var rawAllOpaque []rgbColor
+
+	for i, fr := range frames {
+		removeBackground(fr, bgMode, tol)
+		w, h := fr.Bounds().Dx(), fr.Bounds().Dy()
+		x0, x1 := math.MaxInt32, -1
+		y0, y1 := math.MaxInt32, -1
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				p := fr.NRGBAAt(x, y)
+				if p.A >= 128 {
+					if x < x0 {
+						x0 = x
+					}
+					if x > x1 {
+						x1 = x
+					}
+					if y < y0 {
+						y0 = y
+					}
+					if y > y1 {
+						y1 = y
+					}
+				}
+			}
+		}
+		if x1 < x0 || y1 < y0 {
+			return nil, nil, fmt.Errorf("image frame %d contains no visible opaque pixels after background removal", i)
+		}
+		// Compute head/upper-torso horizontal centroid (top 48%) so tail/wing swings
+		// NEVER cause horizontal body jitter across animation frames!
+		headEndY := y0 + int(float64(y1-y0)*0.48)
+		var sumX, cntX int64
+		for y := y0; y <= headEndY; y++ {
+			for x := x0; x <= x1; x++ {
+				if fr.NRGBAAt(x, y).A >= 128 {
+					sumX += int64(x)
+					cntX++
+				}
+			}
+		}
+		headCX := float64(x0+x1) * 0.5
+		if cntX > 0 {
+			headCX = float64(sumX) / float64(cntX)
+		}
+		bounds[i] = frameBounds{x0: x0, x1: x1, y0: y0, y1: y1, headCX: headCX}
+		if y0 < globalTop {
+			globalTop = y0
+		}
+		if y1 > globalBot {
+			globalBot = y1
+		}
+
+		// Subsample raw opaque pixels to build saliency palette directly from true source colors.
+		step := 1
+		if (x1-x0+1)*(y1-y0+1) > 12000 {
+			step = 2
+		}
+		for y := y0; y <= y1; y += step {
+			for x := x0; x <= x1; x += step {
+				p := fr.NRGBAAt(x, y)
+				if p.A >= 128 {
+					rawAllOpaque = append(rawAllOpaque, rgbColor{p.R, p.G, p.B})
+				}
+			}
+		}
 	}
 
-	if len(allOpaque) == 0 {
-		return nil, nil, fmt.Errorf("resampled grid produced zero opaque pixels")
+	if len(rawAllOpaque) == 0 || globalBot < globalTop {
+		return nil, nil, fmt.Errorf("image contains no visible opaque pixels after background removal")
 	}
 
-	// Quantize opaque colors into <= maxColors palette entries via median cut.
-	paletteColors := medianCutQuantize(allOpaque, maxColors)
+	// Build saliency-preserving deduplicated palette (prevents large fur areas from starving eyes/highlights!).
+	paletteColors := saliencyQuantize(rawAllOpaque, maxColors)
 
 	const keyChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	paletteMap := map[string]string{".": "transparent"}
@@ -494,32 +518,312 @@ func quantizeFramesToGrid(frames []*image.NRGBA, pxW, pxH, maxColors int, bgMode
 		paletteMap[string(k)] = fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 	}
 
-	pixelGrids := make([][]string, len(sampledFrames))
-	for fIdx, grid := range sampledFrames {
+	nearestPalIdx := func(c rgbColor) int {
+		bestIdx := 0
+		bestD := weightedRGBDistSq(c, paletteColors[0])
+		for i := 1; i < len(paletteColors); i++ {
+			if d := weightedRGBDistSq(c, paletteColors[i]); d < bestD {
+				bestD = d
+				bestIdx = i
+			}
+		}
+		return bestIdx
+	}
+
+	inkIdx := 0
+	whiteIdx := len(paletteColors) - 1
+	hasBrightWhite := rgbLuma(paletteColors[whiteIdx]) >= 232
+	var vividAccentIdxs []int
+	for i, c := range paletteColors {
+		if rgbChroma(c) >= 58 && rgbLuma(c) >= 95 && rgbLuma(c) <= 238 {
+			vividAccentIdxs = append(vividAccentIdxs, i)
+		}
+	}
+
+	// Compute shared scale & head-centered foot-baseline alignment across all frames!
+	maxLeft := 0.0
+	maxRight := 0.0
+	for _, b := range bounds {
+		if l := b.headCX - float64(b.x0); l > maxLeft {
+			maxLeft = l
+		}
+		if r := float64(b.x1) - b.headCX; r > maxRight {
+			maxRight = r
+		}
+	}
+	sharedW := math.Max(1.0, maxLeft+maxRight)
+	sharedH := math.Max(1.0, float64(globalBot-globalTop+1))
+
+	scale := math.Min(float64(pxW)/sharedW, float64(pxH)/sharedH)
+	targetHeadX := (float64(pxW)-sharedW*scale)*0.5 + maxLeft*scale
+	targetBotY := float64(pxH) - 0.35
+
+	pixelGrids := make([][]string, len(frames))
+	totalOpaqueCells := 0
+
+	for fIdx, fr := range frames {
+		b := bounds[fIdx]
+		iw, ih := fr.Bounds().Dx(), fr.Bounds().Dy()
 		rows := make([]string, pxH)
-		for y := 0; y < pxH; y++ {
+
+		for gy := 0; gy < pxH; gy++ {
+			sy0 := float64(globalBot) - (targetBotY-float64(gy))/scale
+			sy1 := float64(globalBot) - (targetBotY-float64(gy+1))/scale
+			iy0 := maxInt(0, int(math.Floor(sy0)))
+			iy1 := int(math.Ceil(sy1))
+			if iy1 >= ih {
+				iy1 = ih - 1
+			}
 			buf := make([]byte, pxW)
-			for x := 0; x < pxW; x++ {
-				if !grid[y][x].opaque {
-					buf[x] = '.'
+			for gx := 0; gx < pxW; gx++ {
+				sx0 := b.headCX + (float64(gx)-targetHeadX)/scale
+				sx1 := b.headCX + (float64(gx+1)-targetHeadX)/scale
+				ix0 := maxInt(b.x0, int(math.Floor(sx0)))
+				ix1 := int(math.Ceil(sx1))
+				if ix1 > b.x1 {
+					ix1 = b.x1
+				}
+				if ix1 >= iw {
+					ix1 = iw - 1
+				}
+				if ix0 > ix1 || iy0 > iy1 {
+					buf[gx] = '.'
 					continue
 				}
-				bestIdx := 0
-				bestD := rgbDist(grid[y][x].col, paletteColors[0])
-				for i := 1; i < len(paletteColors); i++ {
-					if d := rgbDist(grid[y][x].col, paletteColors[i]); d < bestD {
-						bestD = d
-						bestIdx = i
+
+				counts := make([]int, len(paletteColors))
+				total := 0
+				opaqueN := 0
+				pureWhiteN := 0
+				deepPupilN := 0
+				for sy := iy0; sy <= iy1; sy++ {
+					for sx := ix0; sx <= ix1; sx++ {
+						total++
+						p := fr.NRGBAAt(sx, sy)
+						if p.A < 128 {
+							continue
+						}
+						opaqueN++
+						c := rgbColor{p.R, p.G, p.B}
+						if c.R > 230 && c.G > 232 && c.B > 232 {
+							pureWhiteN++
+						}
+						if rgbLuma(c) < 78 {
+							deepPupilN++
+						}
+						counts[nearestPalIdx(c)]++
 					}
 				}
-				buf[x] = colorToKey[bestIdx]
+				if total == 0 || float64(opaqueN)/float64(total) < 0.36 {
+					buf[gx] = '.'
+					continue
+				}
+
+				// Non-blurring mode winner with face-zone eye catchlight, pupil, and iris preservation!
+				isFaceZone := gy >= pxH/4 && gy <= (pxH*5)/8 && gx >= pxW/5 && gx <= (pxW*4)/5
+				chosenIdx := -1
+				if isFaceZone && hasBrightWhite && pureWhiteN >= maxInt(2, int(float64(opaqueN)*0.16)) {
+					chosenIdx = whiteIdx
+				} else if isFaceZone && deepPupilN >= maxInt(2, int(float64(opaqueN)*0.28)) {
+					chosenIdx = inkIdx
+				} else if isFaceZone && len(vividAccentIdxs) > 0 {
+					bestAccent := -1
+					bestAccentCnt := 0
+					for _, ai := range vividAccentIdxs {
+						if counts[ai] >= maxInt(2, int(float64(opaqueN)*0.24)) && counts[ai] > bestAccentCnt {
+							bestAccent = ai
+							bestAccentCnt = counts[ai]
+						}
+					}
+					if bestAccent >= 0 {
+						chosenIdx = bestAccent
+					}
+				}
+				if chosenIdx < 0 {
+					if counts[inkIdx] >= int(float64(opaqueN)*0.36) && rgbLuma(paletteColors[inkIdx]) < 95 {
+						chosenIdx = inkIdx
+					} else {
+						bestIdx := 0
+						bestCnt := -1
+						for i, cnt := range counts {
+							if cnt > bestCnt {
+								bestCnt = cnt
+								bestIdx = i
+							}
+						}
+						chosenIdx = bestIdx
+					}
+				}
+				buf[gx] = colorToKey[chosenIdx]
+				totalOpaqueCells++
 			}
-			rows[y] = string(buf)
+			rows[gy] = string(buf)
 		}
 		pixelGrids[fIdx] = rows
 	}
 
+	if totalOpaqueCells == 0 {
+		return nil, nil, fmt.Errorf("resampled grid produced zero opaque pixels")
+	}
 	return paletteMap, pixelGrids, nil
+}
+
+// saliencyQuantize builds a crisp, non-redundant palette by clustering into 48
+// initial buckets and selecting perceptually spaced colors boosted for facial
+// contrast (deep outline/pupil, bright eye catchlight, and saturated accents).
+func saliencyQuantize(pixels []rgbColor, maxColors int) []rgbColor {
+	uniqMap := make(map[rgbColor]int)
+	for _, p := range pixels {
+		uniqMap[p]++
+	}
+	if len(uniqMap) <= maxColors {
+		out := make([]rgbColor, 0, len(uniqMap))
+		for c := range uniqMap {
+			out = append(out, c)
+		}
+		sortRGBColors(out)
+		return out
+	}
+
+	// First split into up to 48 fine buckets so small eye/gem details stay distinct!
+	fineClusters := medianCutQuantize(pixels, 48)
+	counts := make([]int, len(fineClusters))
+	hasPureWhite := false
+	for _, p := range pixels {
+		if p.R > 232 && p.G > 234 && p.B > 234 {
+			hasPureWhite = true
+		}
+		bestI := 0
+		bestD := weightedRGBDistSq(p, fineClusters[0])
+		for i := 1; i < len(fineClusters); i++ {
+			if d := weightedRGBDistSq(p, fineClusters[i]); d < bestD {
+				bestD = d
+				bestI = i
+			}
+		}
+		counts[bestI]++
+	}
+
+	type scored struct {
+		col   rgbColor
+		count int
+		score float64
+	}
+	cands := make([]scored, 0, len(fineClusters))
+	for i, c := range fineClusters {
+		if counts[i] == 0 {
+			continue
+		}
+		ch := float64(rgbChroma(c))
+		lum := rgbLuma(c)
+		satBonus := 1.0 + ch/75.0
+		extBonus := 1.0
+		if lum < 75 || lum > 232 {
+			extBonus = 2.6
+		}
+		cands = append(cands, scored{
+			col:   c,
+			count: counts[i],
+			score: math.Sqrt(float64(counts[i])) * satBonus * extBonus,
+		})
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
+
+	selected := make([]rgbColor, 0, maxColors)
+
+	// Anchor 1: Deepened crisp pupil/outline ink so eyes & linework pop cleanly.
+	darkest := cands[0].col
+	for _, sc := range cands[1:] {
+		if rgbLuma(sc.col) < rgbLuma(darkest) {
+			darkest = sc.col
+		}
+	}
+	if rgbLuma(darkest) < 120 {
+		ink := rgbColor{
+			R: uint8(maxInt(14, int(float64(darkest.R)*0.68))),
+			G: uint8(maxInt(16, int(float64(darkest.G)*0.68))),
+			B: uint8(maxInt(28, int(float64(darkest.B)*0.78))),
+		}
+		selected = append(selected, ink)
+	} else {
+		selected = append(selected, darkest)
+	}
+
+	// Anchor 2: Pure white eye catchlight if source has bright highlights.
+	if hasPureWhite && len(selected) < maxColors {
+		selected = append(selected, rgbColor{248, 253, 255})
+	}
+
+	// Anchor 3: Most vivid high-chroma accent (iris / flame / blossom / gem).
+	var bestAccent *scored
+	for i := range cands {
+		sc := &cands[i]
+		if rgbChroma(sc.col) >= 55 && rgbLuma(sc.col) >= 85 && rgbLuma(sc.col) <= 235 {
+			if bestAccent == nil || float64(rgbChroma(sc.col))+sc.score*0.15 > float64(rgbChroma(bestAccent.col))+bestAccent.score*0.15 {
+				bestAccent = sc
+			}
+		}
+	}
+	if bestAccent != nil && len(selected) < maxColors {
+		c := bestAccent.col
+		if allFarEnough(c, selected, 30) {
+			selected = append(selected, c)
+		}
+	}
+
+	// Fill remaining slots with perceptually spaced colors (eliminates redundant fur duplicates!).
+	for _, minGap := range []float64{46, 34, 24, 14, 0} {
+		for _, sc := range cands {
+			if len(selected) >= maxColors {
+				break
+			}
+			if allFarEnough(sc.col, selected, minGap) {
+				selected = append(selected, sc.col)
+			}
+		}
+	}
+
+	sortRGBColors(selected)
+	return selected
+}
+
+func allFarEnough(c rgbColor, list []rgbColor, minDist float64) bool {
+	minSq := minDist * minDist
+	for _, s := range list {
+		if weightedRGBDistSq(c, s) < minSq {
+			return false
+		}
+	}
+	return true
+}
+
+func rgbLuma(c rgbColor) float64 {
+	return (2126.0*float64(c.R) + 7152.0*float64(c.G) + 722.0*float64(c.B)) / 10000.0
+}
+
+func rgbChroma(c rgbColor) int {
+	maxV := int(c.R)
+	if int(c.G) > maxV {
+		maxV = int(c.G)
+	}
+	if int(c.B) > maxV {
+		maxV = int(c.B)
+	}
+	minV := int(c.R)
+	if int(c.G) < minV {
+		minV = int(c.G)
+	}
+	if int(c.B) < minV {
+		minV = int(c.B)
+	}
+	return maxV - minV
+}
+
+func weightedRGBDistSq(a, b rgbColor) float64 {
+	dr := float64(a.R) - float64(b.R)
+	dg := float64(a.G) - float64(b.G)
+	db := float64(a.B) - float64(b.B)
+	return dr*dr*2.0 + dg*dg*4.0 + db*db*3.0
 }
 
 func medianCutQuantize(pixels []rgbColor, maxColors int) []rgbColor {
@@ -676,18 +980,6 @@ func reservePaletteColor(pal map[string]string, hexCol string) byte {
 }
 
 func synthesizeAnimatedStates(baseGrids [][]string, pxW, pxH int, fxCyan, fxGold, fxRed byte) map[sprite.BuddyState]sprite.StateAnimation {
-	f0 := baseGrids[0]
-	f1 := shiftGrid(f0, 0, -1)
-	if len(baseGrids) >= 2 {
-		f1 = baseGrids[1]
-	}
-	fLeft := shiftGrid(f0, -1, 0)
-	fRight := shiftGrid(f0, 1, 0)
-	if len(baseGrids) >= 4 {
-		fLeft = baseGrids[2]
-		fRight = baseGrids[3]
-	}
-
 	makeAnim := func(fps int, col string, grids ...[]string) sprite.StateAnimation {
 		frames := make([]sprite.Frame, 0, len(grids))
 		for _, g := range grids {
@@ -695,6 +987,60 @@ func synthesizeAnimatedStates(baseGrids [][]string, pxW, pxH int, fxCyan, fxGold
 		}
 		return sprite.StateAnimation{FPS: fps, Frames: frames}
 	}
+
+	// Rich 4-frame sprite-sheet choreography (f0=idle, f1=blink/swish, f2=hop/flap, f3=wave/cheer)!
+	if len(baseGrids) >= 4 {
+		f0, f1, f2, f3 := baseGrids[0], baseGrids[1], baseGrids[2], baseGrids[3]
+		return map[sprite.BuddyState]sprite.StateAnimation{
+			sprite.StateIdle: makeAnim(3, sprite.ColorAccent,
+				f0, f0, f0, f1, f1, f0, f3, f0,
+			),
+			sprite.StateThinking: makeAnim(3, sprite.ColorAccent,
+				overlayDots(f0, fxCyan, [][2]int{{pxW - 5, 4}, {pxW - 4, 4}}),
+				overlayDots(f1, fxCyan, [][2]int{{pxW - 5, 4}, {pxW - 3, 2}}),
+				overlayDots(f0, fxGold, [][2]int{{pxW - 5, 4}, {pxW - 3, 2}, {pxW - 2, 1}}),
+				overlayDots(f0, fxCyan, [][2]int{{pxW - 4, 3}}),
+			),
+			sprite.StateWorking: makeAnim(6, sprite.ColorSuccess,
+				overlayDots(f0, fxCyan, [][2]int{{2, 6}, {pxW - 3, 5}}),
+				overlayDots(f2, fxGold, [][2]int{{3, 3}, {pxW - 4, 6}}),
+				overlayDots(f3, fxCyan, [][2]int{{2, 8}, {pxW - 3, 3}}),
+				overlayDots(f2, fxGold, [][2]int{{4, 5}, {pxW - 3, 8}}),
+			),
+			sprite.StateSubagentsRunning: makeAnim(7, sprite.ColorSuccess,
+				overlayDots(f2, fxCyan, [][2]int{{1, 5}, {2, 5}, {pxW - 2, pxH - 8}, {pxW - 3, pxH - 8}}),
+				overlayDots(f3, fxGold, [][2]int{{pxW - 3, 3}, {pxW - 2, 3}, {1, pxH - 8}, {2, pxH - 8}}),
+				overlayDots(f2, fxCyan, [][2]int{{2, 2}, {3, 2}, {pxW - 3, pxH - 6}, {pxW - 2, pxH - 6}}),
+				overlayDots(f1, fxGold, [][2]int{{pxW - 4, 5}, {pxW - 3, 5}, {2, pxH - 10}, {3, pxH - 10}}),
+			),
+			sprite.StateWaitingApproval: makeAnim(4, sprite.ColorWarning,
+				overlayDots(f3, fxGold, [][2]int{{pxW - 5, 1}, {pxW - 5, 2}, {pxW - 5, 3}, {pxW - 5, 5}}),
+				overlayDots(f0, fxGold, [][2]int{{pxW - 5, 2}, {pxW - 5, 3}, {pxW - 5, 4}, {pxW - 5, 6}}),
+				overlayDots(f3, fxGold, [][2]int{{pxW - 5, 1}, {pxW - 5, 2}, {pxW - 5, 3}, {pxW - 5, 5}}),
+				f0,
+			),
+			sprite.StateError: makeAnim(6, sprite.ColorError,
+				overlayDots(shiftGrid(f2, -1, 0), fxRed, [][2]int{{2, 4}, {3, 3}, {pxW - 3, 4}}),
+				overlayDots(shiftGrid(f2, 1, 0), fxRed, [][2]int{{1, 6}, {pxW - 3, 2}, {pxW - 2, 3}}),
+				overlayDots(shiftGrid(f0, -1, 0), fxRed, [][2]int{{2, 4}, {pxW - 3, 4}}),
+				overlayDots(f0, fxRed, [][2]int{{3, 3}, {pxW - 4, 3}}),
+			),
+			sprite.StateSleeping: makeAnim(2, sprite.ColorMuted,
+				overlayDots(f1, fxCyan, [][2]int{{pxW - 6, 6}, {pxW - 5, 6}, {pxW - 5, 7}, {pxW - 4, 7}}),
+				overlayDots(f1, fxCyan, [][2]int{{pxW - 4, 3}, {pxW - 3, 3}, {pxW - 4, 4}, {pxW - 6, 7}}),
+				overlayDots(f1, fxCyan, [][2]int{{pxW - 3, 1}, {pxW - 2, 1}, {pxW - 3, 2}, {pxW - 5, 4}}),
+				f1,
+			),
+		}
+	}
+
+	f0 := baseGrids[0]
+	f1 := shiftGrid(f0, 0, -1)
+	if len(baseGrids) >= 2 {
+		f1 = baseGrids[1]
+	}
+	fLeft := shiftGrid(f0, -1, 0)
+	fRight := shiftGrid(f0, 1, 0)
 
 	return map[sprite.BuddyState]sprite.StateAnimation{
 		sprite.StateIdle: makeAnim(2, sprite.ColorAccent,

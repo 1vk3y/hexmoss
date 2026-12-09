@@ -248,7 +248,8 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&fromPNG, "from-png", "", "Import stage 1 sprite from a local PNG/JPEG image")
 	fs.StringVar(&stage2PNG, "stage2", "", "Optional stage 2 PNG/JPEG image (used with --from-png)")
 	fs.StringVar(&stage3PNG, "stage3", "", "Optional stage 3 PNG/JPEG image (used with --from-png)")
-	fs.IntVar(&stripFrames, "strip-frames", 1, "Horizontal sprite-sheet frame count per PNG (1 = static image)")
+	fs.IntVar(&stripFrames, "strip-frames", 1, "Horizontal sprite-sheet frame count per PNG (1 = static image; 4 = 4-frame animated strip)")
+	fs.IntVar(&stripFrames, "frames", 1, "Alias for --strip-frames")
 	fs.StringVar(&bgMode, "bg", "auto", "Background removal for --from-png: auto | transparent | #RRGGBB")
 	fs.StringVar(&slug, "name", "", "Species slug (lowercase a-z, 0-9, _, -)")
 	fs.StringVar(&displayName, "title", "", "Display name (e.g. '霓虹纸鹤 (CyberCrane)')")
@@ -257,14 +258,14 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&locomotion, "locomotion", "", "Habitat locomotion: walker | flier | swimmer | phaser | rooted")
 	fs.StringVar(&sizeStr, "size", "", "Target pixel canvas: 22x16 | 24x24 | 32x32")
 	fs.IntVar(&stages, "stages", 1, "Number of evolution stages to forge with AI (1..3)")
-	fs.IntVar(&maxColors, "max-colors", 24, "Max quantized body colors for --from-png (<= 26)")
+	fs.IntVar(&maxColors, "max-colors", 16, "Max quantized body colors for --from-png (<= 26; saliency-preserved)")
 	fs.StringVar(&outPath, "out", "", "Output pack JSON file path (default: ./<slug>.json)")
 	fs.BoolVar(&registerFlag, "register", false, "Register forged species into personal Atlas (~/.config/nyxo/packs)")
 	fs.BoolVar(&equipFlag, "equip", false, "Register AND immediately switch active partner to forged species")
 	fs.BoolVar(&starterFlag, "starter", false, "Mark pack with starter=true metadata")
 	fs.StringVar(&kindFlag, "kind", "species", "Pack kind: species | egg")
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
@@ -451,7 +452,7 @@ func runForgeRegisterCmd(args []string, stdout, stderr io.Writer) int {
 	)
 	fs.StringVar(&packsDir, "packs-dir", forge.DefaultUserPacksDir(), "Target Atlas packs directory")
 	fs.BoolVar(&equipFlag, "equip", false, "Immediately switch active partner to this species")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
