@@ -76,6 +76,18 @@ final class PixelCanvasView: NSView {
     var scaleMultiplier: CGFloat = 1.0 {
         didSet { if abs(oldValue - scaleMultiplier) > 0.005 { needsDisplay = true } }
     }
+    var squashX: CGFloat = 1.0 {
+        didSet { if abs(oldValue - squashX) > 0.004 { needsDisplay = true } }
+    }
+    var squashY: CGFloat = 1.0 {
+        didSet { if abs(oldValue - squashY) > 0.004 { needsDisplay = true } }
+    }
+    var breathPhase: Double = 0 {
+        didSet {
+            if abs(oldValue - breathPhase) > 0.03 { needsDisplay = true }
+        }
+    }
+    var breatheEnabled: Bool = true
     var habitatFX: HabitatFX = .none {
         didSet { if oldValue != habitatFX { needsDisplay = true } }
     }
@@ -365,20 +377,49 @@ final class PixelCanvasView: NSView {
             ctx.saveGState()
             ctx.setShouldAntialias(false)
 
-            // Apply crisp center-pivoted horizontal flip, tilt rotation, and growth/landing/orb scale
-            let centerX = originX + spriteW * 0.5
-            let centerY = originY + spriteH * 0.5
-            let finalScale = scaleMultiplier * orbSpriteScale
-            let needsTransform = flipHorizontal || abs(tiltDegrees) > 0.1 || abs(finalScale - 1.0) > 0.005
+            // Organic foot-anchored Q-bouncy squash & stretch breathing secondary motion
+            var breathX: CGFloat = 1.0
+            var breathY: CGFloat = 1.0
+            if breatheEnabled && tradeOrbProgress <= 0 && !showCommandQuestionMark {
+                let amp: Double
+                let freq: Double
+                switch effectiveState {
+                case .working, .subagentsRunning:
+                    amp = 0.048
+                    freq = 2.2
+                case .sleeping:
+                    amp = 0.036
+                    freq = 0.65
+                case .waitingApproval:
+                    amp = 0.038
+                    freq = 1.9
+                case .thinking:
+                    amp = 0.026
+                    freq = 1.35
+                default:
+                    amp = 0.026
+                    freq = 1.0
+                }
+                let s = CGFloat(sin(breathPhase * freq) * amp)
+                breathX = 1.0 + s
+                breathY = 1.0 - s
+            }
+
+            // Pivot around bottom-center (feet) so breathing & landing squash keep feet planted on text!
+            let pivotX = originX + spriteW * 0.5
+            let pivotY = (tradeOrbProgress > 0) ? (originY + spriteH * 0.5) : (originY + spriteH)
+            let finalScaleX = scaleMultiplier * orbSpriteScale * squashX * breathX
+            let finalScaleY = scaleMultiplier * orbSpriteScale * squashY * breathY
+            let needsTransform = flipHorizontal || abs(tiltDegrees) > 0.1 || abs(finalScaleX - 1.0) > 0.004 || abs(finalScaleY - 1.0) > 0.004
             if needsTransform {
-                ctx.translateBy(x: centerX, y: centerY)
+                ctx.translateBy(x: pivotX, y: pivotY)
                 if abs(tiltDegrees) > 0.1 {
                     ctx.rotate(by: tiltDegrees * .pi / 180.0)
                 }
-                let sx: CGFloat = (flipHorizontal ? -1.0 : 1.0) * finalScale
-                let sy: CGFloat = finalScale
+                let sx: CGFloat = (flipHorizontal ? -1.0 : 1.0) * finalScaleX
+                let sy: CGFloat = finalScaleY
                 ctx.scaleBy(x: sx, y: sy)
-                ctx.translateBy(x: -centerX, y: -centerY)
+                ctx.translateBy(x: -pivotX, y: -pivotY)
             }
 
             let isFlashing = flashSilhouette || orbFlashSprite

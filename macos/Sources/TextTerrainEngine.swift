@@ -362,9 +362,37 @@ struct HabitatFramePose: Equatable {
     let tiltDegrees: CGFloat
     let bobOffsetY: CGFloat
     let scaleMultiplier: CGFloat
+    let squashX: CGFloat
+    let squashY: CGFloat
     let action: HabitatAction
     let fx: HabitatFX
     let ghostFade: Bool
+
+    init(
+        localOrigin: NSPoint,
+        alpha: CGFloat,
+        flipX: Bool,
+        tiltDegrees: CGFloat,
+        bobOffsetY: CGFloat,
+        scaleMultiplier: CGFloat,
+        squashX: CGFloat = 1.0,
+        squashY: CGFloat = 1.0,
+        action: HabitatAction,
+        fx: HabitatFX,
+        ghostFade: Bool
+    ) {
+        self.localOrigin = localOrigin
+        self.alpha = alpha
+        self.flipX = flipX
+        self.tiltDegrees = tiltDegrees
+        self.bobOffsetY = bobOffsetY
+        self.scaleMultiplier = scaleMultiplier
+        self.squashX = squashX
+        self.squashY = squashY
+        self.action = action
+        self.fx = fx
+        self.ghostFade = ghostFade
+    }
 }
 
 // MARK: - 5-Mode Habitat Physics Engine
@@ -594,6 +622,7 @@ final class HabitatPhysicsEngine {
             }
 
             let tilt: CGFloat = (vel.dy > 0) ? (flipX ? 8 : -8) : (flipX ? -10 : 10)
+            let airStretch: CGFloat = min(0.14, abs(vel.dy) / 1400.0)
             return HabitatFramePose(
                 localOrigin: floorPoint(pos),
                 alpha: 1.0,
@@ -601,6 +630,8 @@ final class HabitatPhysicsEngine {
                 tiltDegrees: tilt,
                 bobOffsetY: 0,
                 scaleMultiplier: 1.0,
+                squashX: 1.0 - airStretch * 0.85,
+                squashY: 1.0 + airStretch,
                 action: action,
                 fx: .none,
                 ghostFade: false
@@ -741,15 +772,24 @@ final class HabitatPhysicsEngine {
         }
 
         let strideFreq: Double = (action == .running) ? 14.0 : 9.0
-        let bob = (action == .walking || action == .running) ? abs(sin(simTime * strideFreq)) * 4.5 : 0
-        let scaleBoost: CGFloat = landingSquashTimer > 0 ? (1.0 - CGFloat(landingSquashTimer) * 0.25) : 1.0
+        let strideWave = (action == .walking || action == .running) ? CGFloat(abs(sin(simTime * strideFreq))) : 0
+        let bob = strideWave * 4.5
+        var sqX: CGFloat = 1.0 - strideWave * 0.045
+        var sqY: CGFloat = 1.0 + strideWave * 0.055
+        if landingSquashTimer > 0 {
+            let k = CGFloat(min(1.0, landingSquashTimer / 0.22))
+            sqX = 1.0 + 0.16 * k
+            sqY = 1.0 - 0.14 * k
+        }
         return HabitatFramePose(
             localOrigin: floorPoint(clampLocal(pos, paneSize: paneSize, petSize: petSize)),
             alpha: 1.0,
             flipX: flipX,
             tiltDegrees: 0,
             bobOffsetY: bob,
-            scaleMultiplier: scaleBoost,
+            scaleMultiplier: 1.0,
+            squashX: sqX,
+            squashY: sqY,
             action: action,
             fx: .none,
             ghostFade: false

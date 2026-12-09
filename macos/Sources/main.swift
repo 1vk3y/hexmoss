@@ -188,6 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView?.questionMarkPhase = 0
         canvasView?.tiltDegrees = 0
         canvasView?.bobOffsetY = 0
+        canvasView?.squashX = 1.0
+        canvasView?.squashY = 1.0
         canvasView?.habitatFX = .none
         canvasView?.displayIfNeeded()
     }
@@ -1268,6 +1270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView?.tiltDegrees = 0
         canvasView?.bobOffsetY = 0
         canvasView?.scaleMultiplier = 1.0
+        canvasView?.squashX = 1.0
+        canvasView?.squashY = 1.0
         canvasView?.habitatFX = .none
     }
 
@@ -1327,6 +1331,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.tiltDegrees = pose.tiltDegrees
         canvasView.bobOffsetY = pose.bobOffsetY
         canvasView.scaleMultiplier = pose.scaleMultiplier
+        canvasView.squashX = pose.squashX
+        canvasView.squashY = pose.squashY
+        canvasView.breatheEnabled = (speed != .off)
+        canvasView.breathPhase += dt * 3.2
         canvasView.habitatFX = pose.fx
     }
 
@@ -1363,6 +1371,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               !anim.frames.isEmpty else { return }
         frameIndex = (frameIndex + 1) % anim.frames.count
         canvasView.frameIndex = frameIndex
+        canvasView.breatheEnabled = (speed != .off)
+        if !isHabitatTerrainActive {
+            canvasView.breathPhase += 0.55
+        }
         if canvasView.chromaHueShift != 0 {
             canvasView.chromaPrismPhase += 0.35
         }
