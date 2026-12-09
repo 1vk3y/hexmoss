@@ -1961,7 +1961,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pokePartnerFromMenu() {
-        triggerCreaturePoke()
+        isContextMenuOpen = false
+        canvasView?.showCommandQuestionMark = false
+        DispatchQueue.main.async { [weak self] in
+            self?.triggerCreaturePoke()
+        }
     }
 
     @objc private func selectPersonalityFromMenu(_ sender: NSMenuItem) {
@@ -1974,13 +1978,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             accent: NSColor(hex: "#FFD166")!,
             duration: 2.2
         )
-        // Give an immediate micro-preview of the newly selected personality!
+        // Give an immediate micro-preview right after context menu closes!
         if pk == .driven {
-            hyperBoostUntil = Date().addingTimeInterval(2.4)
+            hyperBoostUntil = Date().addingTimeInterval(2.6)
         } else {
             hyperBoostUntil = nil
         }
-        triggerCreaturePoke(overridePersonality: pk)
+        isContextMenuOpen = false
+        canvasView?.showCommandQuestionMark = false
+        DispatchQueue.main.async { [weak self] in
+            self?.triggerCreaturePoke(overridePersonality: pk)
+        }
     }
 
     private func triggerCreaturePoke(overridePersonality: PersonalityKind? = nil) {
@@ -2041,16 +2049,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         switch activePokePersonality {
         case .feisty:
-            // Puffed-up bristled body + frantic limb flailing (rapidly alternating raised-paw & waving frames!) + high jumps + head thrash
+            // Puffed-up bristled body (+24% wide) + frantic limb flailing + furious left-right thrashing + high jumps!
             let hopWave = abs(sin(elapsed * 24.0))
-            let shake = sin(elapsed * 42.0)
-            let puff = 0.20 * fadeOut
+            let shake = sin(elapsed * 44.0)
+            let puff = 0.24 * fadeOut
             canvasView.pokeStateOverride = .working
-            canvasView.pokeFrameOverride = (Int(elapsed * 10.0) % 2 == 0) ? 1 : 3
-            canvasView.pokeOffsetY = CGFloat(hopWave * 15.0 * fadeOut)
-            canvasView.pokeTiltDegrees = CGFloat(shake * 13.0 * fadeOut)
+            canvasView.pokeFrameOverride = (Int(elapsed * 12.0) % 2 == 0) ? 1 : 3
+            canvasView.pokeFlipOverride = (Int(elapsed * 4.5) % 2 == 1)
+            canvasView.pokeOffsetY = CGFloat(hopWave * 13.0 * fadeOut)
+            canvasView.pokeTiltDegrees = CGFloat(shake * 14.0 * fadeOut)
             canvasView.pokeSquashX = 1.0 + CGFloat(puff + (0.4 - hopWave) * 0.14 * fadeOut)
-            canvasView.pokeSquashY = 1.0 + CGFloat(0.06 * fadeOut - (0.4 - hopWave) * 0.14 * fadeOut)
+            canvasView.pokeSquashY = 1.0 + CGFloat(0.08 * fadeOut - (0.4 - hopWave) * 0.14 * fadeOut)
         case .driven:
             // Excited paws-up cheer pose + blazing Hyper-Drive aura
             let hopWave = abs(sin(elapsed * 11.0)) * max(0.0, 1.0 - elapsed / 1.4)
@@ -2089,6 +2098,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView?.pokeReactionPhase = 0
         canvasView?.pokeStateOverride = nil
         canvasView?.pokeFrameOverride = nil
+        canvasView?.pokeFlipOverride = nil
         canvasView?.pokeOffsetY = 0
         canvasView?.pokeTiltDegrees = 0
         canvasView?.pokeSquashX = 1.0

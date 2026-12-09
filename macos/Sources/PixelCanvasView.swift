@@ -3,8 +3,8 @@ import CoreGraphics
 
 @MainActor
 final class PixelCanvasView: NSView {
-    static let sidePadding: CGFloat = 14
-    static let topPadding: CGFloat = 18
+    static let sidePadding: CGFloat = 18
+    static let topPadding: CGFloat = 28
     static let bottomPillReserve: CGFloat = 30
 
     var theme: CompiledTheme? {
@@ -162,6 +162,9 @@ final class PixelCanvasView: NSView {
     }
     var pokeFrameOverride: Int? {
         didSet { if oldValue != pokeFrameOverride { needsDisplay = true } }
+    }
+    var pokeFlipOverride: Bool? {
+        didSet { if oldValue != pokeFlipOverride { needsDisplay = true } }
     }
 
     private var cachedChromaKey: String = ""
@@ -461,13 +464,14 @@ final class PixelCanvasView: NSView {
             let finalScaleX = scaleMultiplier * orbSpriteScale * squashX * breathX * pokeSquashX
             let finalScaleY = scaleMultiplier * orbSpriteScale * squashY * breathY * pokeSquashY
             let totalTilt = tiltDegrees + pokeTiltDegrees
-            let needsTransform = flipHorizontal || abs(totalTilt) > 0.1 || abs(finalScaleX - 1.0) > 0.004 || abs(finalScaleY - 1.0) > 0.004
+            let effectiveFlip = pokeFlipOverride ?? flipHorizontal
+            let needsTransform = effectiveFlip || abs(totalTilt) > 0.1 || abs(finalScaleX - 1.0) > 0.004 || abs(finalScaleY - 1.0) > 0.004
             if needsTransform {
                 ctx.translateBy(x: pivotX, y: pivotY)
                 if abs(totalTilt) > 0.1 {
                     ctx.rotate(by: totalTilt * .pi / 180.0)
                 }
-                let sx: CGFloat = (flipHorizontal ? -1.0 : 1.0) * finalScaleX
+                let sx: CGFloat = (effectiveFlip ? -1.0 : 1.0) * finalScaleX
                 let sy: CGFloat = finalScaleY
                 ctx.scaleBy(x: sx, y: sy)
                 ctx.translateBy(x: -pivotX, y: -pivotY)
@@ -481,6 +485,13 @@ final class PixelCanvasView: NSView {
                         : NSColor(srgbRed: 0.30, green: 0.92, blue: 0.88, alpha: 0.95).cgColor)
                     : NSColor(srgbRed: 1.0, green: 0.94, blue: 0.65, alpha: 0.95).cgColor
                 ctx.setShadow(offset: .zero, blur: 10.0, color: glowColor)
+            } else if pokeReaction == .tantrum && !showCommandQuestionMark {
+                // Fiery red-orange angry flush around the puffed-up body during a Feisty tantrum!
+                ctx.setShadow(
+                    offset: .zero,
+                    blur: 9.0,
+                    color: NSColor(srgbRed: 1.00, green: 0.24, blue: 0.26, alpha: 0.90).cgColor
+                )
             } else {
                 ctx.setShadow(
                     offset: CGSize(width: 0, height: 2),
@@ -887,32 +898,31 @@ final class PixelCanvasView: NSView {
         ctx.setShouldAntialias(false)
 
         let cx = originX + spriteW * 0.5
-        let cy = originY + spriteH * 0.52
-        let rx = spriteW * 0.50
-        let ry = spriteH * 0.46
-        let pulse = CGFloat(0.75 + 0.25 * abs(sin(phase * 22.0)))
+        let cy = originY + spriteH * 0.50
+        let rx = spriteW * 0.44
+        let ry = spriteH * 0.42
+        let pulse = CGFloat(0.80 + 0.30 * abs(sin(phase * 24.0)))
 
-        let spikeOuter = NSColor(srgbRed: 1.00, green: 0.34, blue: 0.36, alpha: 0.90).cgColor
-        let spikeCore = NSColor(srgbRed: 1.00, green: 0.90, blue: 0.42, alpha: 0.95).cgColor
-        let spikeTip = NSColor(srgbRed: 0.98, green: 0.99, blue: 1.00, alpha: 0.95).cgColor
+        let spikeOuter = NSColor(srgbRed: 1.00, green: 0.28, blue: 0.32, alpha: 0.96).cgColor
+        let spikeCore = NSColor(srgbRed: 1.00, green: 0.88, blue: 0.32, alpha: 0.98).cgColor
+        let spikeTip = NSColor(srgbRed: 0.99, green: 0.99, blue: 1.00, alpha: 1.00).cgColor
 
-        // 10 crisp radial pixel spikes bursting outward around ears, cheeks, sides & tail
-        let spikeCount = 10
+        // 12 bold jagged pixel fur/fury spikes bursting outward around ears, cheeks, sides & tail
+        let spikeCount = 12
         for i in 0..<spikeCount {
-            let angle = (Double(i) / Double(spikeCount)) * Double.pi * 2.0 + sin(phase * 14.0) * 0.08
-            // Skip straight downward beneath the feet so it looks like fur/mane bristling upward & outward
-            if sin(angle) > 0.72 { continue }
+            let angle = (Double(i) / Double(spikeCount)) * Double.pi * 2.0 + sin(phase * 18.0) * 0.12
+            if sin(angle) > 0.68 { continue }
             let cosA = CGFloat(cos(angle))
             let sinA = CGFloat(sin(angle))
-            let spikeLen: CGFloat = (i % 2 == 0 ? 11.0 : 8.0) * pulse
-            for step in 0..<3 {
-                let frac = CGFloat(step) / 2.0
+            let spikeLen: CGFloat = (i % 2 == 0 ? 15.0 : 10.0) * pulse
+            for step in 0..<4 {
+                let frac = CGFloat(step) / 3.0
                 let distX = rx + 2.0 + spikeLen * frac
                 let distY = ry + 1.0 + spikeLen * frac
-                let pxSize: CGFloat = (step == 0) ? 4.0 : ((step == 1) ? 3.0 : 2.0)
+                let pxSize: CGFloat = (step == 0) ? 5.0 : ((step == 1) ? 4.0 : ((step == 2) ? 3.0 : 2.0))
                 let sx = floor(cx + cosA * distX - pxSize * 0.5)
                 let sy = floor(cy + sinA * distY - pxSize * 0.5)
-                ctx.setFillColor(step == 0 ? spikeOuter : (step == 1 ? spikeCore : spikeTip))
+                ctx.setFillColor(step <= 1 ? spikeOuter : (step == 2 ? spikeCore : spikeTip))
                 ctx.fill(CGRect(x: sx, y: sy, width: pxSize, height: pxSize))
             }
         }

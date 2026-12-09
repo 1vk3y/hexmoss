@@ -104,23 +104,21 @@ func PersonalityLabel(raw string) string {
 }
 
 // DefaultPersonalityForSpecies picks a deterministic, varied starting personality
-// for newly adopted or legacy migrated species so every partner feels distinct.
-func DefaultPersonalityForSpecies(species string, seedTime time.Time) Personality {
+// matching the macOS companion identically so CLI and GUI never disagree when
+// loading legacy profiles that predate M6.
+func DefaultPersonalityForSpecies(species string, _ time.Time) Personality {
 	slug := strings.ToLower(strings.TrimSpace(species))
-	if seedTime.IsZero() {
-		// Deterministic distinct defaults for legacy profiles lacking AdoptedAt.
-		switch slug {
-		case "astra":
-			return PersonalityPlayful
-		case "pyro":
-			return PersonalityDriven
-		case "sylva":
-			return PersonalityCalm
-		case "lotus":
-			return PersonalityCalm
-		}
+	switch slug {
+	case "astra":
+		return PersonalityPlayful
+	case "pyro":
+		return PersonalityDriven
+	case "sylva":
+		return PersonalityCalm
+	case "lotus":
+		return PersonalityCalm
 	}
-	h := sha256.Sum256([]byte(fmt.Sprintf("nyxo:personality:%s:%d", slug, seedTime.UTC().UnixNano())))
+	h := sha256.Sum256([]byte("nyxo:personality:" + slug))
 	all := []Personality{PersonalityCalm, PersonalityDriven, PersonalityPlayful, PersonalityFeisty}
 	return all[int(binary.BigEndian.Uint16(h[:2]))%len(all)]
 }
