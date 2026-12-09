@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -171,9 +172,11 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 	if loco == "" {
 		loco = inferLocomotionFromPrompt(prompt)
 	}
-	slug := normalizeSlug(opts.Slug)
+	slug := strings.TrimSpace(opts.Slug)
 	if slug == "" {
 		slug = deriveSlugFromPrompt(prompt, elem)
+	} else {
+		slug = normalizeSlug(slug)
 	}
 	displayName := strings.TrimSpace(opts.DisplayName)
 	if displayName == "" {
@@ -189,7 +192,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 
 	client := opts.HTTPClient
 	if client == nil {
-		client = NewForgeHTTPClient(cfg, 120*time.Second)
+		client = NewForgeHTTPClient(cfg, 180*time.Second)
 	}
 
 	imgProv := cfg.EffectiveImageProvider()
@@ -201,51 +204,100 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 	}
 	defer os.RemoveAll(tmpDir)
 
-	stageInputs := make([]PNGImportStageInput, 0, stages)
+	stageInputs := make([]PNGImportStageInput, stages)
 	stageTitles := []string{displayName, displayName + "·进阶", displayName + "·究极"}
 	stageNames := []string{displayName, displayName + " II", displayName + " III"}
 	stageMinLevels := []int{1, 10, 25}
 
+	var (
+		progressMu sync.Mutex
+		wg         sync.WaitGroup
+		errMu      sync.Mutex
+		firstErr   error
+	)
+	report := func(msg string) {
+		if opts.OnProgress == nil {
+			return
+		}
+		progressMu.Lock()
+		opts.OnProgress(msg)
+		progressMu.Unlock()
+	}
+
 	for s := 1; s <= stages; s++ {
-		if opts.OnProgress != nil {
-			opts.OnProgress(fmt.Sprintf("调用 %s / %s 生成 Stage %d/%d %d 帧像素精灵表...", imgProv, imgModel, s, stages, stripFrames))
-		}
-		sheetPrompt := BuildChibiSpriteSheetPrompt(prompt, elem, loco, s, stages, stripFrames)
-		imgBytes, ext, gerr := GenerateSpriteSheetBytes(ctx, cfg, sheetPrompt, client)
-		if gerr != nil {
-			return nil, fmt.Errorf("generate stage %d sprite sheet: %w", s, gerr)
-		}
-		if ext == "" {
-			ext = ".png"
-		}
-		tmpFile := filepath.Join(tmpDir, fmt.Sprintf("%s_stage%d%s", slug, s, ext))
-		if err := os.WriteFile(tmpFile, imgBytes, 0600); err != nil {
-			return nil, fmt.Errorf("write temp sheet: %w", err)
-		}
-
-		if strings.TrimSpace(opts.SaveSheetPath) != "" {
-			saveDst := strings.TrimSpace(opts.SaveSheetPath)
-			if stages > 1 {
-				baseExt := filepath.Ext(saveDst)
-				if baseExt == "" {
-					baseExt = ext
+		stageNum := s
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Gentle stagger between concurrent stages to stay friendly to rate limits
+			if stageNum > 1 {
+				select {
+				case <-time.After(time.Duration(stageNum-1) * 1200 * time.Millisecond):
+				case <-ctx.Done():
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = ctx.Err()
+					}
+					errMu.Unlock()
+					return
 				}
-				saveDst = strings.TrimSuffix(saveDst, filepath.Ext(saveDst)) + fmt.Sprintf("_s%d%s", s, baseExt)
 			}
-			if dir := filepath.Dir(saveDst); dir != "" && dir != "." {
-				_ = os.MkdirAll(dir, 0755)
-			}
-			_ = os.WriteFile(saveDst, imgBytes, 0644)
-		}
 
-		stageInputs = append(stageInputs, PNGImportStageInput{
-			Stage:      s,
-			ImagePath:  tmpFile,
-			Name:       stageNames[s-1],
-			Title:      stageTitles[s-1],
-			MinLevel:   stageMinLevels[s-1],
-			Locomotion: loco,
-		})
+			report(fmt.Sprintf("调用 %s / %s 生成 Stage %d/%d (%d 帧像素精灵表)...", imgProv, imgModel, stageNum, stages, stripFrames))
+			sheetPrompt := BuildChibiSpriteSheetPrompt(prompt, elem, loco, stageNum, stages, stripFrames)
+			imgBytes, ext, gerr := generateSpriteSheetWithRetry(ctx, cfg, sheetPrompt, client, func(retry int, cause error) {
+				report(fmt.Sprintf("Stage %d/%d 遇到临时波动，正在自动第 %d 次重试...", stageNum, stages, retry))
+			})
+			if gerr != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("generate stage %d sprite sheet: %w", stageNum, gerr)
+				}
+				errMu.Unlock()
+				return
+			}
+			if ext == "" {
+				ext = ".png"
+			}
+			tmpFile := filepath.Join(tmpDir, fmt.Sprintf("%s_stage%d%s", slug, stageNum, ext))
+			if werr := os.WriteFile(tmpFile, imgBytes, 0600); werr != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("write temp sheet: %w", werr)
+				}
+				errMu.Unlock()
+				return
+			}
+
+			if strings.TrimSpace(opts.SaveSheetPath) != "" {
+				saveDst := strings.TrimSpace(opts.SaveSheetPath)
+				if stages > 1 {
+					baseExt := filepath.Ext(saveDst)
+					if baseExt == "" {
+						baseExt = ext
+					}
+					saveDst = strings.TrimSuffix(saveDst, filepath.Ext(saveDst)) + fmt.Sprintf("_s%d%s", stageNum, baseExt)
+				}
+				if dir := filepath.Dir(saveDst); dir != "" && dir != "." {
+					_ = os.MkdirAll(dir, 0755)
+				}
+				_ = os.WriteFile(saveDst, imgBytes, 0644)
+			}
+
+			stageInputs[stageNum-1] = PNGImportStageInput{
+				Stage:      stageNum,
+				ImagePath:  tmpFile,
+				Name:       stageNames[stageNum-1],
+				Title:      stageTitles[stageNum-1],
+				MinLevel:   stageMinLevels[stageNum-1],
+				Locomotion: loco,
+			}
+			report(fmt.Sprintf("✓ Stage %d/%d 精灵表已就绪 (%d KB)", stageNum, stages, len(imgBytes)/1024))
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 
 	if opts.OnProgress != nil {
@@ -332,27 +384,71 @@ func resolveGeminiEndpoints(baseURL string, customBase bool, model, action, apiK
 	return []string{primary}
 }
 
+func generateSpriteSheetWithRetry(ctx context.Context, cfg ForgeConfig, prompt string, client *http.Client, onRetry func(int, error)) ([]byte, string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			if onRetry != nil {
+				onRetry(attempt, lastErr)
+			}
+			backoff := time.Duration(attempt) * 4 * time.Second
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			}
+		}
+		data, ext, err := GenerateSpriteSheetBytes(ctx, cfg, prompt, client)
+		if err == nil {
+			return data, ext, nil
+		}
+		lastErr = err
+		if !isRetryableImageError(err) {
+			return nil, "", err
+		}
+	}
+	return nil, "", lastErr
+}
+
+func isRetryableImageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "http 429") ||
+		strings.Contains(m, "http 500") ||
+		strings.Contains(m, "http 502") ||
+		strings.Contains(m, "http 503") ||
+		strings.Contains(m, "http 504") ||
+		strings.Contains(m, "timeout") ||
+		strings.Contains(m, "eof") ||
+		strings.Contains(m, "connection reset")
+}
+
 func postGeminiWithFallback(ctx context.Context, client *http.Client, endpoints []string, apiKey string, payload interface{}) ([]byte, error) {
 	headers := map[string]string{
 		"x-goog-api-key": apiKey,
 	}
-	var lastErr error
+	var primaryErr error
 	for idx, ep := range endpoints {
 		body, err := postJSONAndRead(ctx, client, ep, headers, payload)
 		if err == nil {
 			return body, nil
 		}
-		lastErr = err
-		// Retry secondary endpoint (Vertex AI Express) only on auth/service mismatch errors.
+		if idx == 0 {
+			primaryErr = err
+		}
+		// Only fall back to Vertex AI Express when primary explicitly rejects the key itself;
+		// never mask real quota/safety/bad-request errors with a secondary Vertex 403!
 		if idx+1 < len(endpoints) {
-			msg := err.Error()
-			if strings.Contains(msg, "HTTP 400") || strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403") {
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "api_key_invalid") || strings.Contains(msg, "api key not valid") || strings.Contains(msg, "api_key_service_blocked") {
 				continue
 			}
 		}
 		break
 	}
-	return nil, lastErr
+	return nil, primaryErr
 }
 
 func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, baseURL string, customBase bool, model, apiKey, prompt string) ([]byte, string, error) {

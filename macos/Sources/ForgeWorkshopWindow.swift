@@ -703,24 +703,31 @@ final class ForgeWorkshopWindowController: NSWindowController {
 
         let outFile = FileManager.default.temporaryDirectory.appendingPathComponent("nyxo-ai-forge-\(Int(Date().timeIntervalSince1970)).json").path
         var args = [
-            "forge", prompt,
+            "forge",
             "--mode", mode,
             "--element", elem,
             "--locomotion", loco,
             "--size", "32x32",
             "--stages", stages,
             "--out", outFile,
-            "--equip",
+            "--equip=true",
         ]
         if mode == "image" {
             args += ["--image-provider", prov]
             if !model.isEmpty { args += ["--image-model", model] }
         }
         if !title.isEmpty { args += ["--title", title] }
+        args += ["--", prompt]
 
         setBusy(true)
-        appendLog("▸ 启动 AI 造兽流水线 (\(mode) · \(prov) / \(model))，请稍候约 10–30 秒...")
-        runCLIProcess(args: args, stdinText: nil) { [weak self] code, out, err in
+        logView.string = ""
+        appendLog("▸ 启动 AI 造兽流水线 (\(mode) · \(prov) / \(model) · \(stages) 阶 · \(elem) · \(loco))...")
+        runCLIProcess(args: args, stdinText: nil, onStreamLine: { [weak self] line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("▸") || trimmed.hasPrefix("✓") {
+                self?.appendLog(trimmed)
+            }
+        }) { [weak self] code, out, err in
             guard let self = self else { return }
             self.setBusy(false)
             if code == 0 {
@@ -758,7 +765,12 @@ final class ForgeWorkshopWindowController: NSWindowController {
         logView.scrollToEndOfDocument(nil)
     }
 
-    private func runCLIProcess(args: [String], stdinText: String?, completion: @escaping @MainActor (Int32, String, String) -> Void) {
+    private func runCLIProcess(
+        args: [String],
+        stdinText: String?,
+        onStreamLine: (@MainActor (String) -> Void)? = nil,
+        completion: @escaping @MainActor (Int32, String, String) -> Void
+    ) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let candidates = [
             "\(home)/.local/bin/nyxo",
@@ -783,19 +795,83 @@ final class ForgeWorkshopWindowController: NSWindowController {
                 inPipe.fileHandleForWriting.write(data)
                 try? inPipe.fileHandleForWriting.close()
             }
+
+            final class StreamBuffer: @unchecked Sendable {
+                private let lock = NSLock()
+                private var outData = Data()
+                private var errData = Data()
+                private var lineBuf = ""
+
+                func appendOut(_ chunk: Data) -> [String] {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    outData.append(chunk)
+                    var completed: [String] = []
+                    if let s = String(data: chunk, encoding: .utf8) {
+                        lineBuf += s
+                        while let nl = lineBuf.firstIndex(of: "\n") {
+                            completed.append(String(lineBuf[..<nl]))
+                            lineBuf = String(lineBuf[lineBuf.index(after: nl)...])
+                        }
+                    }
+                    return completed
+                }
+
+                func appendErr(_ chunk: Data) {
+                    lock.lock()
+                    errData.append(chunk)
+                    lock.unlock()
+                }
+
+                func finalize(tailOut: Data, tailErr: Data) -> (String, String) {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    outData.append(tailOut)
+                    errData.append(tailErr)
+                    return (
+                        String(data: outData, encoding: .utf8) ?? "",
+                        String(data: errData, encoding: .utf8) ?? ""
+                    )
+                }
+            }
+
+            let streamBuf = StreamBuffer()
+            outPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty else { return }
+                let lines = streamBuf.appendOut(chunk)
+                if let cb = onStreamLine, !lines.isEmpty {
+                    DispatchQueue.main.async {
+                        for line in lines { cb(line) }
+                    }
+                }
+            }
+            errPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty else { return }
+                streamBuf.appendErr(chunk)
+            }
+
             var code: Int32 = -1
             do {
                 try proc.run()
                 proc.waitUntilExit()
                 code = proc.terminationStatus
             } catch {
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
                 DispatchQueue.main.async {
                     completion(-1, "", error.localizedDescription)
                 }
                 return
             }
-            let outStr = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let tailErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let (outStr, errStr) = streamBuf.finalize(tailOut: tailOut, tailErr: tailErr)
+
             DispatchQueue.main.async {
                 completion(code, outStr, errStr)
             }

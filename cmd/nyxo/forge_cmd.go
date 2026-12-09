@@ -451,7 +451,7 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		cfg.Normalize()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
 
 		var res *forge.ForgeResult

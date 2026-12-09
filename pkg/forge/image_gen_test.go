@@ -289,3 +289,57 @@ func TestVertexExpressAutoRoutingAndPACProxyParsing(t *testing.T) {
 		t.Fatalf("ParsePACProxyDirective(HTTP) = (%v, %v), want http://127.0.0.1:7890", uHTTP, ok)
 	}
 }
+
+func TestForgeWithImagePipeline3StagesConcurrentAndChineseSlug(t *testing.T) {
+	sheetBytes := makeSynthetic4FrameSheetPNG(t)
+	sheetB64 := base64.StdEncoding.EncodeToString(sheetBytes)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"candidates": []map[string]interface{}{
+				{
+					"content": map[string]interface{}{
+						"parts": []map[string]interface{}{
+							{"inlineData": map[string]string{"mimeType": "image/png", "data": sheetB64}},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_3STAGE_KEY", "fake-key")
+	tmp := t.TempDir()
+	id, _ := EnsureCreatorIdentity(filepath.Join(tmp, "creator.key"))
+
+	res, err := ForgeWithImagePipeline(context.Background(), ImageForgeOptions{
+		Prompt:      "一只蓝色水系小乌龟，背着水晶龟壳",
+		Element:     "aqua",
+		Locomotion:  "swimmer",
+		PixelWidth:  32,
+		PixelHeight: 32,
+		StripFrames: 4,
+		Stages:      3,
+		Config: ForgeConfig{
+			ImageProvider:  ProviderGemini,
+			ImageBaseURL:   srv.URL,
+			ImageModel:     "gemini-2.5-flash-image",
+			ImageAPIKeyEnv: "TEST_3STAGE_KEY",
+		},
+		Identity:   id,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("3-stage concurrent forge failed: %v", err)
+	}
+	if res.Theme.StageCount() != 3 {
+		t.Fatalf("expected 3 evolution stages, got %d", res.Theme.StageCount())
+	}
+	if res.Theme.Name == "forged_creature" || !strings.HasPrefix(res.Theme.Name, "aqua_") {
+		t.Fatalf("expected derived aqua_xxxx slug for Chinese prompt, got %q", res.Theme.Name)
+	}
+	if err := SaveThemePack(filepath.Join(tmp, res.Theme.Name+".json"), res.Theme); err != nil {
+		t.Fatalf("SaveThemePack for 3-stage pack failed: %v", err)
+	}
+}
