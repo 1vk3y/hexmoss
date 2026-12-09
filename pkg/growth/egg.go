@@ -206,6 +206,7 @@ func HatchActiveEgg(p *Profile, reg *sprite.Registry, now time.Time) (*sprite.Th
 	if sp.HatchedFrom == "" {
 		sp.HatchedFrom = egg.EggID
 	}
+	sp.Personality = string(ResolveHatchPersonality(egg.Nutrients, egg.EggID, egg.StartedAt, egg.CurrentHeat))
 	if chosen.Creator != nil {
 		if sp.CreatorHandle == "" {
 			sp.CreatorHandle = chosen.Creator.Handle

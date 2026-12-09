@@ -367,6 +367,7 @@ struct HabitatFramePose: Equatable {
     let action: HabitatAction
     let fx: HabitatFX
     let ghostFade: Bool
+    let hyperAura: Bool
 
     init(
         localOrigin: NSPoint,
@@ -379,7 +380,8 @@ struct HabitatFramePose: Equatable {
         squashY: CGFloat = 1.0,
         action: HabitatAction,
         fx: HabitatFX,
-        ghostFade: Bool
+        ghostFade: Bool,
+        hyperAura: Bool = false
     ) {
         self.localOrigin = localOrigin
         self.alpha = alpha
@@ -392,6 +394,7 @@ struct HabitatFramePose: Equatable {
         self.action = action
         self.fx = fx
         self.ghostFade = ghostFade
+        self.hyperAura = hyperAura
     }
 }
 
@@ -428,6 +431,24 @@ final class HabitatPhysicsEngine {
     // Phaser teleport state
     private var phaseTarget: NSPoint?
     private var phaseProgress: CGFloat = 0
+
+    // Orthogonal M6 Personality state
+    private var personality: PersonalityKind = .calm
+    private var playfulFleeTimer: TimeInterval = 0
+
+    func triggerPlayfulScamper() {
+        playfulFleeTimer = 1.15
+        waypoint = nil
+        perchTarget = nil
+    }
+
+    private func dwell(_ base: Double) -> Double {
+        base * personality.dwellMultiplier
+    }
+
+    private func moveRate(_ base: CGFloat, isHyper: Bool) -> CGFloat {
+        base * personality.speedMultiplier * (isHyper ? 1.24 : 1.0)
+    }
 
     private var rngState: UInt64 = 0x9E3779B97F4A7C15
 
@@ -480,12 +501,19 @@ final class HabitatPhysicsEngine {
         preferredBottomInset: CGFloat,
         buddyState: BuddyState,
         speciesLevel: Int,
-        stageNum: Int
+        stageNum: Int,
+        personality: PersonalityKind = .calm,
+        cursorLocalPos: NSPoint? = nil
     ) -> HabitatFramePose {
         let clampedDT = min(0.08, max(0.004, dt))
         self.paneSize = paneSize
         self.petSize = petSize
+        self.personality = personality
         simTime += clampedDT
+        if playfulFleeTimer > 0 {
+            playfulFleeTimer = max(0, playfulFleeTimer - clampedDT)
+        }
+        let isHyperDriven = (personality == .driven) && (buddyState == .working || buddyState == .subagentsRunning || buddyState == .thinking)
 
         let homeOrigin = clampLocal(
             NSPoint(x: paneSize.width - petSize.width - preferredRightInset, y: preferredBottomInset),
@@ -550,23 +578,142 @@ final class HabitatPhysicsEngine {
             )
         }
 
+        let basePose: HabitatFramePose
         switch mode {
         case .walker:
-            return stepWalker(dt: clampedDT, home: homeOrigin, buddyState: buddyState)
+            basePose = stepWalker(dt: clampedDT, home: homeOrigin, buddyState: buddyState, isHyper: isHyperDriven)
         case .flier:
-            return stepFlier(dt: clampedDT, home: homeOrigin, buddyState: buddyState)
+            basePose = stepFlier(dt: clampedDT, home: homeOrigin, buddyState: buddyState, isHyper: isHyperDriven)
         case .swimmer:
-            return stepSwimmer(dt: clampedDT, home: homeOrigin, buddyState: buddyState)
+            basePose = stepSwimmer(dt: clampedDT, home: homeOrigin, buddyState: buddyState, isHyper: isHyperDriven)
         case .phaser:
-            return stepPhaser(dt: clampedDT, home: homeOrigin, buddyState: buddyState)
+            basePose = stepPhaser(dt: clampedDT, home: homeOrigin, buddyState: buddyState)
         case .rooted:
-            return stepRooted(dt: clampedDT, home: homeOrigin, buddyState: buddyState, level: speciesLevel, stageNum: stageNum)
+            basePose = stepRooted(dt: clampedDT, home: homeOrigin, buddyState: buddyState, level: speciesLevel, stageNum: stageNum)
         }
+
+        return applyPersonalityOverlay(
+            pose: basePose,
+            dt: clampedDT,
+            home: homeOrigin,
+            buddyState: buddyState,
+            isHyper: isHyperDriven,
+            cursorLocalPos: cursorLocalPos
+        )
+    }
+
+    private func applyPersonalityOverlay(
+        pose: HabitatFramePose,
+        dt: TimeInterval,
+        home: NSPoint,
+        buddyState: BuddyState,
+        isHyper: Bool,
+        cursorLocalPos: NSPoint?
+    ) -> HabitatFramePose {
+        // 1. Driven Hyper-Drive: energize bounce + blazing pixel aura when AI is busy!
+        if isHyper {
+            let hypeBob = pose.bobOffsetY + CGFloat(abs(sin(simTime * 6.2))) * 2.2
+            let hypeTilt = pose.tiltDegrees + CGFloat(sin(simTime * 7.4)) * 2.0
+            return HabitatFramePose(
+                localOrigin: pose.localOrigin,
+                alpha: pose.alpha,
+                flipX: pose.flipX,
+                tiltDegrees: hypeTilt,
+                bobOffsetY: hypeBob,
+                scaleMultiplier: pose.scaleMultiplier,
+                squashX: pose.squashX,
+                squashY: pose.squashY,
+                action: pose.action,
+                fx: pose.fx,
+                ghostFade: pose.ghostFade,
+                hyperAura: true
+            )
+        }
+
+        // 2. Playful: gentle cursor curiosity & polite scamper-away when user gets close!
+        if personality == .playful && mode != .rooted && !buddyState.isUrgent && buddyState != .sleeping && !pose.ghostFade {
+            if let cursor = cursorLocalPos,
+               cursor.x >= 0, cursor.x <= paneSize.width,
+               cursor.y >= 0, cursor.y <= paneSize.height {
+                let cx = pos.x + petSize.width * 0.5
+                let cy = pos.y + petSize.height * 0.5
+                let dx = cursor.x - cx
+                let dy = cursor.y - cy
+                let dist = hypot(dx, dy)
+
+                // Too close -> politely scamper away so it never blocks typing/clicks!
+                if dist < 56 || playfulFleeTimer > 0 {
+                    if dist < 56 {
+                        playfulFleeTimer = max(playfulFleeTimer, 0.95)
+                    }
+                    let awayX = dist > 1 ? (-dx / dist) : (cx > paneSize.width * 0.5 ? -1 : 1)
+                    let awayY = dist > 1 ? (-dy / dist) : 0.4
+                    let fleeStep: CGFloat = 78.0 * CGFloat(dt)
+                    let next = clampLocal(
+                        NSPoint(x: pos.x + awayX * fleeStep, y: pos.y + awayY * fleeStep),
+                        paneSize: paneSize,
+                        petSize: petSize
+                    )
+                    pos = next
+                    flipX = (awayX < 0)
+                    return HabitatFramePose(
+                        localOrigin: floorPoint(pos),
+                        alpha: pose.alpha,
+                        flipX: flipX,
+                        tiltDegrees: awayX * -5.0,
+                        bobOffsetY: CGFloat(abs(sin(simTime * 11.0))) * 3.0,
+                        scaleMultiplier: pose.scaleMultiplier,
+                        squashX: 0.96,
+                        squashY: 1.05,
+                        action: pose.action,
+                        fx: pose.fx,
+                        ghostFade: false,
+                        hyperAura: false
+                    )
+                }
+
+                // Curiosity band (72..245pt): gently turn toward mouse and drift softly closer (stopping >= 68pt away)
+                if dist > 72 && dist < 245 && (action == .resting || action == .perching) {
+                    let towardX = dx / dist
+                    let towardY = dy / dist
+                    let peekStep: CGFloat = 24.0 * CGFloat(dt)
+                    let candidate = clampLocal(
+                        NSPoint(
+                            x: pos.x + towardX * peekStep,
+                            y: (mode == .walker) ? pos.y : (pos.y + towardY * peekStep)
+                        ),
+                        paneSize: paneSize,
+                        petSize: petSize
+                    )
+                    // Polite guardrail: only drift if not colliding deeply into dense text
+                    if terrain?.collidesWithText(origin: candidate) != true {
+                        pos = candidate
+                    }
+                    flipX = (dx < 0)
+                    return HabitatFramePose(
+                        localOrigin: floorPoint(pos),
+                        alpha: pose.alpha,
+                        flipX: flipX,
+                        tiltDegrees: (dx < 0 ? -3.8 : 3.8),
+                        bobOffsetY: pose.bobOffsetY,
+                        scaleMultiplier: pose.scaleMultiplier,
+                        squashX: pose.squashX,
+                        squashY: pose.squashY,
+                        action: pose.action,
+                        fx: pose.fx,
+                        ghostFade: false,
+                        hyperAura: false
+                    )
+                }
+            }
+        }
+
+        return pose
     }
 
     // MARK: - 1. WALKER (Walk / Run / Jump on Text Ledges, Cliff Hang & Drop!)
 
-    private func stepWalker(dt: TimeInterval, home: NSPoint, buddyState: BuddyState) -> HabitatFramePose {
+    private func stepWalker(dt: TimeInterval, home: NSPoint, buddyState: BuddyState, isHyper: Bool) -> HabitatFramePose {
         let isEnergetic = (buddyState == .working || buddyState == .subagentsRunning)
         let isSleeping = (buddyState == .sleeping)
         let floorY = max(72, min(home.y, paneSize.height - petSize.height - 40))
@@ -698,7 +845,7 @@ final class HabitatPhysicsEngine {
                     patrolDir = (pos.x > (ld.minOriginX + ld.maxOriginX) * 0.5) ? -1 : 1
                 }
             } else {
-                let speedPt: CGFloat = isEnergetic ? 96.0 : 54.0
+                let speedPt: CGFloat = moveRate(isEnergetic ? 56.0 : 32.0, isHyper: isHyper)
                 action = isEnergetic ? .running : .walking
                 pos.x += patrolDir * speedPt * CGFloat(dt)
                 flipX = (patrolDir < 0)
@@ -733,7 +880,8 @@ final class HabitatPhysicsEngine {
                     }
                 } else if actionTimer >= stateDuration {
                     let roll = nextRandomUnit()
-                    if roll < 0.18 {
+                    let jumpChance: CGFloat = (personality == .calm) ? 0.06 : 0.18
+                    if roll < jumpChance {
                         // Occasional cheerful mid-line jump
                         action = .hopping
                         vel = CGVector(dx: patrolDir * 44.0, dy: 165.0)
@@ -741,7 +889,7 @@ final class HabitatPhysicsEngine {
                     } else {
                         action = .resting
                         actionTimer = 0
-                        stateDuration = isEnergetic ? (3.0 + Double(nextRandomUnit()) * 2.5) : (5.5 + Double(nextRandomUnit()) * 5.0)
+                        stateDuration = dwell(isEnergetic ? (3.0 + Double(nextRandomUnit()) * 2.5) : (5.5 + Double(nextRandomUnit()) * 5.0))
                     }
                 }
             }
@@ -758,7 +906,7 @@ final class HabitatPhysicsEngine {
                     patrolDir = (pos.x > (minX + maxX) * 0.5) ? -1 : 1
                 }
             } else {
-                let speedPt: CGFloat = isEnergetic ? 50.0 : 28.0
+                let speedPt: CGFloat = moveRate(isEnergetic ? 50.0 : 28.0, isHyper: isHyper)
                 pos.x += patrolDir * speedPt * CGFloat(dt)
                 flipX = (patrolDir < 0)
                 if pos.x <= minX { pos.x = minX; patrolDir = 1; flipX = false }
@@ -766,7 +914,7 @@ final class HabitatPhysicsEngine {
                 if actionTimer >= stateDuration {
                     action = .resting
                     actionTimer = 0
-                    stateDuration = isEnergetic ? (3.5 + Double(nextRandomUnit()) * 2.5) : (6.0 + Double(nextRandomUnit()) * 5.0)
+                    stateDuration = dwell(isEnergetic ? (3.5 + Double(nextRandomUnit()) * 2.5) : (6.0 + Double(nextRandomUnit()) * 5.0))
                 }
             }
         }
@@ -817,7 +965,7 @@ final class HabitatPhysicsEngine {
 
     // MARK: - 2. FLIER (Serene Hovering / Aerial Glide + Calm Dwell & Text Perch)
 
-    private func stepFlier(dt: TimeInterval, home: NSPoint, buddyState: BuddyState) -> HabitatFramePose {
+    private func stepFlier(dt: TimeInterval, home: NSPoint, buddyState: BuddyState, isHyper: Bool) -> HabitatFramePose {
         let isEnergetic = (buddyState == .working || buddyState == .subagentsRunning)
         let pockets = terrain?.voidPockets ?? []
         let ledges = terrain?.ledges ?? []
@@ -886,7 +1034,7 @@ final class HabitatPhysicsEngine {
             vel = .zero
             action = .resting
             actionTimer = 0
-            stateDuration = isEnergetic ? (4.5 + Double(nextRandomUnit()) * 3.5) : (7.5 + Double(nextRandomUnit()) * 6.0)
+            stateDuration = dwell(isEnergetic ? (4.5 + Double(nextRandomUnit()) * 3.5) : (7.5 + Double(nextRandomUnit()) * 6.0))
             return HabitatFramePose(
                 localOrigin: floorPoint(clampLocal(pos, paneSize: paneSize, petSize: petSize)),
                 alpha: 1.0,
@@ -904,7 +1052,7 @@ final class HabitatPhysicsEngine {
         let dx = target.x - pos.x
         let dy = target.y - pos.y
         let dist = max(1, hypot(dx, dy))
-        let cruiseSpeed: CGFloat = isEnergetic ? 46.0 : 28.0
+        let cruiseSpeed: CGFloat = moveRate(isEnergetic ? 46.0 : 28.0, isHyper: isHyper)
         let desiredVX = (dx / dist) * cruiseSpeed
         let desiredVY = (dy / dist) * cruiseSpeed
         vel.dx = lerpScalar(vel.dx, desiredVX, min(1, CGFloat(dt * 2.6)))
@@ -932,7 +1080,7 @@ final class HabitatPhysicsEngine {
 
     // MARK: - 3. SWIMMER (Terminal as Ocean / River — Serene Aquatic Cruise + Calm Float)
 
-    private func stepSwimmer(dt: TimeInterval, home: NSPoint, buddyState: BuddyState) -> HabitatFramePose {
+    private func stepSwimmer(dt: TimeInterval, home: NSPoint, buddyState: BuddyState, isHyper: Bool) -> HabitatFramePose {
         let isEnergetic = (buddyState == .working || buddyState == .subagentsRunning)
         let pockets = terrain?.voidPockets ?? []
         actionTimer += dt
@@ -965,14 +1113,14 @@ final class HabitatPhysicsEngine {
             vel = .zero
             action = .resting
             actionTimer = 0
-            stateDuration = isEnergetic ? (4.0 + Double(nextRandomUnit()) * 3.0) : (6.5 + Double(nextRandomUnit()) * 5.0)
+            stateDuration = dwell(isEnergetic ? (4.0 + Double(nextRandomUnit()) * 3.0) : (6.5 + Double(nextRandomUnit()) * 5.0))
         }
 
         let target = waypoint ?? home
         let dx = target.x - pos.x
         let dy = target.y - pos.y
         let dist = max(1, hypot(dx, dy))
-        let swimSpeed: CGFloat = isEnergetic ? 44.0 : 24.0
+        let swimSpeed: CGFloat = moveRate(isEnergetic ? 44.0 : 24.0, isHyper: isHyper)
         let desiredVX = (dx / dist) * swimSpeed
         let desiredVY = (dy / dist) * swimSpeed + CGFloat(cos(simTime * 1.5)) * 7.0
         vel.dx = lerpScalar(vel.dx, desiredVX, min(1, CGFloat(dt * 2.0)))
@@ -1037,7 +1185,7 @@ final class HabitatPhysicsEngine {
                 phaseProgress = 0
                 action = .resting
                 actionTimer = 0
-                stateDuration = isEnergetic ? (6.5 + Double(nextRandomUnit()) * 4.5) : (10.5 + Double(nextRandomUnit()) * 6.0)
+                stateDuration = dwell(isEnergetic ? (6.5 + Double(nextRandomUnit()) * 4.5) : (10.5 + Double(nextRandomUnit()) * 6.0))
             }
             return HabitatFramePose(
                 localOrigin: floorPoint(pos),

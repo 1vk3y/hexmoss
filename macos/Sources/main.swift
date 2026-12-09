@@ -117,6 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var chromaPreviewHueShift: Int?
     private var toastClearTimer: Timer?
 
+    // M6 Personality poke reaction & Driven Hyper-Drive burst state
+    private var pokeTimer: Timer?
+    private var pokeStartAt: Date?
+    private var activePokeDuration: TimeInterval = 0
+    private var activePokePersonality: PersonalityKind = .calm
+    private var hyperBoostUntil: Date?
+
     // Retro-cyber pixel-art confirmation HUD (Hatch & Evolution ceremonies)
     private var ceremonyPanel: PixelCeremonyPanel!
     private var activeCeremonyKind: CeremonyKind?
@@ -158,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         evoAnimTimer?.invalidate()
         tradeOrbTimer?.invalidate()
         toastClearTimer?.invalidate()
+        pokeTimer?.invalidate()
         ceremonyPanel?.dismiss()
     }
 
@@ -183,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func beginContextMenuCommandPause() {
+        clearPokeAnimation()
         isContextMenuOpen = true
         canvasView?.showCommandQuestionMark = true
         canvasView?.questionMarkPhase = 0
@@ -433,6 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return growthProfile?.progress(for: name) ?? SpeciesProgress(
             species: name,
             nickname: nil,
+            personality: nil,
             level: 1,
             xp: 0,
             totalXP: 0,
@@ -463,6 +473,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return preview
         }
         return currentSpeciesProgress().effectiveChromaShift
+    }
+
+    private func resolvedPersonality() -> PersonalityKind {
+        currentSpeciesProgress().effectivePersonality
+    }
+
+    private func isHyperDriveActive() -> Bool {
+        guard !isShowingEgg, resolvedPersonality() == .driven else { return false }
+        if let until = hyperBoostUntil, until > Date() {
+            return true
+        }
+        return displayedState == .working || displayedState == .subagentsRunning || displayedState == .thinking
     }
 
     private func resolvedStageNumber() -> Int {
@@ -562,7 +584,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.activateTargetTerminal()
         }
         canvasView.onPrimaryClick = { [weak self] in
-            self?.handleReadyCeremonyClick()
+            guard let self = self else { return }
+            if !self.handleReadyCeremonyClick() {
+                self.triggerCreaturePoke()
+            }
         }
         canvasView.onUrgentClick = { [weak self] in
             self?.activateTargetTerminal()
@@ -1301,6 +1326,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastHabitatTickAt = now
 
         let sp = currentSpeciesProgress()
+        let personality = resolvedPersonality()
+        let mouseScreen = NSEvent.mouseLocation
+        let cursorLocal = NSPoint(
+            x: mouseScreen.x - anchor.anchorFrame.minX,
+            y: mouseScreen.y - anchor.anchorFrame.minY
+        )
         habitat.setMode(effectiveLocomotion())
         let pose = habitat.step(
             dt: dt,
@@ -1310,7 +1341,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             preferredBottomInset: anchorInsetBottom,
             buddyState: displayedState,
             speciesLevel: sp.level,
-            stageNum: resolvedStageNumber()
+            stageNum: resolvedStageNumber(),
+            personality: personality,
+            cursorLocalPos: cursorLocal
         )
         latestHabitatPose = pose
 
@@ -1336,6 +1369,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.breatheEnabled = (speed != .off)
         canvasView.breathPhase += dt * 1.5
         canvasView.habitatFX = pose.fx
+        let hyperNow = pose.hyperAura || isHyperDriveActive()
+        canvasView.hyperAuraActive = hyperNow
+        if hyperNow {
+            canvasView.hyperAuraPhase += dt
+        }
     }
 
     private func rescheduleAnimationTimer(visible: Bool) {
@@ -1374,6 +1412,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.breatheEnabled = (speed != .off)
         if !isHabitatTerrainActive {
             canvasView.breathPhase += 0.25
+            let hyperNow = isHyperDriveActive()
+            canvasView.hyperAuraActive = hyperNow
+            if hyperNow {
+                canvasView.hyperAuraPhase += 0.22
+            }
         }
         if canvasView.chromaHueShift != 0 {
             canvasView.chromaPrismPhase += 0.35
@@ -1703,15 +1746,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         posItem.submenu = posMenu
         menu.addItem(posItem)
 
-        // 5. Species / Size / Speed
+        // 5. Species / Personality / Size / Speed
         let themeItem = NSMenuItem(title: t("物种", "Species"), action: nil, keyEquivalent: "")
         let themeMenu = NSMenu()
         for t in speciesThemes {
             let suffix = t.isCustom ? self.t(" [自定义包]", " [Custom]") : ""
             let prog = growthProfile?.progress(for: t.name)
             let lvStr = "Lv.\(prog?.level ?? 1)"
+            let pIcon = (prog?.effectivePersonality ?? PersonalityKind.defaultFor(species: t.name)).icon
             let mi = NSMenuItem(
-                title: "\(t.displayName) (\(t.name) · \(ElementCatalog.label(t.element)) · \(lvStr))\(suffix)",
+                title: "\(t.displayName) (\(t.name) · \(ElementCatalog.label(t.element)) · \(pIcon) · \(lvStr))\(suffix)",
                 action: #selector(selectTheme(_:)),
                 keyEquivalent: ""
             )
@@ -1726,6 +1770,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         themeMenu.addItem(reloadThemes)
         themeItem.submenu = themeMenu
         menu.addItem(themeItem)
+
+        let curPers = resolvedPersonality()
+        let persItem = NSMenuItem(
+            title: t("性格（\(curPers.icon) \(curPers.shortTitle(for: uiLocale))）", "Personality (\(curPers.icon) \(curPers.shortTitle(for: uiLocale)))"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let persMenu = NSMenu()
+        for pk in PersonalityKind.allCases {
+            let mi = NSMenuItem(title: pk.menuTitle(for: uiLocale), action: #selector(selectPersonalityFromMenu(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = pk.rawValue
+            mi.state = (pk == curPers) ? .on : .off
+            persMenu.addItem(mi)
+        }
+        persMenu.addItem(.separator())
+        let pokeNow = NSMenuItem(title: t("👆 戳一下伴侣（测试性格反应）", "👆 Poke Partner (Test Reaction)"), action: #selector(pokePartnerFromMenu), keyEquivalent: "")
+        pokeNow.target = self
+        persMenu.addItem(pokeNow)
+        persItem.submenu = persMenu
+        menu.addItem(persItem)
 
         let sizeItem = NSMenuItem(title: t("尺寸", "Size"), action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
@@ -1885,12 +1950,139 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher.patchProfilePreferences(speciesKey: sp.species, locked: !sp.isLocked)
     }
 
-    private func handleReadyCeremonyClick() {
-        guard let kind = resolvePendingCeremonyKind() else { return }
+    @discardableResult
+    private func handleReadyCeremonyClick() -> Bool {
+        guard let kind = resolvePendingCeremonyKind() else { return false }
         dismissedCeremonyKeys.remove(kind.trackingKey)
         activeCeremonyKind = kind
         ceremonyStage = .confirmCard
         syncCeremonyHUD()
+        return true
+    }
+
+    @objc private func pokePartnerFromMenu() {
+        triggerCreaturePoke()
+    }
+
+    @objc private func selectPersonalityFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let pk = PersonalityKind(rawValue: raw) else { return }
+        let sp = currentSpeciesProgress()
+        watcher.patchProfilePreferences(speciesKey: sp.species, personality: pk.rawValue)
+        showToast(
+            t("✓ 性格已切换：\(pk.bilingualLabel)", "✓ Personality: \(pk.bilingualLabel)"),
+            accent: NSColor(hex: "#FFD166")!,
+            duration: 2.2
+        )
+        // Give an immediate micro-preview of the newly selected personality!
+        if pk == .driven {
+            hyperBoostUntil = Date().addingTimeInterval(2.4)
+        } else {
+            hyperBoostUntil = nil
+        }
+        triggerCreaturePoke(overridePersonality: pk)
+    }
+
+    private func triggerCreaturePoke(overridePersonality: PersonalityKind? = nil) {
+        guard !isShowingEgg, !isPlayingEvolution, !isPlayingTradeOrb, !isContextMenuOpen else { return }
+        let pers = overridePersonality ?? resolvedPersonality()
+        pokeTimer?.invalidate()
+        activePokePersonality = pers
+        pokeStartAt = Date()
+
+        switch pers {
+        case .calm:
+            activePokeDuration = 1.65
+            canvasView.pokeReaction = .heart
+            showToast(pers.pokeToast(for: uiLocale), accent: NSColor(hex: "#F9A8D4")!, duration: 1.9)
+        case .driven:
+            activePokeDuration = 2.10
+            hyperBoostUntil = Date().addingTimeInterval(2.6)
+            canvasView.pokeReaction = .spark
+            canvasView.hyperAuraActive = true
+            showToast(pers.pokeToast(for: uiLocale), accent: NSColor(hex: "#FFD166")!, duration: 2.1)
+        case .playful:
+            activePokeDuration = 1.55
+            canvasView.pokeReaction = .note
+            habitat.triggerPlayfulScamper()
+            showToast(pers.pokeToast(for: uiLocale), accent: NSColor(hex: "#4CE0C5")!, duration: 1.9)
+        case .feisty:
+            activePokeDuration = 2.35
+            canvasView.pokeReaction = .tantrum
+            showToast(pers.pokeToast(for: uiLocale), accent: NSColor(hex: "#FB7185")!, duration: 2.4)
+        }
+
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.stepPokeAnimation()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pokeTimer = timer
+        stepPokeAnimation()
+    }
+
+    private func stepPokeAnimation() {
+        guard let start = pokeStartAt else {
+            clearPokeAnimation()
+            return
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        if elapsed >= activePokeDuration || isContextMenuOpen {
+            clearPokeAnimation()
+            return
+        }
+        let fadeOut = min(1.0, max(0.0, (activePokeDuration - elapsed) / 0.35))
+        canvasView.pokeReactionPhase = elapsed
+        if activePokePersonality == .driven {
+            canvasView.hyperAuraActive = true
+            canvasView.hyperAuraPhase += 1.0 / 30.0
+        }
+
+        switch activePokePersonality {
+        case .feisty:
+            // Furious rapid jumping tantrum + intense squash/stretch + angry head shake!
+            let hopWave = abs(sin(elapsed * 24.0))
+            let shake = sin(elapsed * 38.0)
+            canvasView.pokeOffsetY = CGFloat(hopWave * 12.0 * fadeOut)
+            canvasView.pokeTiltDegrees = CGFloat(shake * 9.5 * fadeOut)
+            canvasView.pokeSquashX = 1.0 + CGFloat((0.5 - hopWave) * 0.24 * fadeOut)
+            canvasView.pokeSquashY = 1.0 - CGFloat((0.5 - hopWave) * 0.22 * fadeOut)
+        case .driven:
+            // Crisp hyped power-hop
+            let hopWave = abs(sin(elapsed * 11.0)) * max(0.0, 1.0 - elapsed / 1.4)
+            canvasView.pokeOffsetY = CGFloat(hopWave * 8.0)
+            canvasView.pokeTiltDegrees = CGFloat(sin(elapsed * 12.0) * 4.0 * fadeOut)
+            canvasView.pokeSquashX = 1.0 - CGFloat(hopWave * 0.08)
+            canvasView.pokeSquashY = 1.0 + CGFloat(hopWave * 0.10)
+        case .playful:
+            // Cheeky quick double-bounce + mischievous wiggle
+            let bounce = abs(sin(elapsed * 13.0)) * max(0.0, 1.0 - elapsed / 1.2)
+            canvasView.pokeOffsetY = CGFloat(bounce * 7.0)
+            canvasView.pokeTiltDegrees = CGFloat(sin(elapsed * 14.0) * 6.5 * fadeOut)
+            canvasView.pokeSquashX = 1.0 + CGFloat((0.4 - bounce) * 0.10)
+            canvasView.pokeSquashY = 1.0 - CGFloat((0.4 - bounce) * 0.10)
+        case .calm:
+            // Soft, serene gentle nuzzle bob
+            let sway = sin(elapsed * 5.2)
+            canvasView.pokeOffsetY = CGFloat(max(0, sway) * 3.0 * fadeOut)
+            canvasView.pokeTiltDegrees = CGFloat(sway * 3.0 * fadeOut)
+            canvasView.pokeSquashX = 1.0 + CGFloat(sway * 0.04 * fadeOut)
+            canvasView.pokeSquashY = 1.0 - CGFloat(sway * 0.04 * fadeOut)
+        }
+    }
+
+    private func clearPokeAnimation() {
+        pokeTimer?.invalidate()
+        pokeTimer = nil
+        pokeStartAt = nil
+        canvasView?.pokeReaction = nil
+        canvasView?.pokeReactionPhase = 0
+        canvasView?.pokeOffsetY = 0
+        canvasView?.pokeTiltDegrees = 0
+        canvasView?.pokeSquashX = 1.0
+        canvasView?.pokeSquashY = 1.0
+        canvasView?.hyperAuraActive = isHyperDriveActive()
     }
 
     @objc private func triggerDemoPixelCeremony() {
@@ -2178,9 +2370,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let stObj = th.stageObj(for: previewStage)
             return "Lv.\(stObj.minLevel)+"
         }
+        if isHyperDriveActive() {
+            return t("🔥 超燃", "🔥 hyper")
+        }
+        let pIcon = resolvedPersonality().icon
         switch displayedState {
         case .idle:
-            return t("空闲", "idle")
+            return "\(pIcon) \(t("空闲", "idle"))"
         case .thinking:
             return t("◌ 思考", "◌ think")
         case .working:

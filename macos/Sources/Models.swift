@@ -213,6 +213,113 @@ enum LocomotionKind: String, CaseIterable, Sendable {
     }
 }
 
+enum PersonalityKind: String, CaseIterable, Sendable {
+    case calm
+    case driven
+    case playful
+    case feisty
+
+    var icon: String {
+        switch self {
+        case .calm: return "🌙"
+        case .driven: return "🔥"
+        case .playful: return "😸"
+        case .feisty: return "💢"
+        }
+    }
+
+    func shortTitle(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.calm, .zh): return "安静"
+        case (.driven, .zh): return "进取"
+        case (.playful, .zh): return "调皮"
+        case (.feisty, .zh): return "暴躁"
+        case (.calm, .en): return "Calm"
+        case (.driven, .en): return "Driven"
+        case (.playful, .en): return "Playful"
+        case (.feisty, .en): return "Feisty"
+        }
+    }
+
+    var bilingualLabel: String {
+        switch self {
+        case .calm: return "🌙 安静 / Calm"
+        case .driven: return "🔥 进取 / Driven"
+        case .playful: return "😸 调皮 / Playful"
+        case .feisty: return "💢 暴躁 / Feisty"
+        }
+    }
+
+    func menuTitle(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.calm, .zh): return "🌙 安静 (Calm) — 少动静谧陪伴 · 轻戳冒爱心"
+        case (.driven, .zh): return "🔥 进取 (Driven) — 编码繁忙期自动「超燃」气场"
+        case (.playful, .zh): return "😸 调皮 (Playful) — 好奇轻跟鼠标 · 一碰就溜"
+        case (.feisty, .zh): return "💢 暴躁 (Feisty) — 高冷傲娇 · 点击戳它原地炸毛暴跳"
+        case (.calm, .en): return "🌙 Calm — Serene & Quiet · Gentle Heart on Poke"
+        case (.driven, .en): return "🔥 Driven — Ignites Hyper-Drive Aura When Busy"
+        case (.playful, .en): return "😸 Playful — Curious Cursor Peek · Scampers Away"
+        case (.feisty, .en): return "💢 Feisty — Proud & Fiery · Pixel Tantrum on Click"
+        }
+    }
+
+    func pokeToast(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.calm, .zh): return "♡ 蹭蹭～安静陪着你"
+        case (.driven, .zh): return "🔥 干劲满满！全速冲刺！"
+        case (.playful, .zh): return "♪ 嘻嘻，差点被你抓到！"
+        case (.feisty, .zh): return "💢 别戳我！(炸毛暴跳)"
+        case (.calm, .en): return "♡ Cozy purr~ quietly by your side"
+        case (.driven, .en): return "🔥 Fired up! Hyper-Drive!"
+        case (.playful, .en): return "♪ Hehe, almost caught me!"
+        case (.feisty, .en): return "💢 Hey! Hands off! (Huff!)"
+        }
+    }
+
+    var dwellMultiplier: Double {
+        switch self {
+        case .calm: return 1.70
+        case .driven: return 0.90
+        case .playful: return 0.78
+        case .feisty: return 0.95
+        }
+    }
+
+    var speedMultiplier: CGFloat {
+        switch self {
+        case .calm: return 0.72
+        case .driven: return 1.10
+        case .playful: return 1.04
+        case .feisty: return 1.14
+        }
+    }
+
+    static func defaultFor(species: String) -> PersonalityKind {
+        switch species.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "astra": return .playful
+        case "pyro": return .driven
+        case "sylva": return .calm
+        case "lotus": return .calm
+        default: return .calm
+        }
+    }
+
+    static func parse(_ raw: String?, species: String) -> PersonalityKind {
+        if let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let parsed = PersonalityKind(rawValue: r) {
+            return parsed
+        }
+        return defaultFor(species: species)
+    }
+}
+
+enum PokeReactionKind: Equatable, Sendable {
+    case heart    // Calm: gentle floating pixel heart
+    case spark    // Driven: energized golden lightning spark
+    case note     // Playful: cheeky mint music note
+    case tantrum  // Feisty: furious pixel anger vein + sparks + hopping tantrum
+}
+
 enum ElementCatalog {
     static func label(_ element: String) -> String {
         switch element.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -489,6 +596,7 @@ enum NicknameValidator {
 struct SpeciesProgress: Decodable, Equatable {
     let species: String
     let nickname: String?
+    let personality: String?
     let level: Int
     let xp: Int
     let totalXP: Int
@@ -509,6 +617,7 @@ struct SpeciesProgress: Decodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case species
         case nickname
+        case personality
         case level
         case xp
         case totalXP = "total_xp"
@@ -538,6 +647,10 @@ struct SpeciesProgress: Decodable, Equatable {
 
     var sanitizedNickname: String? {
         NicknameValidator.sanitizeOrNil(nickname)
+    }
+
+    var effectivePersonality: PersonalityKind {
+        PersonalityKind.parse(personality, species: species)
     }
 
     var hasPendingEvolution: Bool {
@@ -728,6 +841,7 @@ struct GrowthProfile: Decodable, Equatable {
         return SpeciesProgress(
             species: key,
             nickname: nil,
+            personality: nil,
             level: 1,
             xp: 0,
             totalXP: 0,

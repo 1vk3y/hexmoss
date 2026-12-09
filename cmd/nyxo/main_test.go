@@ -72,6 +72,14 @@ func TestNyxoCLICommandsEndToEnd(t *testing.T) {
 	if code := run([]string{"lock", "--profile-file", profileFile, "--config-file", configFile, "--lock", "on"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "lock=true") {
 		t.Fatalf("lock failed (code=%d): %s %s", code, out.String(), errBuf.String())
 	}
+	out.Reset()
+	if code := run([]string{"personality", "feisty", "--profile-file", profileFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "暴躁") {
+		t.Fatalf("personality set failed (code=%d): %s %s", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	if code := run([]string{"personality", "--profile-file", profileFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Feisty") {
+		t.Fatalf("personality view failed (code=%d): %s %s", code, out.String(), errBuf.String())
+	}
 
 	// 4. list --json, preview --stage 2, init all, tmux --dry-run, version
 	out.Reset()

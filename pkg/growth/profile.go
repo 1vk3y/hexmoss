@@ -66,6 +66,7 @@ func ProfilePathForState(statePath string) string {
 type SpeciesProgress struct {
 	Species               string    `json:"species"`
 	Nickname              string    `json:"nickname,omitempty"`
+	Personality           string    `json:"personality,omitempty"`
 	Level                 int       `json:"level"`
 	XP                    int       `json:"xp"`
 	TotalXP               int       `json:"total_xp"`
@@ -89,6 +90,18 @@ type SpeciesProgress struct {
 	TradeCount            int       `json:"trade_count,omitempty"`
 	MutationTag           string    `json:"mutation_tag,omitempty"`
 	EvolvedAt             time.Time `json:"evolved_at,omitempty"`
+}
+
+// EffectivePersonality returns this specimen's normalized personality, falling
+// back to a deterministic default for legacy saves.
+func (sp *SpeciesProgress) EffectivePersonality() Personality {
+	if sp == nil {
+		return PersonalityCalm
+	}
+	if p, ok := NormalizePersonality(sp.Personality); ok {
+		return p
+	}
+	return DefaultPersonalityForSpecies(sp.Species, sp.AdoptedAt)
 }
 
 // EffectiveDisplayStage returns the stage to visually render (honoring any
@@ -226,10 +239,14 @@ func (p *Profile) EnsureSpecies(name string) *SpeciesProgress {
 		if len(sp.UnlockedStages) == 0 {
 			sp.UnlockedStages = []int{1}
 		}
+		if _, ok := NormalizePersonality(sp.Personality); !ok {
+			sp.Personality = string(DefaultPersonalityForSpecies(key, sp.AdoptedAt))
+		}
 		return sp
 	}
 	sp := &SpeciesProgress{
 		Species:        key,
+		Personality:    string(DefaultPersonalityForSpecies(key, time.Time{})),
 		Level:          1,
 		XP:             0,
 		TotalXP:        0,
@@ -238,6 +255,30 @@ func (p *Profile) EnsureSpecies(name string) *SpeciesProgress {
 	}
 	p.Species[key] = sp
 	return sp
+}
+
+// SetSpeciesPersonality validates and assigns an orthogonal personality trait
+// to species (or the active partner when species is empty).
+func SetSpeciesPersonality(p *Profile, species, raw string, now time.Time) (*SpeciesProgress, Personality, error) {
+	if p == nil {
+		return nil, "", fmt.Errorf("profile is nil")
+	}
+	pers, ok := NormalizePersonality(raw)
+	if !ok {
+		return nil, "", fmt.Errorf("unknown personality %q (allowed: calm, driven, playful, feisty)", raw)
+	}
+	slug := strings.ToLower(strings.TrimSpace(species))
+	if slug == "" {
+		slug = p.ActiveSpecies
+	}
+	sp := p.EnsureSpecies(slug)
+	sp.Personality = string(pers)
+	if !now.IsZero() {
+		p.UpdatedAt = now.UTC()
+	} else {
+		p.UpdatedAt = time.Now().UTC()
+	}
+	return sp, pers, nil
 }
 
 // OwnedSpeciesCount returns how many distinct species the user has adopted,

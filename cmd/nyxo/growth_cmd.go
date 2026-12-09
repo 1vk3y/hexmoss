@@ -128,6 +128,8 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#C29BFF")).Background(lipgloss.Color("#201830")).Padding(0, 1).
 			Render(sprite.LocomotionLabel(th.LocomotionForStage(sp.EffectiveDisplayStage())))
 	}
+	titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#FFD599")).Background(lipgloss.Color("#2C2115")).Padding(0, 1).
+		Render(growth.PersonalityLabel(string(sp.EffectivePersonality())))
 	if sp.Locked {
 		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#FFD166")).Bold(true).Padding(0, 1).
 			Render("🔒 定形锁 Lock")
@@ -386,6 +388,8 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 		// Header row inside species card
 		cardTitle := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(th.DisplayName) +
 			"  " + renderElementBadge(r, th.Element) +
+			"  " + r.NewStyle().Foreground(lipgloss.Color("#FFD599")).Background(lipgloss.Color("#2C2115")).Padding(0, 1).
+			Render(growth.PersonalityLabel(string(sp.EffectivePersonality()))) +
 			"  " + r.NewStyle().Foreground(ev.FG).Bold(true).Render(fmt.Sprintf("Lv.%d", sp.Level))
 		if isActive {
 			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(ev.FG).Bold(true).Padding(0, 1).
@@ -699,6 +703,83 @@ func runNicknameCmd(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "✓ 昵称已更新：%s %s  (已实时同步至 Nyxo.app)\n", dexTag, clean)
 	}
+	return 0
+}
+
+func runPersonalityCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("personality", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		profileFile string
+		customDir   string
+		speciesFlag string
+	)
+	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
+	fs.StringVar(&profileFile, "profile", growth.DefaultProfilePath(), "Growth profile JSON path (alias)")
+	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json species packs")
+	fs.StringVar(&speciesFlag, "species", "", "Target species slug (defaults to active partner)")
+
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	if profileFile == growth.DefaultProfilePath() {
+		_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
+	}
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile: %v\n", err)
+		return 1
+	}
+
+	reg, _ := loadRegistry(customDir)
+	target := strings.TrimSpace(speciesFlag)
+	if target == "" {
+		target = prof.ActiveSpecies
+	}
+	th, ok := reg.Get(target)
+	if !ok {
+		fmt.Fprintf(stderr, "error: unknown species %q\n", target)
+		return 2
+	}
+	sp := prof.EnsureSpecies(th.Name)
+
+	rest := fs.Args()
+	if len(rest) > 0 && strings.EqualFold(rest[0], "set") {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
+		cur := sp.EffectivePersonality()
+		info := growth.PersonalityMetadata(string(cur))
+		fmt.Fprintf(stdout, "当前伙伴：%s (%s)\n", th.DisplayName, th.Name)
+		fmt.Fprintf(stdout, "当前性格：%s %s / %s — %s\n\n", info.Icon, info.TitleZh, info.TitleEn, info.DescZh)
+		fmt.Fprintf(stdout, "全部性格一览：\n")
+		for _, p := range growth.AllPersonalities() {
+			mark := " "
+			if p.ID == cur {
+				mark = "●"
+			}
+			fmt.Fprintf(stdout, "  %s %-8s %s %s / %-7s  %s\n", mark, p.ID, p.Icon, p.TitleZh, p.TitleEn, p.DescZh)
+		}
+		fmt.Fprintf(stdout, "\n用法：nyxo personality <calm|driven|playful|feisty> [--species <slug>]\n")
+		return 0
+	}
+
+	_, pers, err := growth.SetSpeciesPersonality(prof, th.Name, rest[0], time.Now())
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
+		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
+		return 1
+	}
+	info := growth.PersonalityMetadata(string(pers))
+	fmt.Fprintf(stdout, "✓ 性格已切换：%s → %s %s / %s  (已实时同步至 Nyxo.app)\n", th.DisplayName, info.Icon, info.TitleZh, info.TitleEn)
 	return 0
 }
 

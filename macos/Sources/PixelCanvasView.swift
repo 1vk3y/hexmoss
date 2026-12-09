@@ -124,6 +124,39 @@ final class PixelCanvasView: NSView {
             if showCommandQuestionMark { needsDisplay = true }
         }
     }
+    // M6 Personality VFX: Driven Hyper-Drive aura + click/poke emotional reactions
+    var hyperAuraActive: Bool = false {
+        didSet {
+            if oldValue != hyperAuraActive { needsDisplay = true }
+        }
+    }
+    var hyperAuraPhase: Double = 0 {
+        didSet {
+            if hyperAuraActive { needsDisplay = true }
+        }
+    }
+    var pokeReaction: PokeReactionKind? {
+        didSet {
+            if oldValue != pokeReaction { needsDisplay = true }
+        }
+    }
+    var pokeReactionPhase: Double = 0 {
+        didSet {
+            if pokeReaction != nil { needsDisplay = true }
+        }
+    }
+    var pokeOffsetY: CGFloat = 0 {
+        didSet { if abs(oldValue - pokeOffsetY) > 0.1 { needsDisplay = true } }
+    }
+    var pokeTiltDegrees: CGFloat = 0 {
+        didSet { if abs(oldValue - pokeTiltDegrees) > 0.1 { needsDisplay = true } }
+    }
+    var pokeSquashX: CGFloat = 1.0 {
+        didSet { if abs(oldValue - pokeSquashX) > 0.004 { needsDisplay = true } }
+    }
+    var pokeSquashY: CGFloat = 1.0 {
+        didSet { if abs(oldValue - pokeSquashY) > 0.004 { needsDisplay = true } }
+    }
 
     private var cachedChromaKey: String = ""
     private var cachedChromaPalette: [UInt8: CGColor] = [:]
@@ -345,7 +378,12 @@ final class PixelCanvasView: NSView {
         let spriteW = CGFloat(theme.pixelWidth) * effScale
         let spriteH = CGFloat(theme.pixelHeight) * effScale
         let originX = floor((bounds.width - spriteW) / 2.0)
-        let originY = Self.topPadding - bobOffsetY
+        let originY = Self.topPadding - bobOffsetY - pokeOffsetY
+
+        // M6 Driven Hyper-Drive pixel flame aura drawn cleanly behind the creature
+        if tradeOrbProgress <= 0 && hyperAuraActive && !showCommandQuestionMark {
+            drawHyperDriveAuraFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: hyperAuraPhase)
+        }
 
         // Ambient root tendrils drawn cleanly behind rooted plants
         if tradeOrbProgress <= 0, case let .rootsAndBloom(vitality, blooming, phase) = habitatFX {
@@ -408,13 +446,14 @@ final class PixelCanvasView: NSView {
             // Pivot around bottom-center (feet) so breathing & landing squash keep feet planted on text!
             let pivotX = originX + spriteW * 0.5
             let pivotY = (tradeOrbProgress > 0) ? (originY + spriteH * 0.5) : (originY + spriteH)
-            let finalScaleX = scaleMultiplier * orbSpriteScale * squashX * breathX
-            let finalScaleY = scaleMultiplier * orbSpriteScale * squashY * breathY
-            let needsTransform = flipHorizontal || abs(tiltDegrees) > 0.1 || abs(finalScaleX - 1.0) > 0.004 || abs(finalScaleY - 1.0) > 0.004
+            let finalScaleX = scaleMultiplier * orbSpriteScale * squashX * breathX * pokeSquashX
+            let finalScaleY = scaleMultiplier * orbSpriteScale * squashY * breathY * pokeSquashY
+            let totalTilt = tiltDegrees + pokeTiltDegrees
+            let needsTransform = flipHorizontal || abs(totalTilt) > 0.1 || abs(finalScaleX - 1.0) > 0.004 || abs(finalScaleY - 1.0) > 0.004
             if needsTransform {
                 ctx.translateBy(x: pivotX, y: pivotY)
-                if abs(tiltDegrees) > 0.1 {
-                    ctx.rotate(by: tiltDegrees * .pi / 180.0)
+                if abs(totalTilt) > 0.1 {
+                    ctx.rotate(by: totalTilt * .pi / 180.0)
                 }
                 let sx: CGFloat = (flipHorizontal ? -1.0 : 1.0) * finalScaleX
                 let sy: CGFloat = finalScaleY
@@ -499,6 +538,8 @@ final class PixelCanvasView: NSView {
         // Cute pixel-art "?" command-waiting speech bubble when right-click menu is open
         if showCommandQuestionMark {
             drawCommandQuestionBubble(in: ctx, originX: originX, originY: originY, spriteW: spriteW, phase: questionMarkPhase)
+        } else if let reaction = pokeReaction, tradeOrbProgress <= 0 {
+            drawPokeReactionFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, kind: reaction, phase: pokeReactionPhase)
         }
 
         let hasToast = !(toastText ?? "").isEmpty
@@ -777,6 +818,152 @@ final class PixelCanvasView: NSView {
         // Subtle pointer tip pixel
         ctx.setFillColor(border)
         ctx.fill(CGRect(x: bx + 4.0 * px, y: by + 10.0 * px, width: px, height: px))
+
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
+    /// Stepped pixel-art Hyper-Drive flame/energy aura for Driven personality during busy AI sessions.
+    private func drawHyperDriveAuraFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+
+        let outerOrange = NSColor(srgbRed: 1.00, green: 0.42, blue: 0.18, alpha: 0.58).cgColor
+        let innerGold = NSColor(srgbRed: 1.00, green: 0.84, blue: 0.28, alpha: 0.72).cgColor
+        let plasmaCyan = NSColor(srgbRed: 0.30, green: 0.94, blue: 0.86, alpha: 0.82).cgColor
+
+        let cx = originX + spriteW * 0.5
+        let baseY = originY + spriteH
+
+        // 7 stepped rising pixel flame tongues forming a crisp aura silhouette behind the creature
+        let columns: [(offsetFrac: CGFloat, heightFrac: CGFloat, freq: Double, phaseShift: Double)] = [
+            (-0.56, 0.38, 8.2, 0.0),
+            (-0.42, 0.62, 7.1, 1.3),
+            (-0.22, 0.82, 9.0, 2.4),
+            ( 0.00, 0.94, 7.8, 0.7),
+            ( 0.22, 0.82, 8.6, 1.9),
+            ( 0.42, 0.62, 7.3, 3.1),
+            ( 0.56, 0.38, 8.8, 4.2),
+        ]
+        for col in columns {
+            let flicker = CGFloat(0.76 + 0.24 * sin(phase * col.freq + col.phaseShift))
+            let flameH = floor(spriteH * col.heightFrac * flicker)
+            let w: CGFloat = 6.0
+            let fx = floor(cx + col.offsetFrac * spriteW - w * 0.5)
+            let fy = floor(baseY - flameH)
+            ctx.setFillColor(outerOrange)
+            ctx.fill(CGRect(x: fx, y: fy, width: w, height: flameH))
+            ctx.setFillColor(innerGold)
+            ctx.fill(CGRect(x: fx + 2, y: fy + 4, width: max(2, w - 4), height: max(2, flameH - 6)))
+        }
+
+        // 4 rising hyper-energy sparks
+        for i in 0..<4 {
+            let cyc = (phase * 0.95 + Double(i) * 0.25).truncatingRemainder(dividingBy: 1.0)
+            let sx = floor(originX + spriteW * CGFloat(0.12 + Double(i) * 0.25) + CGFloat(sin(phase * 4.0 + Double(i))) * 4.0)
+            let sy = floor(baseY - 6 - CGFloat(cyc) * (spriteH + 14))
+            ctx.setFillColor(i % 2 == 0 ? innerGold : plasmaCyan)
+            ctx.fill(CGRect(x: sx, y: sy, width: 3, height: 3))
+        }
+        ctx.restoreGState()
+    }
+
+    /// Stepped pixel-art emotional reaction icons popped above the creature when clicked/poked.
+    private func drawPokeReactionFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, kind: PokeReactionKind, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+
+        let px: CGFloat = 2.0
+        let grid: [String]
+        let primary: CGColor
+        let highlight: CGColor
+
+        switch kind {
+        case .tantrum:
+            // Classic stepped-pixel anime anger vein (💢)
+            grid = [
+                "..A..A..",
+                ".AA..AA.",
+                "AA....AA",
+                "........",
+                "AA....AA",
+                ".AA..AA.",
+                "..A..A..",
+            ]
+            primary = NSColor(srgbRed: 0.98, green: 0.24, blue: 0.30, alpha: 1.0).cgColor
+            highlight = NSColor(srgbRed: 1.00, green: 0.88, blue: 0.35, alpha: 1.0).cgColor
+        case .heart:
+            grid = [
+                ".HH.HH.",
+                "HPHHHPH",
+                "HHHHHHH",
+                ".HHHHH.",
+                "..HHH..",
+                "...H...",
+            ]
+            primary = NSColor(srgbRed: 0.98, green: 0.45, blue: 0.66, alpha: 1.0).cgColor
+            highlight = NSColor(srgbRed: 1.00, green: 0.86, blue: 0.92, alpha: 1.0).cgColor
+        case .spark:
+            grid = [
+                "...PP..",
+                "..PP...",
+                ".PPPP..",
+                "...PP..",
+                "..PP...",
+                ".PP....",
+                ".P.....",
+            ]
+            primary = NSColor(srgbRed: 1.00, green: 0.84, blue: 0.26, alpha: 1.0).cgColor
+            highlight = NSColor(srgbRed: 0.98, green: 0.99, blue: 1.00, alpha: 1.0).cgColor
+        case .note:
+            grid = [
+                "...NNN.",
+                "...N..N",
+                "...N...",
+                "...N...",
+                ".NNN...",
+                "NPN....",
+                ".NN....",
+            ]
+            primary = NSColor(srgbRed: 0.30, green: 0.94, blue: 0.84, alpha: 1.0).cgColor
+            highlight = NSColor(srgbRed: 0.92, green: 1.00, blue: 0.98, alpha: 1.0).cgColor
+        }
+
+        let gridW = CGFloat(grid.first?.count ?? 7) * px
+        let gridH = CGFloat(grid.count) * px
+        let driftY: CGFloat = (kind == .tantrum)
+            ? CGFloat(sin(phase * 22.0) * 2.0)
+            : CGFloat(-min(10.0, phase * 4.5))
+        let bx: CGFloat = (kind == .tantrum)
+            ? floor(originX + spriteW * 0.72)
+            : floor(originX + (spriteW - gridW) * 0.5)
+        let by = max(1.0, floor(originY - gridH - 1.0 + driftY))
+
+        ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 3.0, color: NSColor.black.withAlphaComponent(0.55).cgColor)
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+
+        for (rIdx, row) in grid.enumerated() {
+            for (cIdx, ch) in row.enumerated() {
+                guard ch != "." else { continue }
+                let col: CGColor = (ch == "P") ? highlight : primary
+                ctx.setFillColor(col)
+                ctx.fill(CGRect(x: bx + CGFloat(cIdx) * px, y: by + CGFloat(rIdx) * px, width: px, height: px))
+            }
+        }
+
+        // Extra crackling fury sparks on both sides during a Feisty tantrum!
+        if kind == .tantrum {
+            let pulse = abs(sin(phase * 18.0))
+            let sparkCol = NSColor(srgbRed: 1.0, green: 0.85, blue: 0.30, alpha: CGFloat(0.65 + 0.35 * pulse)).cgColor
+            ctx.setFillColor(sparkCol)
+            let lx = floor(originX - 4 - CGFloat(pulse) * 3)
+            let rx = floor(originX + spriteW + 2 + CGFloat(pulse) * 3)
+            let midY = floor(originY + spriteH * 0.32)
+            ctx.fill(CGRect(x: lx, y: midY, width: 4, height: 2))
+            ctx.fill(CGRect(x: lx + 1, y: midY - 4, width: 2, height: 2))
+            ctx.fill(CGRect(x: rx, y: midY - 2, width: 4, height: 2))
+            ctx.fill(CGRect(x: rx + 1, y: midY + 3, width: 2, height: 2))
+        }
 
         ctx.endTransparencyLayer()
         ctx.restoreGState()

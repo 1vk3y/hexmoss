@@ -85,7 +85,7 @@ final class StateWatcher {
 
     /// Safely mutates selected trainer preference fields inside profile.json
     /// while preserving all Go-owned statistics and session edge fields verbatim.
-    func patchProfilePreferences(activeSpecies: String? = nil, speciesKey: String? = nil, locked: Bool? = nil, displayStageOverride: Int? = nil, nickname: String?? = nil) {
+    func patchProfilePreferences(activeSpecies: String? = nil, speciesKey: String? = nil, locked: Bool? = nil, displayStageOverride: Int? = nil, nickname: String?? = nil, personality: String? = nil) {
         ensureDirectories()
         var root: [String: Any] = [:]
         if let data = try? Data(contentsOf: profileURL),
@@ -128,6 +128,10 @@ final class StateWatcher {
                 } else {
                     entry.removeValue(forKey: "nickname")
                 }
+            }
+            if let pers = personality?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               PersonalityKind(rawValue: pers) != nil {
+                entry["personality"] = pers
             }
             spMap[spKey] = entry
             root["species"] = spMap

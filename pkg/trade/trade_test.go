@@ -41,6 +41,7 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 	spB := profBob.EnsureSpecies("pyro")
 	spB.Level = 9
 	spB.Nickname = "EmberWing"
+	spB.Personality = "feisty"
 	spB.AdoptedAt = now
 
 	aliceTrades := filepath.Join(tmp, "trades-alice")
@@ -108,6 +109,9 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 	}
 	if profBob.EnsureSpecies("astra").Nickname != "StarFox" {
 		t.Fatalf("expected nickname preserved across trade, got %q", profBob.EnsureSpecies("astra").Nickname)
+	}
+	if profAlice.EnsureSpecies("pyro").Personality != "feisty" {
+		t.Fatalf("expected personality 'feisty' preserved across trade, got %q", profAlice.EnsureSpecies("pyro").Personality)
 	}
 	if _, ok := profBob.Achievements["first_trade"]; !ok {
 		t.Fatalf("expected first_trade achievement unlocked for Bob")

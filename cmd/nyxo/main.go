@@ -58,6 +58,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runTradeCmd(rest, stdout, stderr)
 	case "nickname", "rename", "nick":
 		return runNicknameCmd(rest, stdout, stderr)
+	case "personality", "temperament", "mood":
+		return runPersonalityCmd(rest, stdout, stderr)
 	case "watch":
 		return runWatchCmd(rest, stdout, stderr)
 	case "emit":
@@ -99,7 +101,8 @@ Commands:
   lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
   forge     创意工坊：PNG 图像转像素包、BYOK AI 造兽 Harness、沙箱校验与蛋池管理
   trade     端到端签名交换：离线三步码 (NXO1/NXA1/NXF1)、局域网直连房间与棱彩 (Chroma) 异变
-  nickname  查看或修改小怪兽昵称（支持 --clear 恢复默认名称，限制宽度与安全字符）
+  nickname     查看或修改小怪兽昵称（支持 --clear 恢复默认名称，限制宽度与安全字符）
+  personality  查看或切换小怪兽性格（安静 calm / 进取 driven / 调皮 playful / 暴躁 feisty）
   emit      接收并归一化 agy / Claude / Gemini / Codex / OpenCode 事件
   init      输出各 AI CLI 一键接入配置模板
   watch     在终端分屏运行无边框像素伴侣

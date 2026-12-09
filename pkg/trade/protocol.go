@@ -49,6 +49,7 @@ type CreatureSnapshot struct {
 	Species         string           `json:"species"`
 	DisplayName     string           `json:"display_name,omitempty"`
 	Nickname        string           `json:"nickname,omitempty"`
+	Personality     string           `json:"personality,omitempty"`
 	Element         string           `json:"element,omitempty"`
 	Level           int              `json:"level"`
 	XP              int              `json:"xp"`
@@ -240,6 +241,7 @@ func BuildCreatureSnapshot(prof *growth.Profile, species string, theme *sprite.T
 	snap := CreatureSnapshot{
 		Species:         sp.Species,
 		Nickname:        sp.Nickname,
+		Personality:     string(sp.EffectivePersonality()),
 		Level:           sp.Level,
 		XP:              sp.XP,
 		TotalXP:         sp.TotalXP,
@@ -818,6 +820,10 @@ func applyReceivedCreature(
 		sp.Nickname = cleanNick
 	} else {
 		sp.Nickname = ""
+	}
+	// Inherit the specimen's original personality across trades!
+	if pers, ok := growth.NormalizePersonality(recv.Personality); ok {
+		sp.Personality = string(pers)
 	}
 
 	// Permanent lineage & creator provenance stamp!
