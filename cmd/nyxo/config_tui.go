@@ -105,7 +105,7 @@ func (m *configTUIModel) stepCurrent(dir int) {
 		nextVal = cycleList([]string{"fast", "medium", "slow", "off"}, curVal, dir)
 	case "locale":
 		nextVal = cycleList([]string{"zh", "en"}, curVal, dir)
-	case "terminal_only", "occlusion_sync", "avoid_text", "click_through", "pop_out_urgent", "always_show_pill":
+	case "terminal_only", "occlusion_sync", "avoid_text", "click_through", "pop_out_urgent", "show_pill_on_hover":
 		if curVal == "true" {
 			nextVal = "false"
 		} else {
@@ -203,7 +203,7 @@ func (m configTUIModel) View() string {
 
 		var valWidget string
 		switch spec.Key {
-		case "terminal_only", "occlusion_sync", "avoid_text", "click_through", "pop_out_urgent", "always_show_pill":
+		case "terminal_only", "occlusion_sync", "avoid_text", "click_through", "pop_out_urgent", "show_pill_on_hover":
 			if val == "true" {
 				valWidget = onBadge.Render("● ON ")
 			} else {
@@ -283,8 +283,8 @@ func shortConfigLabel(key string) string {
 		return "常驻点击穿透"
 	case "pop_out_urgent":
 		return "审批/报错突破遮挡"
-	case "always_show_pill":
-		return "常驻底部状态胶囊"
+	case "show_pill_on_hover":
+		return "鼠标悬停显示底部胶囊"
 	case "scale":
 		return "像素尺寸大小"
 	case "speed":

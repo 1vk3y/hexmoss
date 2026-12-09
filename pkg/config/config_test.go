@@ -69,4 +69,23 @@ func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
 	if err := reloaded.Set("avoid_text", "true"); err != nil || !reloaded.AvoidText || reloaded.TextInteraction != "terrain" {
 		t.Fatalf("Set avoid_text=true should restore terrain mode: %v %+v", err, reloaded)
 	}
+
+	// Verify show_pill_on_hover defaults to false and ignores legacy always_show_pill=true on load.
+	if cfg.ShowPillOnHover {
+		t.Fatalf("expected show_pill_on_hover default false, got true")
+	}
+	if err := reloaded.Set("show_pill_on_hover", "true"); err != nil || !reloaded.ShowPillOnHover {
+		t.Fatalf("Set show_pill_on_hover=true failed: %v %+v", err, reloaded)
+	}
+	legacyPath := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"always_show_pill": true}`), 0600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	legacyCfg, err := Load(legacyPath)
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if legacyCfg.ShowPillOnHover {
+		t.Fatalf("legacy always_show_pill=true should not force show_pill_on_hover=true")
+	}
 }

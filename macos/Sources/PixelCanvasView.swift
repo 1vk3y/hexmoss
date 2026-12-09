@@ -8,7 +8,10 @@ final class PixelCanvasView: NSView {
     static let bottomPillReserve: CGFloat = 30
 
     var theme: CompiledTheme? {
-        didSet { needsDisplay = true }
+        didSet {
+            updateTrackingAreas()
+            needsDisplay = true
+        }
     }
     var activeStage: Int = 1 {
         didSet { needsDisplay = true }
@@ -32,10 +35,20 @@ final class PixelCanvasView: NSView {
         didSet { needsDisplay = true }
     }
     var pixelScale: CGFloat = SpriteScale.medium.cgFloat {
-        didSet { needsDisplay = true }
+        didSet {
+            updateTrackingAreas()
+            needsDisplay = true
+        }
     }
-    var alwaysShowPill: Bool = false {
-        didSet { needsDisplay = true }
+    var showPillOnHover: Bool = false {
+        didSet {
+            if !showPillOnHover {
+                externalHovered = false
+            }
+            if oldValue != showPillOnHover {
+                needsDisplay = true
+            }
+        }
     }
     var flipHorizontal: Bool = false {
         didSet { if oldValue != flipHorizontal { needsDisplay = true } }
@@ -67,6 +80,35 @@ final class PixelCanvasView: NSView {
             }
         }
     }
+    private var externalHovered: Bool = false {
+        didSet {
+            if oldValue != externalHovered {
+                needsDisplay = true
+            }
+        }
+    }
+
+    func setExternalHovered(_ hovered: Bool) {
+        externalHovered = hovered
+    }
+
+    /// Returns true if the given macOS screen point lies over the creature sprite body
+    /// (excluding the invisible bottom pill reserve), enabling hover-pill detection even
+    /// when `click_through = true` (`panel.ignoresMouseEvents = true`).
+    func containsScreenPointInSprite(_ screenPoint: NSPoint) -> Bool {
+        guard let win = window, win.isVisible else { return false }
+        let frame = win.frame
+        let pxW = CGFloat(theme?.pixelWidth ?? 22)
+        let pxH = CGFloat(theme?.pixelHeight ?? 16)
+        let spriteW = pxW * pixelScale
+        let spriteH = pxH * pixelScale
+        let pad: CGFloat = 6
+        let originX = frame.minX + floor((frame.width - spriteW) / 2.0) - pad
+        let topY = frame.maxY - Self.topPadding + pad
+        let bottomY = topY - spriteH - pad * 2
+        let hitRect = NSRect(x: originX, y: bottomY, width: spriteW + pad * 2, height: spriteH + pad * 2)
+        return hitRect.contains(screenPoint)
+    }
     private var trackingArea: NSTrackingArea?
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
@@ -88,9 +130,21 @@ final class PixelCanvasView: NSView {
         if let existing = trackingArea {
             removeTrackingArea(existing)
         }
+        let pxW = CGFloat(theme?.pixelWidth ?? 22)
+        let pxH = CGFloat(theme?.pixelHeight ?? 16)
+        let spriteW = pxW * pixelScale
+        let spriteH = pxH * pixelScale
+        let pad: CGFloat = 6
+        let originX = floor((bounds.width - spriteW) / 2.0) - pad
+        let spriteRect = NSRect(
+            x: max(0, originX),
+            y: max(0, Self.topPadding - pad),
+            width: min(bounds.width, spriteW + pad * 2),
+            height: min(bounds.height, spriteH + pad * 2)
+        )
         let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            rect: spriteRect,
+            options: [.mouseEnteredAndExited, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -273,7 +327,8 @@ final class PixelCanvasView: NSView {
         }
 
         let hasToast = !(toastText ?? "").isEmpty
-        let showPill = hasToast || isHovered || alwaysShowPill || effectiveState.isUrgent
+        let isEffectivelyHovered = isHovered || externalHovered
+        let showPill = hasToast || (showPillOnHover && isEffectivelyHovered)
         if showPill {
             drawStatusPill(in: ctx, belowY: Self.topPadding + spriteH + 4, hasToast: hasToast)
         }

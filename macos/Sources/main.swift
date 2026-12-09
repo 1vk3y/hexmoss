@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var textAvoidance: Bool = true
     private var textInteractionMode: TextInteractionMode = .terrain
     private var popOutUrgent: Bool = false
-    private var alwaysShowPill: Bool = false
+    private var showPillOnHover: Bool = false
     private var manuallyHidden: Bool = false
 
     private var anchorInsetRight: CGFloat = 24
@@ -149,8 +149,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func pollOptionKeyForGrab() {
         guard panel != nil, panel.isVisible else {
             isOptionHeld = false
+            canvasView?.setExternalHovered(false)
             return
         }
+
+        // Support hover-to-reveal pill even while click_through / ghostFade ignores mouse events.
+        if showPillOnHover && panel.ignoresMouseEvents {
+            let hovered = canvasView.containsScreenPointInSprite(NSEvent.mouseLocation)
+            canvasView.setExternalHovered(hovered)
+        } else {
+            canvasView?.setExternalHovered(false)
+        }
+
         let needsGrabSupport = clickThrough || (activeTextDodge?.ghostFade == true) || (latestHabitatPose?.ghostFade == true)
         guard needsGrabSupport else {
             isOptionHeld = false
@@ -205,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let dodgeChanged = (textAvoidance != cfg.avoidText)
         let textModeChanged = (textInteractionMode != cfg.textInteractionMode)
         let clickThroughChanged = (clickThrough != cfg.clickThrough)
+        let hoverPillChanged = (showPillOnHover != cfg.showPillOnHover)
         let insetsChanged = (abs(Double(anchorInsetRight) - cfg.anchorInsetRight) > 0.5 ||
                              abs(Double(anchorInsetBottom) - cfg.anchorInsetBottom) > 0.5)
         let floatingChanged = (floatingOriginX != cfg.floatingX || floatingOriginY != cfg.floatingY)
@@ -220,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         textAvoidance = (textInteractionMode != .off)
         clickThrough = cfg.clickThrough
         popOutUrgent = cfg.popOutUrgent
-        alwaysShowPill = cfg.alwaysShowPill
+        showPillOnHover = cfg.showPillOnHover
         anchorInsetRight = CGFloat(max(0, min(2000, cfg.anchorInsetRight)))
         anchorInsetBottom = CGFloat(max(0, min(2000, cfg.anchorInsetBottom)))
         floatingOriginX = cfg.floatingX
@@ -232,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             activeTextDodge = nil
             habitat.updateTerrain(nil)
         }
-        canvasView?.alwaysShowPill = alwaysShowPill
+        canvasView?.showPillOnHover = showPillOnHover
 
         guard !initial, panel != nil else { return }
 
@@ -268,6 +279,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     clickThrough ? t("✓ 点击穿透：开启 (按住⌥可抓取)", "✓ Click-Through: ON (Hold ⌥ to grab)") : t("✓ 点击穿透：关闭", "✓ Click-Through: OFF"),
                     accent: NSColor(hex: "#FFD166")!,
                     duration: 2.5
+                )
+            } else if hoverPillChanged {
+                showToast(
+                    showPillOnHover ? t("✓ 悬停显示状态胶囊：开启", "✓ Hover Status Pill: ON") : t("✓ 悬停显示状态胶囊：关闭", "✓ Hover Status Pill: OFF"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 1.8
                 )
             } else if localeChanged {
                 showToast("✓ \(uiLocale.displayName)", accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
@@ -411,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.theme = theme
         canvasView.activeStage = resolvedStageNumber()
         canvasView.pixelScale = scale.cgFloat
-        canvasView.alwaysShowPill = alwaysShowPill
+        canvasView.showPillOnHover = showPillOnHover
         canvasView.dragBoundsProvider = { [weak self] in
             guard let self = self, self.placementMode == .attached else { return nil }
             return self.currentAnchor?.anchorFrame
@@ -1353,9 +1370,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popOutItem.state = popOutUrgent ? .on : .off
         menu.addItem(popOutItem)
 
-        let pillItem = NSMenuItem(title: t("常驻底部状态胶囊", "Always Show Status Pill"), action: #selector(toggleAlwaysShowPill), keyEquivalent: "")
+        let pillItem = NSMenuItem(title: t("悬停显示底部胶囊", "Show Status Pill on Hover"), action: #selector(toggleShowPillOnHover), keyEquivalent: "")
         pillItem.target = self
-        pillItem.state = alwaysShowPill ? .on : .off
+        pillItem.state = showPillOnHover ? .on : .off
         menu.addItem(pillItem)
 
         menu.addItem(.separator())
@@ -1616,8 +1633,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configStore.update { $0.clickThrough.toggle() }
     }
 
-    @objc private func toggleAlwaysShowPill() {
-        configStore.update { $0.alwaysShowPill.toggle() }
+    @objc private func toggleShowPillOnHover() {
+        configStore.update { $0.showPillOnHover.toggle() }
     }
 
     @objc private func snapCorner(_ sender: NSMenuItem) {

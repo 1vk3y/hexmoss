@@ -13,7 +13,7 @@ struct NyxoConfig: Codable, Equatable {
     var textInteraction: String = "terrain"  // terrain | dodge | off
     var clickThrough: Bool = false
     var popOutUrgent: Bool = false
-    var alwaysShowPill: Bool = false
+    var showPillOnHover: Bool = false
     var scale: String = "medium"             // small | medium | large
     var speed: String = "medium"             // fast | medium | slow | off
     var locale: String = "zh"                // zh | en
@@ -32,7 +32,7 @@ struct NyxoConfig: Codable, Equatable {
         case textInteraction = "text_interaction"
         case clickThrough = "click_through"
         case popOutUrgent = "pop_out_urgent"
-        case alwaysShowPill = "always_show_pill"
+        case showPillOnHover = "show_pill_on_hover"
         case scale
         case speed
         case locale
@@ -60,7 +60,7 @@ struct NyxoConfig: Codable, Equatable {
         }
         clickThrough = (try? c.decodeIfPresent(Bool.self, forKey: .clickThrough)) ?? def.clickThrough
         popOutUrgent = (try? c.decodeIfPresent(Bool.self, forKey: .popOutUrgent)) ?? def.popOutUrgent
-        alwaysShowPill = (try? c.decodeIfPresent(Bool.self, forKey: .alwaysShowPill)) ?? def.alwaysShowPill
+        showPillOnHover = (try? c.decodeIfPresent(Bool.self, forKey: .showPillOnHover)) ?? def.showPillOnHover
         scale = ((try? c.decodeIfPresent(String.self, forKey: .scale)) ?? def.scale).lowercased()
         speed = ((try? c.decodeIfPresent(String.self, forKey: .speed)) ?? def.speed).lowercased()
         locale = ((try? c.decodeIfPresent(String.self, forKey: .locale)) ?? def.locale).lowercased()

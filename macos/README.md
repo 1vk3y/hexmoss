@@ -4,7 +4,7 @@ A tiny (`~480 KB`), pure **Swift + AppKit** transparent companion that anchors d
 
 ## Highlights
 
-- **Unified 2-Way Config Center (`~/.config/nyxo/config.json`)**: Every toggle (`placement`, `terminal_only`, `occlusion_sync`, `avoid_text`, `click_through`, `pop_out_urgent`, `always_show_pill`, `scale`, `speed`, `active_species`) hot-syncs instantaneously between `nyxo config set ...` and the `Nyxo.app` menu bar.
+- **Unified 2-Way Config Center (`~/.config/nyxo/config.json`)**: Every toggle (`placement`, `terminal_only`, `occlusion_sync`, `avoid_text`, `text_interaction`, `click_through`, `pop_out_urgent`, `show_pill_on_hover`, `scale`, `speed`, `active_species`) hot-syncs instantaneously between `nyxo config set ...` and the `Nyxo.app` menu bar.
 - **Split-Free Window & Pane Anchoring**: Tracks terminal geometry via `CGWindowListCopyWindowInfo` (adaptive 60fps while moving/resizing, ~0% CPU while idle) and layers cleanly at `.normal` level via `order(.above, relativeTo:)` when `occlusion_sync = true` so other apps cover the creature naturally.
 - **iTerm2 Multi-Tab & Split-Pane Precision**: Uses a one-time iTerm2 Automation prompt to match active tab/pane session UUIDs and TTYs against `~/.cache/nyxo/sessions/*.json`—hiding automatically on plain shell tabs (`terminal_only = true`) and tracking concurrent AI CLI tabs independently (with proportional sub-rect anchoring on horizontal `Cmd+D` and vertical `Cmd+Shift+D` splits).
 - **Smart Terminal Text Avoidance (iTerm2)**: Low-frequency background check of visible screen line widths (pure in-memory, zero Screen Recording permission):
