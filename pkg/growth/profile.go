@@ -65,6 +65,7 @@ func ProfilePathForState(statePath string) string {
 // SpeciesProgress stores per-species growth, nutrient, and evolution state.
 type SpeciesProgress struct {
 	Species              string    `json:"species"`
+	Nickname             string    `json:"nickname,omitempty"`
 	Level                int       `json:"level"`
 	XP                   int       `json:"xp"`
 	TotalXP              int       `json:"total_xp"`
@@ -734,7 +735,28 @@ func normalizeLoadedProfile(p *Profile) {
 	if p.SessionEdges == nil {
 		p.SessionEdges = make(map[string]*SessionEdge)
 	}
+	for _, sp := range p.Species {
+		if sp == nil || sp.Nickname == "" {
+			continue
+		}
+		if clean, err := ValidateNickname(sp.Nickname); err == nil {
+			sp.Nickname = clean
+		} else {
+			sp.Nickname = ""
+		}
+	}
 	p.EnsureSpecies(p.ActiveSpecies)
+}
+
+// SetNickname validates and sets (or clears when empty) a custom nickname for species.
+func (p *Profile) SetNickname(species, raw string) (string, error) {
+	clean, err := ValidateNickname(raw)
+	if err != nil {
+		return "", err
+	}
+	sp := p.EnsureSpecies(species)
+	sp.Nickname = clean
+	return clean, nil
 }
 
 func normalizeLegacySpeciesSlug(raw string) string {

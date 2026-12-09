@@ -4,7 +4,7 @@ import CoreGraphics
 @MainActor
 final class PixelCanvasView: NSView {
     static let sidePadding: CGFloat = 14
-    static let topPadding: CGFloat = 12
+    static let topPadding: CGFloat = 26
     static let bottomPillReserve: CGFloat = 30
 
     var theme: CompiledTheme? {
@@ -46,6 +46,27 @@ final class PixelCanvasView: NSView {
                 externalHovered = false
             }
             if oldValue != showPillOnHover {
+                needsDisplay = true
+            }
+        }
+    }
+    var showNameplate: Bool = true {
+        didSet {
+            if oldValue != showNameplate {
+                needsDisplay = true
+            }
+        }
+    }
+    var nameplateNumber: String = "" {
+        didSet {
+            if oldValue != nameplateNumber {
+                needsDisplay = true
+            }
+        }
+    }
+    var nameplateTitle: String = "" {
+        didSet {
+            if oldValue != nameplateTitle {
                 needsDisplay = true
             }
         }
@@ -326,12 +347,78 @@ final class PixelCanvasView: NSView {
             break
         }
 
+        if showNameplate && (!nameplateNumber.isEmpty || !nameplateTitle.isEmpty) {
+            drawNameplatePill(in: ctx)
+        }
+
         let hasToast = !(toastText ?? "").isEmpty
         let isEffectivelyHovered = isHovered || externalHovered
         let showPill = hasToast || (showPillOnHover && isEffectivelyHovered)
         if showPill {
             drawStatusPill(in: ctx, belowY: Self.topPadding + spriteH + 4, hasToast: hasToast)
         }
+    }
+
+    /// Draws the top borderless, high-transparency nameplate capsule showing `#ID` and name/nickname.
+    private func drawNameplatePill(in ctx: CGContext) {
+        let attrStr = NSMutableAttributedString()
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        para.alignment = .center
+
+        let numFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
+        let titleFont = NSFont.systemFont(ofSize: 10.0, weight: .medium)
+
+        if !nameplateNumber.isEmpty {
+            let numAttrs: [NSAttributedString.Key: Any] = [
+                .font: numFont,
+                .foregroundColor: NSColor(srgbRed: 0.64, green: 0.87, blue: 0.90, alpha: 0.85),
+                .paragraphStyle: para,
+            ]
+            attrStr.append(NSAttributedString(string: nameplateNumber, attributes: numAttrs))
+        }
+        if !nameplateNumber.isEmpty && !nameplateTitle.isEmpty {
+            attrStr.append(NSAttributedString(string: " ", attributes: [.font: numFont, .paragraphStyle: para]))
+        }
+        if !nameplateTitle.isEmpty {
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: titleFont,
+                .foregroundColor: NSColor(white: 0.96, alpha: 0.90),
+                .paragraphStyle: para,
+            ]
+            attrStr.append(NSAttributedString(string: nameplateTitle, attributes: titleAttrs))
+        }
+        guard attrStr.length > 0 else { return }
+
+        let measured = attrStr.size()
+        let padH: CGFloat = 8
+        let padV: CGFloat = 2.5
+        let maxPillW = bounds.width - 6
+        let pillW = min(maxPillW, ceil(measured.width) + padH * 2)
+        let pillH = min(Self.topPadding - 5, ceil(measured.height) + padV * 2)
+        let pillX = floor((bounds.width - pillW) / 2.0)
+        let pillY = floor(max(2, Self.topPadding - pillH - 4))
+        let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+        let radius = pillH / 2.0
+
+        ctx.saveGState()
+        ctx.setShouldAntialias(true)
+        let path = CGPath(roundedRect: pillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        ctx.addPath(path)
+        // Borderless, high-transparency frosted tint (zero stroke).
+        ctx.setFillColor(NSColor(srgbRed: 0.05, green: 0.07, blue: 0.11, alpha: 0.36).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        let textH = ceil(measured.height)
+        let drawY = pillY + floor((pillH - textH) / 2.0) - 0.5
+        let drawRect = CGRect(
+            x: pillX + padH,
+            y: drawY,
+            width: max(8, pillW - padH * 2),
+            height: textH + 1
+        )
+        attrStr.draw(in: drawRect)
     }
 
     private func drawWaterBubblesFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, phase: Double) {

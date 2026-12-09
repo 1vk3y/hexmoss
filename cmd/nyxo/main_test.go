@@ -202,3 +202,28 @@ func TestStartAndHatchCLIFlow(t *testing.T) {
 		t.Fatalf("unexpected TUI choice: chosen=%v fast=%v", fm.chosen, fm.fastDemo)
 	}
 }
+
+func TestNicknameCLI(t *testing.T) {
+	dir := t.TempDir()
+	profileFile := filepath.Join(dir, "profile.json")
+	var out, errBuf bytes.Buffer
+
+	// Set valid nickname
+	if code := run([]string{"nickname", "--profile", profileFile, "--species", "pyro", "小火·01"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "小火·01") {
+		t.Fatalf("set valid nickname failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Reject emoji / overflow
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"nickname", "--profile", profileFile, "--species", "pyro", "🔥超长昵称测试一下"}, nil, &out, &errBuf); code == 0 {
+		t.Fatalf("expected error for emoji/overflow nickname, got code=0 out=%q", out.String())
+	}
+
+	// Clear nickname
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"nickname", "--profile", profileFile, "--species", "pyro", "--clear"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "已恢复默认名称") {
+		t.Fatalf("clear nickname failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}

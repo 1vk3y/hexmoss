@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var textInteractionMode: TextInteractionMode = .terrain
     private var popOutUrgent: Bool = false
     private var showPillOnHover: Bool = false
+    private var showNameplate: Bool = true
     private var manuallyHidden: Bool = false
 
     private var anchorInsetRight: CGFloat = 24
@@ -216,6 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let textModeChanged = (textInteractionMode != cfg.textInteractionMode)
         let clickThroughChanged = (clickThrough != cfg.clickThrough)
         let hoverPillChanged = (showPillOnHover != cfg.showPillOnHover)
+        let nameplateChanged = (showNameplate != cfg.showNameplate)
         let insetsChanged = (abs(Double(anchorInsetRight) - cfg.anchorInsetRight) > 0.5 ||
                              abs(Double(anchorInsetBottom) - cfg.anchorInsetBottom) > 0.5)
         let floatingChanged = (floatingOriginX != cfg.floatingX || floatingOriginY != cfg.floatingY)
@@ -232,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clickThrough = cfg.clickThrough
         popOutUrgent = cfg.popOutUrgent
         showPillOnHover = cfg.showPillOnHover
+        showNameplate = cfg.showNameplate
         anchorInsetRight = CGFloat(max(0, min(2000, cfg.anchorInsetRight)))
         anchorInsetBottom = CGFloat(max(0, min(2000, cfg.anchorInsetBottom)))
         floatingOriginX = cfg.floatingX
@@ -244,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             habitat.updateTerrain(nil)
         }
         canvasView?.showPillOnHover = showPillOnHover
+        canvasView?.showNameplate = showNameplate
 
         guard !initial, panel != nil else { return }
 
@@ -283,6 +287,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if hoverPillChanged {
                 showToast(
                     showPillOnHover ? t("✓ 悬停显示状态胶囊：开启", "✓ Hover Status Pill: ON") : t("✓ 悬停显示状态胶囊：关闭", "✓ Hover Status Pill: OFF"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 1.8
+                )
+            } else if nameplateChanged {
+                showToast(
+                    showNameplate ? t("✓ #编号与名称胶囊：开启", "✓ #ID & Nameplate: ON") : t("✓ #编号与名称胶囊：关闭", "✓ #ID & Nameplate: OFF"),
                     accent: NSColor(hex: "#4CE0C5")!,
                     duration: 1.8
                 )
@@ -350,6 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let name = currentTheme()?.name ?? activeThemeName
         return growthProfile?.progress(for: name) ?? SpeciesProgress(
             species: name,
+            nickname: nil,
             level: 1,
             xp: 0,
             totalXP: 0,
@@ -429,6 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.activeStage = resolvedStageNumber()
         canvasView.pixelScale = scale.cgFloat
         canvasView.showPillOnHover = showPillOnHover
+        canvasView.showNameplate = showNameplate
         canvasView.dragBoundsProvider = { [weak self] in
             guard let self = self, self.placementMode == .attached else { return nil }
             return self.currentAnchor?.anchorFrame
@@ -761,6 +773,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             canvasView.theme = displayedTheme()
             canvasView.activeStage = resolvedStageNumber()
         }
+        let plate = resolvedNameplate()
+        canvasView.showNameplate = showNameplate
+        canvasView.nameplateNumber = plate.number
+        canvasView.nameplateTitle = plate.title
         canvasView.effectiveState = displayedState
         canvasView.caption = currentCaption()
         canvasView.frameIndex = frameIndex
@@ -1034,15 +1050,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 1. Growth header
         let stageTitle = stageObj?.fullLabel ?? activeThemeName
+        let customNick = sp.sanitizedNickname
+        let displayHeaderName = customNick.map { "\($0) · \(stageTitle)" } ?? stageTitle
         let dexPrefix = stageObj?.dexTag ?? ""
         let elemLabel = ElementCatalog.label(theme?.element ?? "")
         let growthHeader = NSMenuItem(
-            title: "★ \(dexPrefix) Lv.\(sp.level) \(stageTitle) [\(elemLabel)] · [\(bar)] \(pct)%",
+            title: "★ \(dexPrefix) Lv.\(sp.level) \(displayHeaderName) [\(elemLabel)] · [\(bar)] \(pct)%",
             action: nil,
             keyEquivalent: ""
         )
         growthHeader.isEnabled = false
         menu.addItem(growthHeader)
+
+        let editNickTitle: String
+        if let nick = customNick {
+            editNickTitle = t("✎ 修改昵称（当前：\(nick)）…", "✎ Edit Nickname (\(nick))…")
+        } else {
+            editNickTitle = t("✎ 编辑小怪兽昵称…", "✎ Edit Creature Nickname…")
+        }
+        let editNickItem = NSMenuItem(title: editNickTitle, action: #selector(editNicknameFromMenu), keyEquivalent: "")
+        editNickItem.target = self
+        menu.addItem(editNickItem)
 
         // 2. Live anchor status
         let statusLine: String
@@ -1370,6 +1398,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popOutItem.state = popOutUrgent ? .on : .off
         menu.addItem(popOutItem)
 
+        let nameplateItem = NSMenuItem(title: t("显示 #编号与名称胶囊", "Show #ID & Nameplate"), action: #selector(toggleShowNameplate), keyEquivalent: "")
+        nameplateItem.target = self
+        nameplateItem.state = showNameplate ? .on : .off
+        menu.addItem(nameplateItem)
+
         let pillItem = NSMenuItem(title: t("悬停显示底部胶囊", "Show Status Pill on Hover"), action: #selector(toggleShowPillOnHover), keyEquivalent: "")
         pillItem.target = self
         pillItem.state = showPillOnHover ? .on : .off
@@ -1633,8 +1666,110 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configStore.update { $0.clickThrough.toggle() }
     }
 
+    private func resolvedNameplate() -> (number: String, title: String) {
+        if let shown = displayedTheme(), shown.isEgg {
+            let eggStage = shown.stageObj(for: resolvedStageNumber())
+            let eggLabel = eggStage.shortName(for: uiLocale)
+            return ("", "🥚 \(eggLabel.isEmpty ? shown.displayName : eggLabel)")
+        }
+        guard let theme = currentTheme() else {
+            return ("", activeThemeName)
+        }
+        let stageNum = resolvedStageNumber()
+        let stageObj = theme.stageObj(for: stageNum)
+        let num = stageObj.dexNumber > 0 ? stageObj.dexTag : ""
+        let defaultName = stageObj.shortName(for: uiLocale)
+        if previewStageOverride == nil, let nick = currentSpeciesProgress().sanitizedNickname, !nick.isEmpty {
+            return (num, nick)
+        }
+        return (num, defaultName.isEmpty ? theme.displayName : defaultName)
+    }
+
+    @objc private func toggleShowNameplate() {
+        configStore.update { $0.showNameplate.toggle() }
+    }
+
     @objc private func toggleShowPillOnHover() {
         configStore.update { $0.showPillOnHover.toggle() }
+    }
+
+    @objc private func editNicknameFromMenu() {
+        guard let theme = currentTheme() else { return }
+        let sp = currentSpeciesProgress()
+        let stageObj = theme.stageObj(for: resolvedStageNumber())
+        let defaultName = stageObj.shortName(for: uiLocale)
+        let dexPrefix = stageObj.dexNumber > 0 ? "\(stageObj.dexTag) " : ""
+
+        var draft = sp.sanitizedNickname ?? ""
+        var errorHint: String? = nil
+
+        while true {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = t(
+                "编辑昵称 · \(dexPrefix)\(defaultName)",
+                "Edit Nickname · \(dexPrefix)\(defaultName)"
+            )
+            let baseHint = t(
+                "最多 6 个汉字或 12 个英文/数字（仅支持常用汉字、A-Z、0-9 及 - _ · 空格），留空恢复默认名称。",
+                "Max 6 CJK chars or 12 ASCII chars (common CJK, A-Z, 0-9, and - _ · space only). Leave empty to restore default."
+            )
+            if let err = errorHint {
+                alert.informativeText = "⚠ \(err)\n\n\(baseHint)"
+            } else {
+                alert.informativeText = baseHint
+            }
+
+            let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+            input.stringValue = draft
+            input.placeholderString = defaultName
+            input.lineBreakMode = .byTruncatingTail
+            alert.accessoryView = input
+            alert.addButton(withTitle: t("保存", "Save"))
+            alert.addButton(withTitle: t("恢复默认", "Reset Default"))
+            alert.addButton(withTitle: t("取消", "Cancel"))
+            alert.window.initialFirstResponder = input
+
+            let resp = alert.runModal()
+            if resp == .alertThirdButtonReturn {
+                return
+            }
+            if resp == .alertSecondButtonReturn {
+                watcher.patchProfilePreferences(speciesKey: theme.name, nickname: .some(nil))
+                showToast(
+                    t("✓ 已恢复默认名称：\(dexPrefix)\(defaultName)", "✓ Restored: \(dexPrefix)\(defaultName)"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 2.0
+                )
+                reconcileAll(forceOrder: false)
+                return
+            }
+
+            draft = input.stringValue
+            switch NicknameValidator.validate(draft) {
+            case .valid(let clean):
+                if clean.isEmpty {
+                    watcher.patchProfilePreferences(speciesKey: theme.name, nickname: .some(nil))
+                    showToast(
+                        t("✓ 已恢复默认名称：\(dexPrefix)\(defaultName)", "✓ Restored: \(dexPrefix)\(defaultName)"),
+                        accent: NSColor(hex: "#4CE0C5")!,
+                        duration: 2.0
+                    )
+                } else {
+                    watcher.patchProfilePreferences(speciesKey: theme.name, nickname: .some(clean))
+                    showToast(
+                        t("✓ 昵称已更新：\(dexPrefix)\(clean)", "✓ Nickname: \(dexPrefix)\(clean)"),
+                        accent: NSColor(hex: "#4CE0C5")!,
+                        duration: 2.0
+                    )
+                }
+                reconcileAll(forceOrder: false)
+                return
+            case .invalid(let zh, let en):
+                errorHint = t(zh, en)
+            }
+        }
     }
 
     @objc private func snapCorner(_ sender: NSMenuItem) {

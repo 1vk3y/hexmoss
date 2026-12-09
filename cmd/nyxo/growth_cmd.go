@@ -95,8 +95,12 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 
 	// Left: TrueColor pixel portrait card
 	portraitLines := renderSpriteLines(th, sp.EffectiveDisplayStage(), sprite.StateIdle, scheme, useColor)
+	displayLabel := stageTitle
+	if sp.Nickname != "" {
+		displayLabel = sp.Nickname
+	}
 	portraitCaption := r.NewStyle().Foreground(ev.FG).Bold(true).Align(lipgloss.Center).Width(24).
-		Render(strings.TrimSpace(dexTag + " " + stageTitle))
+		Render(strings.TrimSpace(dexTag + " " + displayLabel))
 	portraitBody := strings.Join(portraitLines, "\n") + "\n\n" + portraitCaption
 	portraitCard := r.NewStyle().
 		Border(lipgloss.RoundedBorder()).
@@ -105,7 +109,11 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 		Render(portraitBody)
 
 	// Right: Partner growth & KPI card
-	titleLine := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(stageTitle) +
+	headerName := stageTitle
+	if sp.Nickname != "" {
+		headerName = fmt.Sprintf("%s · %s", sp.Nickname, stageTitle)
+	}
+	titleLine := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(headerName) +
 		"  " + renderElementBadge(r, elemKey) +
 		"  " + r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Background(lipgloss.Color("#1E283A")).Padding(0, 1).
 		Render(fmt.Sprintf("Stage %d", sp.EffectiveDisplayStage()))
@@ -506,6 +514,98 @@ func runLockCmd(args []string, stdout, stderr io.Writer) int {
 
 	fmt.Fprintf(stdout, "Updated %s: Lv.%d, Stage %d (display=%d, lock=%v, active=%v)\n",
 		sp.Species, sp.Level, sp.Stage, sp.EffectiveDisplayStage(), sp.Locked, prof.ActiveSpecies == sp.Species)
+	return 0
+}
+
+func runNicknameCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("nickname", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		profileFile string
+		customDir   string
+		speciesFlag string
+		clearFlag   bool
+	)
+	fs.StringVar(&profileFile, "profile", growth.DefaultProfilePath(), "Growth profile JSON path")
+	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json species packs")
+	fs.StringVar(&speciesFlag, "species", "", "Target species slug (defaults to active partner)")
+	fs.BoolVar(&clearFlag, "clear", false, "Clear custom nickname and restore default species name")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile: %v\n", err)
+		return 1
+	}
+
+	reg, _ := loadRegistry(customDir)
+	target := strings.TrimSpace(speciesFlag)
+	if target == "" {
+		target = prof.ActiveSpecies
+	}
+	th, ok := reg.Get(target)
+	if !ok {
+		fmt.Fprintf(stderr, "error: unknown species %q\n", target)
+		return 2
+	}
+	sp := prof.EnsureSpecies(th.Name)
+	st := th.StageFor(sp.EffectiveDisplayStage())
+	dexTag := ""
+	defaultName := th.DisplayName
+	if st != nil {
+		dexTag = formatDexNum(st.DexNumber)
+		if st.Title != "" {
+			defaultName = st.Title
+		} else if st.Name != "" {
+			defaultName = st.Name
+		}
+	}
+
+	if clearFlag {
+		sp.Nickname = ""
+		if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
+			fmt.Fprintf(stderr, "error saving profile: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "✓ 已恢复默认名称：%s %s\n", dexTag, defaultName)
+		return 0
+	}
+
+	rest := fs.Args()
+	if len(rest) == 0 {
+		current := defaultName + " (默认)"
+		if sp.Nickname != "" {
+			current = sp.Nickname + " (自定义昵称，默认：" + defaultName + ")"
+		}
+		fmt.Fprintf(stdout, "当前伙伴：%s %s\n", dexTag, current)
+		fmt.Fprintf(stdout, "规则：最多 6 个汉字或 12 个英文/数字（视觉宽度 ≤ %d），仅支持常用汉字、A-Z、0-9 及 - _ · 空格。\n", growth.MaxNicknameDisplayWidth)
+		fmt.Fprintf(stdout, "用法：nyxo nickname <新昵称>  |  nyxo nickname --clear\n")
+		return 0
+	}
+
+	rawNick := strings.Join(rest, " ")
+	clean, err := prof.SetNickname(th.Name, rawNick)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
+		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
+		return 1
+	}
+	if clean == "" {
+		fmt.Fprintf(stdout, "✓ 已恢复默认名称：%s %s\n", dexTag, defaultName)
+	} else {
+		fmt.Fprintf(stdout, "✓ 昵称已更新：%s %s  (已实时同步至 Nyxo.app)\n", dexTag, clean)
+	}
 	return 0
 }
 

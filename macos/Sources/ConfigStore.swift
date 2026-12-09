@@ -14,6 +14,7 @@ struct NyxoConfig: Codable, Equatable {
     var clickThrough: Bool = false
     var popOutUrgent: Bool = false
     var showPillOnHover: Bool = false
+    var showNameplate: Bool = true
     var scale: String = "medium"             // small | medium | large
     var speed: String = "medium"             // fast | medium | slow | off
     var locale: String = "zh"                // zh | en
@@ -33,6 +34,7 @@ struct NyxoConfig: Codable, Equatable {
         case clickThrough = "click_through"
         case popOutUrgent = "pop_out_urgent"
         case showPillOnHover = "show_pill_on_hover"
+        case showNameplate = "show_nameplate"
         case scale
         case speed
         case locale
@@ -61,6 +63,7 @@ struct NyxoConfig: Codable, Equatable {
         clickThrough = (try? c.decodeIfPresent(Bool.self, forKey: .clickThrough)) ?? def.clickThrough
         popOutUrgent = (try? c.decodeIfPresent(Bool.self, forKey: .popOutUrgent)) ?? def.popOutUrgent
         showPillOnHover = (try? c.decodeIfPresent(Bool.self, forKey: .showPillOnHover)) ?? def.showPillOnHover
+        showNameplate = (try? c.decodeIfPresent(Bool.self, forKey: .showNameplate)) ?? def.showNameplate
         scale = ((try? c.decodeIfPresent(String.self, forKey: .scale)) ?? def.scale).lowercased()
         speed = ((try? c.decodeIfPresent(String.self, forKey: .speed)) ?? def.speed).lowercased()
         locale = ((try? c.decodeIfPresent(String.self, forKey: .locale)) ?? def.locale).lowercased()

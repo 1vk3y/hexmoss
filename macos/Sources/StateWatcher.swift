@@ -16,7 +16,7 @@ final class StateWatcher {
 
     private var fileModCache: [String: Date] = [:]
     private var parsedFiles: [String: StateEvent] = [:]
-    private var lastProfileMod: Date?
+    private var lastProfileData: Data?
     private var lastSnapshotSignature: String = ""
 
     private(set) var liveSessions: [StateEvent] = []
@@ -85,7 +85,7 @@ final class StateWatcher {
 
     /// Safely mutates selected trainer preference fields inside profile.json
     /// while preserving all Go-owned statistics and session edge fields verbatim.
-    func patchProfilePreferences(activeSpecies: String? = nil, speciesKey: String? = nil, locked: Bool? = nil, displayStageOverride: Int? = nil) {
+    func patchProfilePreferences(activeSpecies: String? = nil, speciesKey: String? = nil, locked: Bool? = nil, displayStageOverride: Int? = nil, nickname: String?? = nil) {
         ensureDirectories()
         var root: [String: Any] = [:]
         if let data = try? Data(contentsOf: profileURL),
@@ -122,6 +122,13 @@ final class StateWatcher {
                     entry["display_stage_override"] = ov
                 }
             }
+            if let nickOpt = nickname {
+                if let nick = nickOpt, case .valid(let clean) = NicknameValidator.validate(nick), !clean.isEmpty {
+                    entry["nickname"] = clean
+                } else {
+                    entry.removeValue(forKey: "nickname")
+                }
+            }
             spMap[spKey] = entry
             root["species"] = spMap
         }
@@ -136,7 +143,7 @@ final class StateWatcher {
             if rename(tmpURL.path, profileURL.path) != 0 {
                 _ = try FileManager.default.replaceItemAt(profileURL, withItemAt: tmpURL)
             }
-            lastProfileMod = nil
+            lastProfileData = nil
             scanProfile(forceEmit: true)
         } catch {
             try? FileManager.default.removeItem(at: tmpURL)
@@ -171,7 +178,7 @@ final class StateWatcher {
                 ok = false
             }
             Task { @MainActor in
-                self?.lastProfileMod = nil
+                self?.lastProfileData = nil
                 self?.scanProfile(forceEmit: true)
                 onComplete?(ok)
             }
@@ -228,17 +235,17 @@ final class StateWatcher {
     }
 
     private func scanProfile(forceEmit: Bool) {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: profileURL.path),
-              let modDate = attrs[.modificationDate] as? Date else {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: profileURL.path) else {
             return
         }
         let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
-        guard size <= 128 * 1024 else { return }
-        if !forceEmit, lastProfileMod == modDate { return }
-        lastProfileMod = modDate
+        guard size > 0, size <= 128 * 1024 else { return }
 
-        guard let data = try? Data(contentsOf: profileURL),
-              let decoded = try? decoder.decode(GrowthProfile.self, from: data) else {
+        guard let data = try? Data(contentsOf: profileURL) else { return }
+        if !forceEmit, lastProfileData == data { return }
+        lastProfileData = data
+
+        guard let decoded = try? decoder.decode(GrowthProfile.self, from: data) else {
             return
         }
         if forceEmit || decoded != profile {

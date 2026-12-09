@@ -88,4 +88,12 @@ func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
 	if legacyCfg.ShowPillOnHover {
 		t.Fatalf("legacy always_show_pill=true should not force show_pill_on_hover=true")
 	}
+
+	// Verify show_nameplate defaults to true and can be toggled off via config.
+	if !cfg.ShowNameplate || !legacyCfg.ShowNameplate {
+		t.Fatalf("expected show_nameplate default true")
+	}
+	if err := reloaded.Set("show_nameplate", "false"); err != nil || reloaded.ShowNameplate {
+		t.Fatalf("Set show_nameplate=false failed: %v %+v", err, reloaded)
+	}
 }

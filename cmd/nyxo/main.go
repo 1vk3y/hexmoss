@@ -50,6 +50,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runAtlasCmd(rest, stdout, stderr)
 	case "lock", "evolve":
 		return runLockCmd(rest, stdout, stderr)
+	case "nickname", "rename", "nick":
+		return runNicknameCmd(rest, stdout, stderr)
 	case "watch":
 		return runWatchCmd(rest, stdout, stderr)
 	case "emit":
@@ -88,6 +90,7 @@ Commands:
   stats     查看成长档案、5 维 AI 养分、等级 XP 进度条、成就与多 CLI 统计
   atlas     查看图鉴名录、属性对照与各阶段解锁状态
   lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
+  nickname  查看或修改小怪兽昵称（支持 --clear 恢复默认名称，限制宽度与安全字符）
   emit      接收并归一化 agy / Claude / Gemini / Codex / OpenCode 事件
   init      输出各 AI CLI 一键接入配置模板
   watch     在终端分屏运行无边框像素伴侣

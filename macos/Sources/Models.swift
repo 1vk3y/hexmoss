@@ -395,10 +395,100 @@ struct StateEvent: Decodable, Equatable {
     }
 }
 
+// MARK: - Nickname Validation (Shared Parity with Go pkg/growth/nickname.go)
+
+enum NicknameValidationResult: Equatable {
+    case valid(String)
+    case invalid(zh: String, en: String)
+}
+
+enum NicknameValidator {
+    static let maxDisplayWidth: Int = 12
+
+    /// Validates a creature nickname against strict width & safe-character rules:
+    /// - Empty (after trimming outer ASCII spaces) is valid and clears the nickname.
+    /// - Allowed scalars: A-Z, a-z, 0-9 (width 1), common CJK U+4E00..U+9FFF (width 2),
+    ///   and safe separators '-', '_', '·' (U+00B7), single ASCII space ' ' (width 1).
+    /// - Rejects rare CJK extensions, emojis, combining marks (Zalgo), zero-width/bidi
+    ///   control characters, newlines/tabs, and any overflow past 12 visual units.
+    static func validate(_ raw: String) -> NicknameValidationResult {
+        for scalar in raw.unicodeScalars {
+            if scalar.value == 0x0A || scalar.value == 0x0D || scalar.value == 0x09 {
+                return .invalid(
+                    zh: "昵称不能包含换行或制表符。",
+                    en: "Nickname cannot contain newlines or tabs."
+                )
+            }
+        }
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        if trimmed.isEmpty {
+            return .valid("")
+        }
+
+        var width = 0
+        var hasContent = false
+        var prevSpace = false
+
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39) {
+                width += 1
+                hasContent = true
+                prevSpace = false
+            } else if v >= 0x4E00 && v <= 0x9FFF {
+                width += 2
+                hasContent = true
+                prevSpace = false
+            } else if v == 0x2D || v == 0x5F || v == 0x00B7 {
+                width += 1
+                prevSpace = false
+            } else if v == 0x20 {
+                if prevSpace {
+                    return .invalid(
+                        zh: "昵称不能包含连续空格。",
+                        en: "Nickname cannot contain consecutive spaces."
+                    )
+                }
+                width += 1
+                prevSpace = true
+            } else {
+                return .invalid(
+                    zh: "包含不支持的字符「\(String(scalar))」。仅支持常用汉字、A-Z、0-9 及 - _ · 空格。",
+                    en: "Unsupported character \"\(String(scalar))\". Only common CJK, A-Z, 0-9, and - _ · space are allowed."
+                )
+            }
+
+            if width > maxDisplayWidth {
+                return .invalid(
+                    zh: "昵称过长：最多 6 个汉字或 12 个英文/数字（视觉宽度 ≤ \(maxDisplayWidth)）。",
+                    en: "Nickname too long: max 6 CJK chars or 12 ASCII chars (visual width ≤ \(maxDisplayWidth))."
+                )
+            }
+        }
+
+        if !hasContent {
+            return .invalid(
+                zh: "昵称至少需要包含 1 个汉字、字母或数字。",
+                en: "Nickname must include at least one letter, digit, or CJK character."
+            )
+        }
+        return .valid(trimmed)
+    }
+
+    static func sanitizeOrNil(_ raw: String?) -> String? {
+        guard let raw = raw, !raw.isEmpty else { return nil }
+        if case .valid(let clean) = validate(raw), !clean.isEmpty {
+            return clean
+        }
+        return nil
+    }
+}
+
 // MARK: - Growth, Atlas & Achievements Models
 
 struct SpeciesProgress: Decodable, Equatable {
     let species: String
+    let nickname: String?
     let level: Int
     let xp: Int
     let totalXP: Int
@@ -410,6 +500,7 @@ struct SpeciesProgress: Decodable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case species
+        case nickname
         case level
         case xp
         case totalXP = "total_xp"
@@ -418,6 +509,10 @@ struct SpeciesProgress: Decodable, Equatable {
         case locked
         case displayStageOverride = "display_stage_override"
         case evolvedAt = "evolved_at"
+    }
+
+    var sanitizedNickname: String? {
+        NicknameValidator.sanitizeOrNil(nickname)
     }
 
     func hasUnlocked(stage s: Int) -> Bool {
@@ -591,6 +686,7 @@ struct GrowthProfile: Decodable, Equatable {
         }
         return SpeciesProgress(
             species: key,
+            nickname: nil,
             level: 1,
             xp: 0,
             totalXP: 0,
@@ -697,6 +793,15 @@ struct CompiledStage {
             return "\(title) (\(name))"
         }
         return !title.isEmpty ? title : name
+    }
+
+    func shortName(for locale: UILocale) -> String {
+        switch locale {
+        case .zh:
+            return !title.isEmpty ? title : name
+        case .en:
+            return !name.isEmpty ? name : title
+        }
     }
 
     var dexTag: String {
