@@ -1,0 +1,205 @@
+package adapter
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// EnvStatePath allows overriding the default state file path across hooks and watchers.
+const EnvStatePath = "NYXO_STATE"
+
+// MaxStateFileBytes protects `nyxo watch` from reading oversized files.
+const MaxStateFileBytes = 64 * 1024
+
+// DefaultStatePath resolves the shared state file location:
+//  1. $NYXO_STATE (if set)
+//  2. $XDG_CACHE_HOME/nyxo/state.json (if set)
+//  3. ~/.cache/nyxo/state.json
+//  4. <os.TempDir>/nyxo-state.json (fallback)
+func DefaultStatePath() string {
+	if env := strings.TrimSpace(os.Getenv(EnvStatePath)); env != "" {
+		return env
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
+		return filepath.Join(xdg, "nyxo", "state.json")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".cache", "nyxo", "state.json")
+	}
+	return filepath.Join(os.TempDir(), "nyxo-state.json")
+}
+
+// ReadEvent reads and sanitizes a canonical Event from path (also accepting raw
+// agy/claude/gemini/codex JSON snapshots if a user writes them directly).
+func ReadEvent(path string) (Event, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Event{}, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxStateFileBytes+1))
+	if err != nil {
+		return Event{}, fmt.Errorf("read state file: %w", err)
+	}
+	if len(data) > MaxStateFileBytes {
+		return Event{}, fmt.Errorf("state file exceeds %d bytes", MaxStateFileBytes)
+	}
+
+	// Fast path: canonical Event emitted by `nyxo emit`.
+	var ev Event
+	if err := json.Unmarshal(data, &ev); err == nil && ev.Version > 0 && ev.State.IsValid() {
+		ev.Sanitize()
+		return ev, nil
+	}
+
+	// Fallback: normalize raw CLI snapshot/hook JSON directly.
+	info, statErr := f.Stat()
+	var ts = ev.UpdatedAt
+	if statErr == nil {
+		ts = info.ModTime().UTC()
+	}
+	return Normalize(SourceAuto, data, ts)
+}
+
+// SessionsDir returns the per-session state directory adjacent to statePath
+// (e.g. ~/.cache/nyxo/sessions) used by multi-session overlays so concurrent
+// AI CLI tabs/windows never clobber one another.
+func SessionsDir(statePath string) string {
+	return filepath.Join(filepath.Dir(statePath), "sessions")
+}
+
+// SessionFileKey derives a safe, stable filename stem for persisting ev inside
+// SessionsDir, prioritizing terminal session identity -> CLI session ID -> host PID.
+func SessionFileKey(ev Event) string {
+	raw := strings.TrimSpace(ev.TerminalSessionID)
+	if raw == "" {
+		raw = strings.TrimSpace(ev.SessionID)
+	}
+	if raw == "" && ev.HostPID > 0 {
+		raw = fmt.Sprintf("pid-%d", ev.HostPID)
+	}
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	key := strings.Trim(b.String(), "_-")
+	if key == "" {
+		return ""
+	}
+	return key
+}
+
+// WriteEventAtomic persists ev to path using write-temp + rename so concurrent
+// `nyxo watch` readers never observe partial or truncated JSON. When ev
+// carries a session or terminal identifier, it also mirrors an isolated copy
+// into `<dir>/sessions/<key>.json` for multi-window/tab overlays.
+func WriteEventAtomic(path string, ev Event) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("state file path is empty")
+	}
+	ev.Sanitize()
+
+	sessionKey := SessionFileKey(ev)
+	sessionPath := ""
+	if sessionKey != "" {
+		sessionPath = filepath.Join(SessionsDir(path), sessionKey+".json")
+	}
+
+	// Reconcile edge-triggered subagent deltas with existing state if present,
+	// preferring the isolated per-session file when available.
+	if ev.subagentDelta != 0 {
+		prevPath := path
+		if sessionPath != "" {
+			if _, err := os.Stat(sessionPath); err == nil {
+				prevPath = sessionPath
+			}
+		}
+		if prev, err := ReadEvent(prevPath); err == nil {
+			ev = ev.MergeWithPrevious(&prev)
+		}
+	}
+
+	if err := writeEventFileAtomic(path, ev); err != nil {
+		return err
+	}
+	if sessionPath != "" {
+		// Best-effort mirror & lazy cleanup of >24h orphaned session files.
+		_ = writeEventFileAtomic(sessionPath, ev)
+		pruneStaleSessions(SessionsDir(path), 24*time.Hour)
+	}
+	return nil
+}
+
+func writeEventFileAtomic(path string, ev Event) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create state dir %s: %w", dir, err)
+	}
+
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("marshal event: %w", err)
+	}
+	payload = append(payload, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp state file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpName)
+	}
+
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("chmod temp state file: %w", err)
+	}
+	if _, err := tmp.Write(payload); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("write temp state file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close temp state file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return fmt.Errorf("rename state file: %w", err)
+	}
+	return nil
+}
+
+func pruneStaleSessions(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) <= 16 {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+}

@@ -1,0 +1,747 @@
+import AppKit
+import CoreGraphics
+import Darwin
+import Foundation
+
+enum BuddyState: String, CaseIterable {
+    case idle
+    case working
+    case subagentsRunning = "subagents_running"
+    case waitingApproval = "waiting_approval"
+    case error
+
+    var icon: String {
+        switch self {
+        case .idle: return "·"
+        case .working: return "✦"
+        case .subagentsRunning: return "⚡"
+        case .waitingApproval: return "◈"
+        case .error: return "✕"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .idle: return "idle"
+        case .working: return "working"
+        case .subagentsRunning: return "subagents"
+        case .waitingApproval: return "approval?"
+        case .error: return "error!"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .idle: return "· 空闲 (idle)"
+        case .working: return "✦ 工作中 (working)"
+        case .subagentsRunning: return "⚡ 子代理并行 (subagents)"
+        case .waitingApproval: return "◈ 等待审批 (approval?)"
+        case .error: return "✕ 出错 (error!)"
+        }
+    }
+
+    var accentColor: NSColor {
+        switch self {
+        case .idle: return NSColor(hex: "#8AA8D6") ?? .systemBlue
+        case .working: return NSColor(hex: "#4CE0C5") ?? .systemTeal
+        case .subagentsRunning: return NSColor(hex: "#7BF7DE") ?? .systemCyan
+        case .waitingApproval: return NSColor(hex: "#FFD166") ?? .systemYellow
+        case .error: return NSColor(hex: "#FF5A73") ?? .systemRed
+        }
+    }
+
+    var defaultFPS: Double {
+        switch self {
+        case .idle: return 2.5
+        case .working: return 5.0
+        case .subagentsRunning: return 6.0
+        case .waitingApproval: return 4.0
+        case .error: return 4.0
+        }
+    }
+
+    var isUrgent: Bool {
+        self == .waitingApproval || self == .error
+    }
+}
+
+enum SpeedMode: String, CaseIterable {
+    case fast
+    case medium
+    case slow
+    case off
+
+    var multiplier: Double {
+        switch self {
+        case .fast: return 1.6
+        case .medium: return 1.0
+        case .slow: return 0.5
+        case .off: return 0.0
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .fast: return "快 (Fast)"
+        case .medium: return "中 (Medium)"
+        case .slow: return "慢 (Slow)"
+        case .off: return "静止 (Off)"
+        }
+    }
+}
+
+enum SpriteScale: Int, CaseIterable {
+    case small = 4
+    case medium = 5
+    case large = 6
+
+    var configKey: String {
+        switch self {
+        case .small: return "small"
+        case .medium: return "medium"
+        case .large: return "large"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .small: return "小 / Small (88×64)"
+        case .medium: return "中 / Medium (110×80)"
+        case .large: return "大 / Large (132×96)"
+        }
+    }
+
+    var cgFloat: CGFloat { CGFloat(rawValue) }
+}
+
+enum ElementCatalog {
+    static func label(_ element: String) -> String {
+        switch element.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "cosmic": return "星 / Cosmic"
+        case "flame": return "火 / Flame"
+        case "grass": return "草 / Grass"
+        case "volt": return "电 / Volt"
+        case "shadow": return "暗 / Shadow"
+        case "cyber": return "机 / Cyber"
+        case "aqua": return "水 / Aqua"
+        case "light": return "光 / Light"
+        default: return element.isEmpty ? "自定义 / Custom" : element
+        }
+    }
+}
+
+enum PlacementMode: String, CaseIterable {
+    case attached
+    case floating
+
+    var title: String {
+        switch self {
+        case .attached: return "精准贴附在 Agent CLI 窗口/Pane 内"
+        case .floating: return "自由全局悬浮"
+        }
+    }
+}
+
+enum WindowDockPreset: String, CaseIterable {
+    case bottomRight
+    case middleRight
+    case topRight
+
+    var title: String {
+        switch self {
+        case .bottomRight: return "窗口右下空白处（避开底部栏）"
+        case .middleRight: return "窗口右侧居中"
+        case .topRight: return "窗口右上空白处"
+        }
+    }
+}
+
+enum ScreenCorner: String, CaseIterable {
+    case bottomRight
+    case topRight
+    case bottomLeft
+    case topLeft
+
+    var title: String {
+        switch self {
+        case .bottomRight: return "屏幕右下角"
+        case .topRight: return "屏幕右上角"
+        case .bottomLeft: return "屏幕左下角"
+        case .topLeft: return "屏幕左上角"
+        }
+    }
+}
+
+struct StateEvent: Decodable, Equatable {
+    let version: Int?
+    let source: String?
+    let state: String?
+    let subagentCount: Int?
+    let label: String?
+    let model: String?
+    let branch: String?
+    let contextPercent: Int?
+    let sessionID: String?
+    let terminalProgram: String?
+    let terminalSessionID: String?
+    let terminalTTY: String?
+    let hostPID: Int?
+    let updatedAt: Date?
+    let rawEvent: String?
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case source
+        case state
+        case subagentCount = "subagent_count"
+        case label
+        case model
+        case branch
+        case contextPercent = "context_percent"
+        case sessionID = "session_id"
+        case terminalProgram = "terminal_program"
+        case terminalSessionID = "terminal_session_id"
+        case terminalTTY = "terminal_tty"
+        case hostPID = "host_pid"
+        case updatedAt = "updated_at"
+        case rawEvent = "raw_event"
+    }
+
+    static let defaultIdleAfter: TimeInterval = 45.0
+    static let minApprovalHold: TimeInterval = 300.0
+    static let legacyFreshWindow: TimeInterval = 7200.0
+
+    var parsedState: BuddyState {
+        guard let raw = state?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let st = BuddyState(rawValue: raw) else {
+            return .idle
+        }
+        return st
+    }
+
+    var isHostAlive: Bool {
+        if let pid = hostPID, pid > 1 {
+            if kill(pid_t(pid), 0) == 0 {
+                return true
+            }
+            return errno == EPERM
+        }
+        guard let updated = updatedAt else { return false }
+        return Date().timeIntervalSince(updated) <= Self.legacyFreshWindow
+    }
+
+    func effectiveState(now: Date = Date(), idleAfter: TimeInterval = StateEvent.defaultIdleAfter) -> (BuddyState, Bool) {
+        let st = parsedState
+        if st == .idle || idleAfter <= 0 {
+            return (st, false)
+        }
+        guard let updated = updatedAt else {
+            return (st, false)
+        }
+        var limit = idleAfter
+        if st == .waitingApproval && limit < StateEvent.minApprovalHold {
+            limit = StateEvent.minApprovalHold
+        }
+        if now.timeIntervalSince(updated) > limit {
+            return (.idle, true)
+        }
+        return (st, false)
+    }
+
+    func caption(effectiveState: BuddyState, isStale: Bool, levelTag: String? = nil) -> String {
+        let src = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lbl = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lvSuffix = (levelTag.flatMap { $0.isEmpty ? nil : " · \($0)" }) ?? ""
+
+        if effectiveState == .subagentsRunning, let count = subagentCount, count > 0 {
+            if !src.isEmpty && src != "generic" {
+                return "\(effectiveState.icon) \(src) · \(count) subagents"
+            }
+            return "\(effectiveState.icon) \(count) subagents"
+        }
+
+        if !isStale && effectiveState != .idle {
+            if !src.isEmpty && src != "generic" && !lbl.isEmpty && lbl.lowercased() != effectiveState.shortLabel {
+                return "\(effectiveState.icon) \(src) · \(lbl)"
+            }
+            if !src.isEmpty && src != "generic" {
+                return "\(effectiveState.icon) \(src) · \(effectiveState.shortLabel)\(lvSuffix)"
+            }
+            if !lbl.isEmpty {
+                return "\(effectiveState.icon) \(lbl)"
+            }
+        }
+
+        if !src.isEmpty && src != "generic" && effectiveState == .idle && !isStale {
+            return "\(effectiveState.icon) \(src) · idle\(lvSuffix)"
+        }
+        return "\(effectiveState.icon) \(effectiveState.shortLabel)\(lvSuffix)"
+    }
+}
+
+// MARK: - Growth, Atlas & Achievements Models
+
+struct SpeciesProgress: Decodable, Equatable {
+    let species: String
+    let level: Int
+    let xp: Int
+    let totalXP: Int
+    let stage: Int
+    let unlockedStages: [Int]?
+    let locked: Bool?
+    let displayStageOverride: Int?
+    let evolvedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case species
+        case level
+        case xp
+        case totalXP = "total_xp"
+        case stage
+        case unlockedStages = "unlocked_stages"
+        case locked
+        case displayStageOverride = "display_stage_override"
+        case evolvedAt = "evolved_at"
+    }
+
+    func hasUnlocked(stage s: Int) -> Bool {
+        if s <= 1 { return true }
+        return (unlockedStages ?? [1]).contains(s)
+    }
+
+    var effectiveDisplayStage: Int {
+        if let ov = displayStageOverride, ov > 0, hasUnlocked(stage: ov) {
+            return ov
+        }
+        return max(1, stage)
+    }
+
+    var isLocked: Bool {
+        locked ?? false
+    }
+}
+
+struct NoticeEvent: Decodable, Equatable {
+    let kind: String
+    let species: String?
+    let fromStage: Int?
+    let toStage: Int?
+    let stageName: String?
+    let level: Int?
+    let id: String?
+    let title: String?
+    let rewardXP: Int?
+    let at: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case species
+        case fromStage = "from_stage"
+        case toStage = "to_stage"
+        case stageName = "stage_name"
+        case level
+        case id
+        case title
+        case rewardXP = "reward_xp"
+        case at
+    }
+}
+
+struct GrowthProfile: Decodable, Equatable {
+    let version: Int?
+    let activeSpecies: String?
+    let species: [String: SpeciesProgress]?
+    let achievements: [String: Date]?
+    let totalTurns: Int?
+    let totalTools: Int?
+    let totalSubagentRuns: Int?
+    let maxParallelSubagents: Int?
+    let totalApprovals: Int?
+    let totalRecoveries: Int?
+    let cliCounts: [String: Int]?
+    let streakDays: Int?
+    let lastEvolution: NoticeEvent?
+    let lastAchievement: NoticeEvent?
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case activeSpecies = "active_species"
+        case species
+        case achievements
+        case totalTurns = "total_turns"
+        case totalTools = "total_tools"
+        case totalSubagentRuns = "total_subagent_runs"
+        case maxParallelSubagents = "max_parallel_subagents"
+        case totalApprovals = "total_approvals"
+        case totalRecoveries = "total_recoveries"
+        case cliCounts = "cli_counts"
+        case streakDays = "streak_days"
+        case lastEvolution = "last_evolution"
+        case lastAchievement = "last_achievement"
+    }
+
+    static func xpForNextLevel(_ level: Int) -> Int {
+        return 40 + (max(1, level) - 1) * 20
+    }
+
+    static func progressBar(xp: Int, level: Int, width: Int = 8) -> (String, Int) {
+        if level >= 99 {
+            return (String(repeating: "█", count: width), 100)
+        }
+        let need = max(1, xpForNextLevel(level))
+        let pct = min(100, max(0, (xp * 100) / need))
+        let filled = min(width, (pct * width) / 100)
+        return (String(repeating: "█", count: filled) + String(repeating: "░", count: width - filled), pct)
+    }
+
+    func progress(for name: String) -> SpeciesProgress {
+        let key = name.lowercased()
+        if let sp = species?[key] {
+            return sp
+        }
+        return SpeciesProgress(
+            species: key,
+            level: 1,
+            xp: 0,
+            totalXP: 0,
+            stage: 1,
+            unlockedStages: [1],
+            locked: false,
+            displayStageOverride: 0,
+            evolvedAt: nil
+        )
+    }
+}
+
+struct AchievementMeta {
+    let id: String
+    let title: String
+    let name: String
+    let rewardXP: Int
+}
+
+enum AchievementCatalog {
+    static let all: [AchievementMeta] = [
+        AchievementMeta(id: "first_spark", title: "初遇火花", name: "First Spark", rewardXP: 20),
+        AchievementMeta(id: "ten_turns", title: "渐入佳境", name: "In The Flow", rewardXP: 30),
+        AchievementMeta(id: "century_coder", title: "百战码神", name: "Century Coder", rewardXP: 60),
+        AchievementMeta(id: "tool_smith", title: "工具匠人", name: "Tool Smith", rewardXP: 30),
+        AchievementMeta(id: "swarm_rookie", title: "蜂群初现", name: "Swarm Rookie", rewardXP: 25),
+        AchievementMeta(id: "swarm_commander", title: "蜂群指挥官", name: "Swarm Commander", rewardXP: 50),
+        AchievementMeta(id: "trust_and_verify", title: "审慎之眼", name: "Trust & Verify", rewardXP: 35),
+        AchievementMeta(id: "bug_slayer", title: "逆境翻盘", name: "Bug Slayer", rewardXP: 40),
+        AchievementMeta(id: "night_owl", title: "深夜码农", name: "Night Owl", rewardXP: 35),
+        AchievementMeta(id: "polyglot_trainer", title: "多栖训练家", name: "Polyglot Trainer", rewardXP: 40),
+        AchievementMeta(id: "streak_3", title: "三日连击", name: "3-Day Streak", rewardXP: 40),
+        AchievementMeta(id: "first_evolution", title: "初次进化", name: "First Evolution", rewardXP: 50),
+        AchievementMeta(id: "apex_form", title: "终极形态", name: "Apex Form", rewardXP: 60),
+    ]
+}
+
+// MARK: - Declarative JSON Species Packs
+
+struct FrameSpec: Decodable {
+    let color: String?
+    let pixels: [String]?
+}
+
+struct StateAnimSpec: Decodable {
+    let fps: Int?
+    let frames: [FrameSpec]
+}
+
+struct EvolutionStageSpec: Decodable {
+    let stage: Int
+    let dexNumber: Int?
+    let name: String?
+    let title: String?
+    let minLevel: Int?
+    let description: String?
+    let palette: [String: String]?
+    let states: [String: StateAnimSpec]
+}
+
+struct ThemeSpec: Decodable {
+    let name: String
+    let displayName: String?
+    let description: String?
+    let dexNumber: Int?
+    let element: String?
+    let rarity: String?
+    let renderMode: String?
+    let width: Int
+    let height: Int
+    let palette: [String: String]?
+    let states: [String: StateAnimSpec]?
+    let evolutions: [EvolutionStageSpec]?
+}
+
+struct CompiledFrame {
+    let rows: [[UInt8]]
+}
+
+struct CompiledAnimation {
+    let fps: Double
+    let frames: [CompiledFrame]
+}
+
+struct CompiledStage {
+    let stage: Int
+    let dexNumber: Int
+    let name: String
+    let title: String
+    let minLevel: Int
+    let palette: [UInt8: CGColor]
+    let animations: [BuddyState: CompiledAnimation]
+
+    var fullLabel: String {
+        if !title.isEmpty && !name.isEmpty {
+            return "\(title) (\(name))"
+        }
+        return !title.isEmpty ? title : name
+    }
+
+    var dexTag: String {
+        dexNumber > 0 ? String(format: "#%03d", dexNumber) : "---"
+    }
+
+    func animation(for state: BuddyState) -> CompiledAnimation {
+        if let anim = animations[state], !anim.frames.isEmpty {
+            return anim
+        }
+        if state == .subagentsRunning, let work = animations[.working], !work.frames.isEmpty {
+            return work
+        }
+        if let idle = animations[.idle], !idle.frames.isEmpty {
+            return idle
+        }
+        if let first = animations.values.first(where: { !$0.frames.isEmpty }) {
+            return first
+        }
+        return CompiledAnimation(fps: 2, frames: [])
+    }
+}
+
+struct CompiledTheme {
+    let name: String
+    let displayName: String
+    let element: String
+    let rarity: String
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let stages: [CompiledStage]
+    let isCustom: Bool
+
+    func stageObj(for stageNum: Int) -> CompiledStage {
+        if let exact = stages.first(where: { $0.stage == stageNum }) {
+            return exact
+        }
+        if let lower = stages.filter({ $0.stage <= stageNum }).max(by: { $0.stage < $1.stage }) {
+            return lower
+        }
+        return stages[0]
+    }
+
+    func animation(for state: BuddyState, stage: Int = 1) -> CompiledAnimation {
+        stageObj(for: stage).animation(for: state)
+    }
+
+    func palette(for stage: Int = 1) -> [UInt8: CGColor] {
+        stageObj(for: stage).palette
+    }
+
+    private static func compilePalette(base: [String: String]?, override: [String: String]? = nil) -> [UInt8: CGColor] {
+        var merged = base ?? [:]
+        if let ov = override {
+            for (k, v) in ov { merged[k] = v }
+        }
+        var palette: [UInt8: CGColor] = [:]
+        for (k, v) in merged {
+            guard k.utf8.count == 1, let byte = k.utf8.first else { continue }
+            let val = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if val == "transparent" || val == "none" || val.isEmpty { continue }
+            if let color = NSColor(hex: val)?.cgColor {
+                palette[byte] = color
+            }
+        }
+        return palette
+    }
+
+    private static func compileStates(_ rawStates: [String: StateAnimSpec], pxW: Int, pxH: Int) -> [BuddyState: CompiledAnimation] {
+        var anims: [BuddyState: CompiledAnimation] = [:]
+        for (rawState, animSpec) in rawStates {
+            guard let st = BuddyState(rawValue: rawState) else { continue }
+            var compiledFrames: [CompiledFrame] = []
+            for fr in animSpec.frames {
+                guard let pxLines = fr.pixels, !pxLines.isEmpty else { continue }
+                var grid: [[UInt8]] = []
+                grid.reserveCapacity(pxH)
+                for rowIdx in 0..<pxH {
+                    if rowIdx < pxLines.count {
+                        var bytes = Array(pxLines[rowIdx].utf8)
+                        if bytes.count < pxW {
+                            bytes.append(contentsOf: repeatElement(UInt8(ascii: "."), count: pxW - bytes.count))
+                        } else if bytes.count > pxW {
+                            bytes = Array(bytes.prefix(pxW))
+                        }
+                        grid.append(bytes)
+                    } else {
+                        grid.append(Array(repeating: UInt8(ascii: "."), count: pxW))
+                    }
+                }
+                compiledFrames.append(CompiledFrame(rows: grid))
+            }
+            if !compiledFrames.isEmpty {
+                let fps = (animSpec.fps ?? 0) > 0 ? Double(animSpec.fps!) : st.defaultFPS
+                anims[st] = CompiledAnimation(fps: fps, frames: compiledFrames)
+            }
+        }
+        return anims
+    }
+
+    static func compile(from spec: ThemeSpec, isCustom: Bool) -> CompiledTheme? {
+        let mode = (spec.renderMode ?? "").lowercased()
+        let hasPalette = !(spec.palette?.isEmpty ?? true)
+        guard mode == "pixel" || (mode.isEmpty && hasPalette) else { return nil }
+        guard spec.width >= 1, spec.width <= 32, spec.height >= 1, spec.height <= 16 else { return nil }
+
+        let pxW = spec.width
+        let pxH = spec.height * 2
+        let display = (spec.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? spec.name
+        let basePalette = compilePalette(base: spec.palette)
+
+        var compiledStages: [CompiledStage] = []
+        if let evs = spec.evolutions, !evs.isEmpty {
+            for (idx, ev) in evs.enumerated() {
+                let anims = compileStates(ev.states, pxW: pxW, pxH: pxH)
+                guard let idle = anims[.idle], !idle.frames.isEmpty else { continue }
+                let pal = (ev.palette?.isEmpty ?? true) ? basePalette : compilePalette(base: spec.palette, override: ev.palette)
+                let dex = ev.dexNumber ?? ((spec.dexNumber ?? 0) > 0 ? (spec.dexNumber! + idx) : 0)
+                compiledStages.append(CompiledStage(
+                    stage: max(1, ev.stage),
+                    dexNumber: dex,
+                    name: ev.name ?? display,
+                    title: ev.title ?? "",
+                    minLevel: max(1, ev.minLevel ?? 1),
+                    palette: pal,
+                    animations: anims
+                ))
+            }
+            compiledStages.sort { $0.stage < $1.stage }
+        }
+
+        if compiledStages.isEmpty, let states = spec.states {
+            let anims = compileStates(states, pxW: pxW, pxH: pxH)
+            guard let idle = anims[.idle], !idle.frames.isEmpty else { return nil }
+            compiledStages.append(CompiledStage(
+                stage: 1,
+                dexNumber: spec.dexNumber ?? 0,
+                name: display,
+                title: "",
+                minLevel: 1,
+                palette: basePalette,
+                animations: anims
+            ))
+        }
+
+        guard !compiledStages.isEmpty else { return nil }
+        return CompiledTheme(
+            name: spec.name.lowercased(),
+            displayName: display,
+            element: spec.element ?? "custom",
+            rarity: spec.rarity ?? "common",
+            pixelWidth: pxW,
+            pixelHeight: pxH,
+            stages: compiledStages,
+            isCustom: isCustom
+        )
+    }
+}
+
+enum ThemeStore {
+    static let maxCustomFileBytes = 64 * 1024
+
+    static func loadAll() -> [CompiledTheme] {
+        var byName: [String: CompiledTheme] = [:]
+        var order: [String] = []
+
+        // 1. Embedded starter species packs exported from Go packs/*.json
+        if let resURL = Bundle.main.url(forResource: "themes", withExtension: "json"),
+           let data = try? Data(contentsOf: resURL),
+           let specs = try? JSONDecoder().decode([ThemeSpec].self, from: data) {
+            for spec in specs {
+                if let compiled = CompiledTheme.compile(from: spec, isCustom: false) {
+                    if byName[compiled.name] == nil {
+                        order.append(compiled.name)
+                    }
+                    byName[compiled.name] = compiled
+                }
+            }
+        }
+
+        // 2. Discover dynamic external JSON species packs (scales to 100+ Atlas creatures!)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let customDirs = [
+            home.appendingPathComponent(".cache/nyxo/packs", isDirectory: true),
+            home.appendingPathComponent(".config/nyxo/packs", isDirectory: true),
+            home.appendingPathComponent(".config/agy/buddies", isDirectory: true),
+            home.appendingPathComponent(".gemini/antigravity-cli/buddies", isDirectory: true),
+        ]
+        for dir in customDirs {
+            guard let files = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard file.pathExtension.lowercased() == "json" else { continue }
+                if let attrs = try? file.resourceValues(forKeys: [.fileSizeKey]),
+                   let size = attrs.fileSize, size > maxCustomFileBytes {
+                    continue
+                }
+                guard let data = try? Data(contentsOf: file), data.count <= maxCustomFileBytes,
+                      let spec = try? JSONDecoder().decode(ThemeSpec.self, from: data),
+                      let compiled = CompiledTheme.compile(from: spec, isCustom: true) else {
+                    continue
+                }
+                if byName[compiled.name] == nil {
+                    order.append(compiled.name)
+                }
+                byName[compiled.name] = compiled
+            }
+        }
+
+        return order.compactMap { byName[$0] }
+    }
+}
+
+extension NSColor {
+    convenience init?(hex: String) {
+        var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let value = UInt32(s, radix: 16) else { return nil }
+        let r = CGFloat((value >> 16) & 0xFF) / 255.0
+        let g = CGFloat((value >> 8) & 0xFF) / 255.0
+        let b = CGFloat(value & 0xFF) / 255.0
+        self.init(srgbRed: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
+extension JSONDecoder {
+    static func nyxoEventDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+
+        decoder.dateDecodingStrategy = .custom { dec in
+            let container = try dec.singleValueContainer()
+            let str = try container.decode(String.self)
+            if let d = isoFrac.date(from: str) { return d }
+            if let d = isoPlain.date(from: str) { return d }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(str)")
+        }
+        return decoder
+    }
+}

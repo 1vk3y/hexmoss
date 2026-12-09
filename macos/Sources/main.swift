@@ -1,0 +1,1185 @@
+import AppKit
+import CoreGraphics
+import QuartzCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem!
+    private var panel: OverlayPanel!
+    private var canvasView: PixelCanvasView!
+    private let configStore = ConfigStore()
+    private let watcher = StateWatcher()
+    private let tracker = WindowTracker()
+
+    private var themes: [CompiledTheme] = []
+    private var activeThemeName: String = "astra"
+    private var scale: SpriteScale = .medium
+    private var speed: SpeedMode = .medium
+    private var placementMode: PlacementMode = .attached
+    private var terminalOnly: Bool = true
+    private var occlusionSync: Bool = true
+    private var clickThrough: Bool = false
+    private var textAvoidance: Bool = true
+    private var popOutUrgent: Bool = false
+    private var alwaysShowPill: Bool = false
+    private var manuallyHidden: Bool = false
+
+    private var anchorInsetRight: CGFloat = 24
+    private var anchorInsetBottom: CGFloat = 78
+    private var floatingOriginX: Double?
+    private var floatingOriginY: Double?
+    private var activeTextDodge: TextAvoidanceResult?
+
+    private var demoMode: Bool = false
+    private var demoTimer: Timer?
+    private var demoIndex: Int = 0
+    private var manualOverrideState: BuddyState?
+    private var previewStageOverride: Int?
+
+    private var allLiveSessions: [StateEvent] = []
+    private var fallbackEvent: StateEvent?
+    private var growthProfile: GrowthProfile?
+    private var currentAnchor: AnchorTarget?
+
+    private var activeEvent: StateEvent?
+    private var displayedState: BuddyState = .idle
+    private var displayedStale: Bool = false
+    private var frameIndex: Int = 0
+    private var animTimer: Timer?
+    private var isDragging: Bool = false
+    private var lastOrderedRelativeTo: CGWindowID = 0
+
+    // Evolution & Achievement celebration state
+    private let launchedAt = Date()
+    private var lastCelebratedEvolutionAt: Date?
+    private var lastCelebratedAchievementAt: Date?
+    private var evoAnimTimer: Timer?
+    private var evoAnimStep: Int = 0
+    private var evoFromStage: Int = 1
+    private var evoToStage: Int = 2
+    private var isPlayingEvolution: Bool = false
+    private var toastClearTimer: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        terminateOtherInstances()
+        themes = ThemeStore.loadAll()
+
+        configStore.onChange = { [weak self] cfg in
+            self?.applyConfig(cfg, initial: false)
+        }
+        configStore.start()
+        applyConfig(configStore.current, initial: true)
+
+        if currentTheme() == nil, let first = themes.first {
+            activeThemeName = first.name
+        }
+
+        setupStatusItem()
+        setupOverlayWindow()
+        setupWorkspaceObserver()
+        setupStateWatcher()
+        setupWindowTracker()
+        reconcileAll(forceOrder: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        configStore.stop()
+        watcher.stop()
+        tracker.stop()
+        animTimer?.invalidate()
+        demoTimer?.invalidate()
+        evoAnimTimer?.invalidate()
+        toastClearTimer?.invalidate()
+    }
+
+    private func terminateOtherInstances() {
+        guard let myBundleID = Bundle.main.bundleIdentifier else { return }
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: myBundleID) where app.processIdentifier != myPID {
+            app.terminate()
+        }
+    }
+
+    private func normalizeSpeciesSlug(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "monster": return "astra"
+        case "fire": return "pyro"
+        default: return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+    }
+
+    private func applyConfig(_ cfg: NyxoConfig, initial: Bool) {
+        let normalizedSpecies = normalizeSpeciesSlug(cfg.activeSpecies)
+        let resolvedSpecies: String
+        if themes.contains(where: { $0.name == normalizedSpecies }) {
+            resolvedSpecies = normalizedSpecies
+        } else if themes.contains(where: { $0.name == activeThemeName }) {
+            resolvedSpecies = activeThemeName
+        } else {
+            resolvedSpecies = themes.first?.name ?? "astra"
+        }
+
+        let themeChanged = (activeThemeName != resolvedSpecies)
+        let scaleChanged = (scale != cfg.spriteScale)
+        let speedChanged = (speed != cfg.speedMode)
+        let placementChanged = (placementMode != cfg.placementMode)
+        let terminalOnlyChanged = (terminalOnly != cfg.terminalOnly)
+        let occlusionChanged = (occlusionSync != cfg.occlusionSync)
+        let dodgeChanged = (textAvoidance != cfg.avoidText)
+        let floatingChanged = (floatingOriginX != cfg.floatingX || floatingOriginY != cfg.floatingY)
+
+        activeThemeName = resolvedSpecies
+        scale = cfg.spriteScale
+        speed = cfg.speedMode
+        placementMode = cfg.placementMode
+        terminalOnly = cfg.terminalOnly
+        occlusionSync = cfg.occlusionSync
+        textAvoidance = cfg.avoidText
+        clickThrough = cfg.clickThrough
+        popOutUrgent = cfg.popOutUrgent
+        alwaysShowPill = cfg.alwaysShowPill
+        anchorInsetRight = CGFloat(max(0, min(600, cfg.anchorInsetRight)))
+        anchorInsetBottom = CGFloat(max(0, min(600, cfg.anchorInsetBottom)))
+        floatingOriginX = cfg.floatingX
+        floatingOriginY = cfg.floatingY
+
+        tracker.textAvoidanceEnabled = textAvoidance
+        if !textAvoidance {
+            activeTextDodge = nil
+        }
+        canvasView?.alwaysShowPill = alwaysShowPill
+
+        guard !initial, panel != nil else { return }
+
+        if themeChanged {
+            previewStageOverride = nil
+            frameIndex = 0
+            if growthProfile?.activeSpecies?.lowercased() != activeThemeName {
+                watcher.patchProfilePreferences(activeSpecies: activeThemeName)
+            }
+        }
+        if placementChanged || occlusionChanged || terminalOnlyChanged {
+            lastOrderedRelativeTo = 0
+        }
+
+        if themeChanged || scaleChanged {
+            resizePanelForThemeOrScale()
+        } else {
+            if floatingChanged && (placementMode == .floating || (!terminalOnly && currentAnchor == nil)) {
+                panel.restoreFloatingOriginOrDefault(savedX: floatingOriginX, savedY: floatingOriginY)
+            }
+            reconcileAll(forceOrder: placementChanged || occlusionChanged || terminalOnlyChanged, animateSlotGlide: dodgeChanged)
+            if speedChanged {
+                rescheduleAnimationTimer(visible: panel.isVisible)
+            }
+        }
+    }
+
+    private func currentTheme() -> CompiledTheme? {
+        themes.first(where: { $0.name == activeThemeName }) ?? themes.first
+    }
+
+    private func currentSpeciesProgress() -> SpeciesProgress {
+        let name = currentTheme()?.name ?? activeThemeName
+        return growthProfile?.progress(for: name) ?? SpeciesProgress(
+            species: name,
+            level: 1,
+            xp: 0,
+            totalXP: 0,
+            stage: 1,
+            unlockedStages: [1],
+            locked: false,
+            displayStageOverride: 0,
+            evolvedAt: nil
+        )
+    }
+
+    private func resolvedStageNumber() -> Int {
+        if isPlayingEvolution {
+            return canvasView.activeStage
+        }
+        if let preview = previewStageOverride {
+            return preview
+        }
+        return currentSpeciesProgress().effectiveDisplayStage
+    }
+
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        updateMenuBarIcon()
+        rebuildStatusMenu()
+    }
+
+    private func updateMenuBarIcon() {
+        guard let button = statusItem?.button else { return }
+        let anyUrgent = anyLiveUrgentSession() != nil || displayedState.isUrgent
+        let urgentColor = anyLiveUrgentSession()?.effectiveState().0.accentColor ?? displayedState.accentColor
+        button.image = makeMenuBarIcon(urgent: anyUrgent, accent: urgentColor)
+        button.image?.isTemplate = !anyUrgent
+        let sp = currentSpeciesProgress()
+        button.toolTip = "Nyxo · Lv.\(sp.level) · \(currentCaption())"
+    }
+
+    private func makeMenuBarIcon(urgent: Bool, accent: NSColor) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let fillColor: CGColor = urgent ? accent.cgColor : NSColor.black.cgColor
+        let img = NSImage(size: size, flipped: true) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.setShouldAntialias(false)
+            ctx.setFillColor(fillColor)
+            let rows = [
+                "..#...#..",
+                "..#...#..",
+                ".#######.",
+                "#########",
+                "##.###.##",
+                "#########",
+                ".#######.",
+                "..##.##..",
+                ".........",
+            ]
+            for (r, line) in rows.enumerated() {
+                for (c, ch) in line.enumerated() where ch == "#" {
+                    ctx.fill(CGRect(x: c * 2, y: r * 2, width: 2, height: 2))
+                }
+            }
+            return true
+        }
+        img.isTemplate = !urgent
+        return img
+    }
+
+    private func setupOverlayWindow() {
+        let theme = currentTheme()
+        let size = PixelCanvasView.preferredSize(for: theme, scale: scale.cgFloat)
+        panel = OverlayPanel(contentRect: NSRect(origin: .zero, size: size))
+        canvasView = PixelCanvasView(frame: NSRect(origin: .zero, size: size))
+        canvasView.autoresizingMask = [.width, .height]
+        canvasView.theme = theme
+        canvasView.activeStage = resolvedStageNumber()
+        canvasView.pixelScale = scale.cgFloat
+        canvasView.alwaysShowPill = alwaysShowPill
+        canvasView.dragBoundsProvider = { [weak self] in
+            guard let self = self, self.placementMode == .attached else { return nil }
+            return self.currentAnchor?.anchorFrame
+        }
+        canvasView.onDragMoved = { [weak self] _ in
+            self?.isDragging = true
+        }
+        canvasView.onDragEnded = { [weak self] origin in
+            guard let self = self else { return }
+            self.isDragging = false
+            self.persistDraggedOrigin(origin)
+        }
+        canvasView.onDoubleClick = { [weak self] in
+            self?.activateTargetTerminal()
+        }
+        canvasView.onUrgentClick = { [weak self] in
+            self?.activateTargetTerminal()
+        }
+        canvasView.contextMenuProvider = { [weak self] in
+            self?.buildMenu() ?? NSMenu()
+        }
+        panel.contentView = canvasView
+        panel.ignoresMouseEvents = clickThrough
+        panel.applyPlacementMode(placementMode, forceFloating: !occlusionSync)
+    }
+
+    private func persistDraggedOrigin(_ origin: NSPoint) {
+        if placementMode == .attached, let anchor = currentAnchor {
+            let insetRight = max(8.0, Double(anchor.anchorFrame.maxX - (origin.x + panel.frame.width)))
+            let insetBottom = max(18.0, Double(origin.y - anchor.anchorFrame.minY))
+            anchorInsetRight = CGFloat(insetRight)
+            anchorInsetBottom = CGFloat(insetBottom)
+            tracker.resetTextDodgeSlot()
+            configStore.update { cfg in
+                cfg.anchorInsetRight = insetRight
+                cfg.anchorInsetBottom = insetBottom
+            }
+            if occlusionSync {
+                panel.order(.above, relativeTo: Int(anchor.windowID))
+            }
+        } else {
+            floatingOriginX = Double(origin.x)
+            floatingOriginY = Double(origin.y)
+            configStore.update { cfg in
+                cfg.floatingX = Double(origin.x)
+                cfg.floatingY = Double(origin.y)
+            }
+        }
+    }
+
+    private func resizePanelForThemeOrScale() {
+        let newSize = PixelCanvasView.preferredSize(for: currentTheme(), scale: scale.cgFloat)
+        var frame = panel.frame
+        frame.size = newSize
+        panel.setFrame(frame, display: true)
+        canvasView.pixelScale = scale.cgFloat
+        canvasView.theme = currentTheme()
+        canvasView.activeStage = resolvedStageNumber()
+        reconcileAll(forceOrder: true)
+    }
+
+    private func setupWorkspaceObserver() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(frontmostAppChanged(_:)),
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+    }
+
+    @objc private func frontmostAppChanged(_ notification: Notification) {
+        tracker.triggerImmediateRefresh()
+        reconcileAll(forceOrder: true)
+    }
+
+    private func setupStateWatcher() {
+        watcher.onUpdate = { [weak self] sessions, fallback in
+            guard let self = self else { return }
+            self.allLiveSessions = sessions
+            self.fallbackEvent = fallback
+            self.tracker.triggerImmediateRefresh()
+            self.reconcileAll(forceOrder: false)
+        }
+        watcher.onProfileUpdate = { [weak self] prof in
+            guard let self = self else { return }
+            self.handleProfileUpdate(prof)
+        }
+        watcher.start()
+    }
+
+    private func handleProfileUpdate(_ prof: GrowthProfile) {
+        let firstLoad = (growthProfile == nil)
+        growthProfile = prof
+
+        if firstLoad {
+            lastCelebratedEvolutionAt = prof.lastEvolution?.at
+            lastCelebratedAchievementAt = prof.lastAchievement?.at
+        } else {
+            if let evo = prof.lastEvolution, let ts = evo.at,
+               ts > launchedAt, ts != lastCelebratedEvolutionAt {
+                lastCelebratedEvolutionAt = ts
+                let fromS = evo.fromStage ?? 1
+                let toS = evo.toStage ?? 2
+                let label = evo.stageName ?? "Stage \(toS)"
+                let lv = evo.level ?? currentSpeciesProgress().level
+                startEvolutionFlash(from: fromS, to: toS, toast: "★ 进化！\(label) (Lv.\(lv))")
+            } else if let ach = prof.lastAchievement, let ts = ach.at,
+                      ts > launchedAt, ts != lastCelebratedAchievementAt {
+                lastCelebratedAchievementAt = ts
+                let title = ach.title ?? ach.id ?? "New"
+                let xp = ach.rewardXP ?? 0
+                showToast("🏆 \(title) (+\(xp) XP)", accent: NSColor(hex: "#FFD166")!, duration: 4.5)
+            }
+        }
+
+        if !isPlayingEvolution {
+            canvasView?.activeStage = resolvedStageNumber()
+        }
+        reconcileAll(forceOrder: false)
+    }
+
+    private func startEvolutionFlash(from: Int, to: Int, toast: String) {
+        evoAnimTimer?.invalidate()
+        isPlayingEvolution = true
+        evoFromStage = from
+        evoToStage = to
+        evoAnimStep = 0
+        showToast(toast, accent: NSColor(hex: "#FFD166")!, duration: 5.0)
+
+        let timer = Timer(timeInterval: 0.14, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.stepEvolutionFlash()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        evoAnimTimer = timer
+    }
+
+    private func stepEvolutionFlash() {
+        evoAnimStep += 1
+        if evoAnimStep >= 20 {
+            evoAnimTimer?.invalidate()
+            evoAnimTimer = nil
+            isPlayingEvolution = false
+            canvasView.flashSilhouette = false
+            canvasView.activeStage = resolvedStageNumber()
+            reconcileAll(forceOrder: false)
+            return
+        }
+        // Alternating white-silhouette pulse accelerating into the evolved form.
+        let isWhiteFlash = (evoAnimStep % 2 == 1)
+        canvasView.flashSilhouette = isWhiteFlash
+        if !isWhiteFlash {
+            let showNew = (evoAnimStep > 12) || (evoAnimStep % 4 == 0)
+            canvasView.activeStage = showNew ? evoToStage : evoFromStage
+        }
+    }
+
+    private func showToast(_ text: String, accent: NSColor, duration: TimeInterval) {
+        toastClearTimer?.invalidate()
+        canvasView.toastText = text
+        canvasView.toastAccent = accent
+        let timer = Timer(timeInterval: duration, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.canvasView.toastText = nil
+                self?.canvasView.toastAccent = nil
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        toastClearTimer = timer
+    }
+
+    private func setupWindowTracker() {
+        tracker.sessionsProvider = { [weak self] in
+            guard let self = self else { return ([], nil) }
+            return (self.allLiveSessions, self.fallbackEvent)
+        }
+        tracker.petSizeProvider = { [weak self] in
+            self?.panel.frame.size ?? CGSize(width: 168, height: 122)
+        }
+        tracker.preferredBottomInsetProvider = { [weak self] in
+            self?.anchorInsetBottom ?? 78
+        }
+        tracker.textAvoidanceEnabled = textAvoidance
+        tracker.allowPreviewAnchor = demoMode || manualOverrideState != nil || previewStageOverride != nil
+        tracker.onTargetChanged = { [weak self] target in
+            guard let self = self else { return }
+            let winChanged = (self.currentAnchor?.windowID != target?.windowID)
+            self.currentAnchor = target
+            self.reconcileAll(forceOrder: winChanged)
+        }
+        tracker.onStatusChanged = { [weak self] _ in
+            self?.rebuildStatusMenu()
+        }
+        tracker.onTextAvoidanceChanged = { [weak self] decision in
+            guard let self = self else { return }
+            let changed = (self.activeTextDodge != decision)
+            self.activeTextDodge = decision
+            if changed {
+                self.reconcileAll(forceOrder: false, animateSlotGlide: true)
+            }
+        }
+        tracker.start()
+    }
+
+    private func anyLiveUrgentSession() -> StateEvent? {
+        let now = Date()
+        for ev in allLiveSessions {
+            let (st, stale) = ev.effectiveState(now: now)
+            if !stale && st.isUrgent {
+                return ev
+            }
+        }
+        if let fb = fallbackEvent {
+            let (st, stale) = fb.effectiveState(now: now)
+            if !stale && st.isUrgent {
+                return fb
+            }
+        }
+        return nil
+    }
+
+    private func currentCaption() -> String {
+        let lv = currentSpeciesProgress().level
+        if demoMode {
+            return "\(displayedState.icon) demo · \(displayedState.shortLabel)"
+        }
+        if let manual = manualOverrideState {
+            return "\(manual.icon) preview · \(manual.shortLabel)"
+        }
+        if let previewStage = previewStageOverride, let th = currentTheme() {
+            let stObj = th.stageObj(for: previewStage)
+            return "★ \(stObj.dexTag) \(stObj.title.isEmpty ? stObj.name : stObj.title)"
+        }
+        if let ev = activeEvent {
+            return ev.caption(effectiveState: displayedState, isStale: displayedStale, levelTag: "Lv.\(lv)")
+        }
+        return "\(displayedState.icon) \(displayedState.shortLabel) · Lv.\(lv)"
+    }
+
+    private func reconcileAll(forceOrder: Bool, animateSlotGlide: Bool = false) {
+        guard panel != nil else { return }
+
+        let now = Date()
+        let urgentOverlayEvent: StateEvent? = (placementMode == .attached && popOutUrgent) ? anyLiveUrgentSession() : nil
+
+        let resolvedEvent: StateEvent?
+        if placementMode == .attached {
+            if let matched = currentAnchor?.matchedSession {
+                resolvedEvent = matched
+            } else if let urgent = urgentOverlayEvent {
+                resolvedEvent = urgent
+            } else if !terminalOnly {
+                resolvedEvent = allLiveSessions.first ?? fallbackEvent
+            } else {
+                resolvedEvent = nil
+            }
+        } else {
+            resolvedEvent = allLiveSessions.first ?? fallbackEvent
+        }
+        activeEvent = resolvedEvent
+
+        let nextState: BuddyState
+        let nextStale: Bool
+        if demoMode {
+            let states = BuddyState.allCases
+            nextState = states[demoIndex % states.count]
+            nextStale = false
+        } else if let manual = manualOverrideState {
+            nextState = manual
+            nextStale = false
+        } else if let ev = resolvedEvent {
+            (nextState, nextStale) = ev.effectiveState(now: now)
+        } else {
+            nextState = .idle
+            nextStale = false
+        }
+
+        let stateChanged = (nextState != displayedState)
+        displayedState = nextState
+        displayedStale = nextStale
+        if stateChanged {
+            frameIndex = 0
+        }
+
+        if !isPlayingEvolution {
+            canvasView.activeStage = resolvedStageNumber()
+        }
+        canvasView.effectiveState = displayedState
+        canvasView.caption = currentCaption()
+        canvasView.frameIndex = frameIndex
+        updateMenuBarIcon()
+
+        if manuallyHidden {
+            hidePanel()
+            rebuildStatusMenu()
+            return
+        }
+
+        if placementMode == .floating {
+            panel.applyPlacementMode(.floating, forceFloating: true)
+            panel.ignoresMouseEvents = clickThrough
+            if !panel.isVisible {
+                panel.restoreFloatingOriginOrDefault(savedX: floatingOriginX, savedY: floatingOriginY)
+                panel.alphaValue = 1.0
+                panel.orderFrontRegardless()
+            } else {
+                panel.alphaValue = 1.0
+            }
+            lastOrderedRelativeTo = 0
+            rescheduleAnimationTimer(visible: true)
+            rebuildStatusMenu()
+            return
+        }
+
+        // Attached Mode
+        if let anchor = currentAnchor {
+            let minW = panel.frame.width + 160
+            let minH = panel.frame.height + 90
+            let fitsInsideAnchor = anchor.anchorFrame.width >= minW && anchor.anchorFrame.height >= minH
+
+            if !fitsInsideAnchor {
+                hidePanel()
+                rebuildStatusMenu()
+                return
+            }
+
+            let shouldFloatAbove = !occlusionSync || (popOutUrgent && displayedState.isUrgent && anchor.isOccludedAtDefaultCorner)
+            panel.applyPlacementMode(.attached, forceFloating: shouldFloatAbove)
+
+            let dodge = (textAvoidance && anchor.isITerm) ? activeTextDodge : nil
+            let effectiveBottomInset = dodge?.insetBottom ?? anchorInsetBottom
+            let ghostFade = (dodge?.ghostFade == true) && !displayedState.isUrgent && !isPlayingEvolution
+
+            // Ghost-fade mode temporarily enables click-through so underlying text stays selectable.
+            panel.ignoresMouseEvents = clickThrough || ghostFade
+
+            if !isDragging {
+                let targetOrigin = panel.anchoredOrigin(
+                    inside: anchor.anchorFrame,
+                    insetRight: anchorInsetRight,
+                    insetBottom: effectiveBottomInset
+                )
+                if panel.frame.origin != targetOrigin {
+                    if animateSlotGlide && panel.isVisible {
+                        NSAnimationContext.runAnimationGroup { ctx in
+                            ctx.duration = 0.22
+                            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                            panel.animator().setFrameOrigin(targetOrigin)
+                        }
+                    } else {
+                        panel.setFrameOrigin(targetOrigin)
+                    }
+                }
+            }
+
+            let desiredAlpha: CGFloat = ghostFade ? 0.18 : 1.0
+            if abs(panel.alphaValue - desiredAlpha) > 0.02 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.20
+                    panel.animator().alphaValue = desiredAlpha
+                }
+            } else {
+                panel.alphaValue = desiredAlpha
+            }
+
+            if shouldFloatAbove {
+                panel.orderFrontRegardless()
+                lastOrderedRelativeTo = 0
+            } else if !panel.isVisible || forceOrder || anchor.needsZOrderSync || lastOrderedRelativeTo != anchor.windowID {
+                panel.order(.above, relativeTo: Int(anchor.windowID))
+                lastOrderedRelativeTo = anchor.windowID
+            }
+            rescheduleAnimationTimer(visible: true)
+        } else if !terminalOnly {
+            // Non-terminal fallback when terminal_only=false: stay floating on screen.
+            panel.applyPlacementMode(.floating, forceFloating: true)
+            panel.ignoresMouseEvents = clickThrough
+            if !panel.isVisible || lastOrderedRelativeTo != 0 {
+                panel.restoreFloatingOriginOrDefault(savedX: floatingOriginX, savedY: floatingOriginY)
+                panel.alphaValue = 1.0
+                panel.orderFrontRegardless()
+            } else {
+                panel.alphaValue = 1.0
+            }
+            lastOrderedRelativeTo = 0
+            rescheduleAnimationTimer(visible: true)
+        } else if urgentOverlayEvent != nil {
+            panel.applyPlacementMode(.floating, forceFloating: true)
+            panel.ignoresMouseEvents = clickThrough
+            if !panel.isVisible {
+                panel.setFrameOrigin(panel.position(at: .bottomRight))
+                panel.alphaValue = 1.0
+                panel.orderFrontRegardless()
+            }
+            lastOrderedRelativeTo = 0
+            rescheduleAnimationTimer(visible: true)
+        } else {
+            hidePanel()
+        }
+
+        rebuildStatusMenu()
+    }
+
+    private func hidePanel() {
+        if panel.isVisible {
+            panel.orderOut(nil)
+        }
+        lastOrderedRelativeTo = 0
+        rescheduleAnimationTimer(visible: false)
+    }
+
+    private func rescheduleAnimationTimer(visible: Bool) {
+        if !visible || speed == .off {
+            animTimer?.invalidate()
+            animTimer = nil
+            if speed == .off {
+                frameIndex = 0
+                canvasView?.frameIndex = 0
+            }
+            return
+        }
+        let anim = currentTheme()?.animation(for: displayedState, stage: resolvedStageNumber())
+        let baseFPS = anim?.fps ?? displayedState.defaultFPS
+        let effectiveFPS = max(0.5, min(24.0, baseFPS * speed.multiplier))
+        let desiredInterval = 1.0 / effectiveFPS
+
+        if let existing = animTimer, abs(existing.timeInterval - desiredInterval) < 0.01 {
+            return
+        }
+        animTimer?.invalidate()
+        let timer = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.advanceFrame()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        animTimer = timer
+    }
+
+    private func advanceFrame() {
+        guard let anim = currentTheme()?.animation(for: displayedState, stage: resolvedStageNumber()),
+              !anim.frames.isEmpty else { return }
+        frameIndex = (frameIndex + 1) % anim.frames.count
+        canvasView.frameIndex = frameIndex
+    }
+
+    private func activateTargetTerminal() {
+        if let pid = currentAnchor?.ownerPID,
+           let app = NSRunningApplication(processIdentifier: pid) {
+            app.activate()
+            return
+        }
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecode.iterm2").first {
+            app.activate()
+        }
+    }
+
+    private func rebuildStatusMenu() {
+        statusItem?.menu = buildMenu()
+    }
+
+    private func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+        let sp = currentSpeciesProgress()
+        let theme = currentTheme()
+        let stageObj = theme?.stageObj(for: resolvedStageNumber())
+        let (bar, pct) = GrowthProfile.progressBar(xp: sp.xp, level: sp.level)
+
+        // 1. Growth header
+        let stageTitle = stageObj?.fullLabel ?? activeThemeName
+        let dexPrefix = stageObj?.dexTag ?? ""
+        let elemLabel = ElementCatalog.label(theme?.element ?? "")
+        let growthHeader = NSMenuItem(
+            title: "★ \(dexPrefix) Lv.\(sp.level) \(stageTitle) [\(elemLabel)] · [\(bar)] \(pct)%",
+            action: nil,
+            keyEquivalent: ""
+        )
+        growthHeader.isEnabled = false
+        menu.addItem(growthHeader)
+
+        // 2. Live anchor status
+        let statusLine: String
+        if let anchor = currentAnchor, activeEvent != nil || demoMode || manualOverrideState != nil || previewStageOverride != nil {
+            var line = "\(currentCaption()) · 贴附 \(anchor.ownerName)"
+            if activeTextDodge?.ghostFade == true {
+                line += " (避让淡出)"
+            }
+            statusLine = line
+        } else if placementMode == .attached && terminalOnly {
+            let count = allLiveSessions.count
+            statusLine = count > 0
+                ? "○ 当前窗口/Tab 未开启 Agent CLI（后台存活 \(count) 个会话）"
+                : "○ 等待 Agent CLI 启动..."
+        } else {
+            statusLine = currentCaption()
+        }
+        let statusItemRow = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
+        statusItemRow.isEnabled = false
+        menu.addItem(statusItemRow)
+
+        if tracker.itermStatus == .denied {
+            let warn = NSMenuItem(title: "⚠ iTerm2 Tab 识别未授权（点此重试）", action: #selector(retryITermPermission), keyEquivalent: "")
+            warn.target = self
+            menu.addItem(warn)
+        }
+        menu.addItem(.separator())
+
+        // 3. Atlas & Achievements Submenu
+        let atlasMenuRoot = NSMenuItem(title: "图鉴与成长 / Atlas", action: nil, keyEquivalent: "")
+        let atlasMenu = NSMenu()
+
+        let turns = growthProfile?.totalTurns ?? 0
+        let tools = growthProfile?.totalTools ?? 0
+        let subs = growthProfile?.totalSubagentRuns ?? 0
+        let streak = growthProfile?.streakDays ?? 0
+        let statsRow = NSMenuItem(title: "轮次 \(turns) · 工具 \(tools) · 协作 \(subs) · 连击 \(streak) 天", action: nil, keyEquivalent: "")
+        statsRow.isEnabled = false
+        atlasMenu.addItem(statsRow)
+
+        let lockItem = NSMenuItem(title: "定形锁 / Lock（暂不进化）", action: #selector(toggleFormLock), keyEquivalent: "")
+        lockItem.target = self
+        lockItem.state = sp.isLocked ? .on : .off
+        atlasMenu.addItem(lockItem)
+
+        let evoDemoItem = NSMenuItem(title: "✨ 演示进化闪光演出 / Preview Evolution", action: #selector(triggerDemoEvolutionFlash), keyEquivalent: "")
+        evoDemoItem.target = self
+        atlasMenu.addItem(evoDemoItem)
+        atlasMenu.addItem(.separator())
+
+        let totalForms = themes.reduce(0) { $0 + $1.stages.count }
+        let unlockedForms = themes.reduce(0) { acc, th in
+            let prog = growthProfile?.progress(for: th.name)
+            return acc + th.stages.filter { prog?.hasUnlocked(stage: $0.stage) ?? ($0.stage == 1) }.count
+        }
+        let atlasHeader = NSMenuItem(title: "图鉴收集 / Atlas：\(unlockedForms) / \(totalForms) 形态已解锁（点击切换/预览）", action: nil, keyEquivalent: "")
+        atlasHeader.isEnabled = false
+        atlasMenu.addItem(atlasHeader)
+
+        for th in themes {
+            let prog = growthProfile?.progress(for: th.name)
+            let thElem = ElementCatalog.label(th.element)
+            for st in th.stages {
+                let unlocked = prog?.hasUnlocked(stage: st.stage) ?? (st.stage == 1)
+                let mark = unlocked ? "★" : "🔒"
+                let req = unlocked ? "已解锁" : "Lv.\(st.minLevel)解锁 · 预览"
+                let mi = NSMenuItem(
+                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)]",
+                    action: #selector(selectAtlasForm(_:)),
+                    keyEquivalent: ""
+                )
+                mi.target = self
+                mi.representedObject = "\(th.name):\(st.stage):\(unlocked ? "1" : "0")"
+                let isCurrent = (th.name == activeThemeName && resolvedStageNumber() == st.stage)
+                mi.state = isCurrent ? .on : .off
+                atlasMenu.addItem(mi)
+            }
+        }
+        atlasMenu.addItem(.separator())
+
+        let unlockedAchMap = growthProfile?.achievements ?? [:]
+        let achRoot = NSMenuItem(title: "成就清单 / Achievements (\(unlockedAchMap.count) / \(AchievementCatalog.all.count))", action: nil, keyEquivalent: "")
+        let achMenu = NSMenu()
+        for a in AchievementCatalog.all {
+            let got = unlockedAchMap[a.id] != nil
+            let prefix = got ? "🏆" : "○"
+            let mi = NSMenuItem(title: "\(prefix) \(a.title) (\(a.name))  +\(a.rewardXP) XP", action: nil, keyEquivalent: "")
+            mi.isEnabled = false
+            achMenu.addItem(mi)
+        }
+        achRoot.submenu = achMenu
+        atlasMenu.addItem(achRoot)
+
+        atlasMenuRoot.submenu = atlasMenu
+        menu.addItem(atlasMenuRoot)
+
+        // 4. Placement mode & dock presets
+        let modeItem = NSMenuItem(title: "显示模式 / Placement", action: nil, keyEquivalent: "")
+        let modeMenu = NSMenu()
+        for pm in PlacementMode.allCases {
+            let mi = NSMenuItem(title: pm.title, action: #selector(selectPlacementMode(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = pm.rawValue
+            mi.state = (pm == placementMode) ? .on : .off
+            modeMenu.addItem(mi)
+        }
+        modeItem.submenu = modeMenu
+        menu.addItem(modeItem)
+
+        let posItem = NSMenuItem(title: placementMode == .attached ? "窗口内贴附位置 / Dock" : "快速移位 / Corner", action: nil, keyEquivalent: "")
+        let posMenu = NSMenu()
+        if placementMode == .attached {
+            for preset in WindowDockPreset.allCases {
+                let mi = NSMenuItem(title: preset.title, action: #selector(selectWindowDockPreset(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = preset.rawValue
+                posMenu.addItem(mi)
+            }
+        } else {
+            for corner in ScreenCorner.allCases {
+                let mi = NSMenuItem(title: corner.title, action: #selector(snapCorner(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = corner.rawValue
+                posMenu.addItem(mi)
+            }
+        }
+        posItem.submenu = posMenu
+        menu.addItem(posItem)
+
+        // 5. Species / Size / Speed
+        let themeItem = NSMenuItem(title: "物种 / Species", action: nil, keyEquivalent: "")
+        let themeMenu = NSMenu()
+        for t in themes {
+            let suffix = t.isCustom ? " [自定义包]" : ""
+            let prog = growthProfile?.progress(for: t.name)
+            let lvStr = "Lv.\(prog?.level ?? 1)"
+            let mi = NSMenuItem(
+                title: "\(t.displayName) (\(t.name) · \(ElementCatalog.label(t.element)) · \(lvStr))\(suffix)",
+                action: #selector(selectTheme(_:)),
+                keyEquivalent: ""
+            )
+            mi.target = self
+            mi.representedObject = t.name
+            mi.state = (t.name == activeThemeName) ? .on : .off
+            themeMenu.addItem(mi)
+        }
+        themeMenu.addItem(.separator())
+        let reloadThemes = NSMenuItem(title: "重新加载本地 JSON 图鉴包 / Reload Packs", action: #selector(reloadCustomThemes), keyEquivalent: "r")
+        reloadThemes.target = self
+        themeMenu.addItem(reloadThemes)
+        themeItem.submenu = themeMenu
+        menu.addItem(themeItem)
+
+        let sizeItem = NSMenuItem(title: "尺寸 / Size", action: nil, keyEquivalent: "")
+        let sizeMenu = NSMenu()
+        for sc in SpriteScale.allCases {
+            let mi = NSMenuItem(title: sc.title, action: #selector(selectScale(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.tag = sc.rawValue
+            mi.state = (sc == scale) ? .on : .off
+            sizeMenu.addItem(mi)
+        }
+        sizeItem.submenu = sizeMenu
+        menu.addItem(sizeItem)
+
+        let speedItem = NSMenuItem(title: "动画速度 / Speed", action: nil, keyEquivalent: "")
+        let speedMenu = NSMenu()
+        for spMode in SpeedMode.allCases {
+            let mi = NSMenuItem(title: spMode.title, action: #selector(selectSpeed(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = spMode.rawValue
+            mi.state = (spMode == speed) ? .on : .off
+            speedMenu.addItem(mi)
+        }
+        speedItem.submenu = speedMenu
+        menu.addItem(speedItem)
+
+        menu.addItem(.separator())
+
+        // 6. Unified behavior switches (2-way synced with ~/.config/nyxo/config.json)
+        let termOnlyItem = NSMenuItem(title: "仅在终端窗口显示 / Terminal Only", action: #selector(toggleTerminalOnly), keyEquivalent: "")
+        termOnlyItem.target = self
+        termOnlyItem.state = terminalOnly ? .on : .off
+        menu.addItem(termOnlyItem)
+
+        let occSyncItem = NSMenuItem(title: "智能遮挡层次同步 / Occlusion Sync", action: #selector(toggleOcclusionSync), keyEquivalent: "")
+        occSyncItem.target = self
+        occSyncItem.state = occlusionSync ? .on : .off
+        menu.addItem(occSyncItem)
+
+        let dodgeItem = NSMenuItem(title: "智能避让终端文字 / Avoid Text (iTerm2)", action: #selector(toggleTextAvoidance), keyEquivalent: "")
+        dodgeItem.target = self
+        dodgeItem.state = textAvoidance ? .on : .off
+        menu.addItem(dodgeItem)
+
+        let clickThroughItem = NSMenuItem(title: "常驻点击穿透 / Click-Through", action: #selector(toggleClickThrough), keyEquivalent: "")
+        clickThroughItem.target = self
+        clickThroughItem.state = clickThrough ? .on : .off
+        menu.addItem(clickThroughItem)
+
+        let popOutItem = NSMenuItem(title: "审批/报错突破遮挡提醒 / Pop-Out Urgent", action: #selector(togglePopOutUrgent), keyEquivalent: "")
+        popOutItem.target = self
+        popOutItem.state = popOutUrgent ? .on : .off
+        menu.addItem(popOutItem)
+
+        let pillItem = NSMenuItem(title: "常驻底部状态胶囊 / Always Show Pill", action: #selector(toggleAlwaysShowPill), keyEquivalent: "")
+        pillItem.target = self
+        pillItem.state = alwaysShowPill ? .on : .off
+        menu.addItem(pillItem)
+
+        menu.addItem(.separator())
+
+        // 7. Preview / Demo submenu
+        let previewItem = NSMenuItem(title: "预览状态 / Preview", action: nil, keyEquivalent: "")
+        let previewMenu = NSMenu()
+        let demoItem = NSMenuItem(title: "演示循环模式 / Demo Loop", action: #selector(toggleDemoMode), keyEquivalent: "")
+        demoItem.target = self
+        demoItem.state = demoMode ? .on : .off
+        previewMenu.addItem(demoItem)
+        previewMenu.addItem(.separator())
+        let liveItem = NSMenuItem(title: "● 恢复跟随真实会话与等级 / Follow Live", action: #selector(clearPreviewState), keyEquivalent: "")
+        liveItem.target = self
+        liveItem.state = (!demoMode && manualOverrideState == nil && previewStageOverride == nil) ? .on : .off
+        previewMenu.addItem(liveItem)
+        for st in BuddyState.allCases {
+            let mi = NSMenuItem(title: st.menuTitle, action: #selector(selectPreviewState(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = st.rawValue
+            mi.state = (!demoMode && manualOverrideState == st) ? .on : .off
+            previewMenu.addItem(mi)
+        }
+        previewItem.submenu = previewMenu
+        menu.addItem(previewItem)
+
+        menu.addItem(.separator())
+
+        let hideItem = NSMenuItem(title: manuallyHidden ? "显示 Nyxo / Show" : "暂时隐藏 / Hide", action: #selector(toggleHidden), keyEquivalent: "h")
+        hideItem.target = self
+        menu.addItem(hideItem)
+
+        let quitItem = NSMenuItem(title: "退出 Nyxo (v0.1.0-m1)", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        return menu
+    }
+
+    // MARK: - Actions
+
+    @objc private func retryITermPermission() {
+        tracker.retryITermAutomation()
+    }
+
+    @objc private func toggleFormLock() {
+        let sp = currentSpeciesProgress()
+        watcher.patchProfilePreferences(speciesKey: sp.species, locked: !sp.isLocked)
+    }
+
+    @objc private func triggerDemoEvolutionFlash() {
+        guard let th = currentTheme(), th.stages.count >= 2 else { return }
+        let cur = resolvedStageNumber()
+        let next = (cur < th.stages.count) ? (cur + 1) : 1
+        let stObj = th.stageObj(for: next)
+        previewStageOverride = next
+        tracker.allowPreviewAnchor = true
+        startEvolutionFlash(from: cur, to: next, toast: "★ 预览进化：\(stObj.fullLabel)")
+    }
+
+    @objc private func selectAtlasForm(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        let parts = raw.split(separator: ":")
+        guard parts.count == 3, let stageNum = Int(parts[1]) else { return }
+        let species = String(parts[0])
+        let unlocked = (parts[2] == "1")
+
+        activeThemeName = species
+        configStore.update { $0.activeSpecies = species }
+        if unlocked {
+            previewStageOverride = nil
+            watcher.patchProfilePreferences(activeSpecies: species, speciesKey: species, displayStageOverride: stageNum)
+            tracker.allowPreviewAnchor = demoMode || manualOverrideState != nil
+        } else {
+            previewStageOverride = stageNum
+            tracker.allowPreviewAnchor = true
+        }
+        frameIndex = 0
+        resizePanelForThemeOrScale()
+    }
+
+    @objc private func selectPlacementMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let pm = PlacementMode(rawValue: raw) else { return }
+        configStore.update { $0.placement = pm.rawValue }
+    }
+
+    @objc private func selectWindowDockPreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let preset = WindowDockPreset(rawValue: raw) else { return }
+        let nextRight = 24.0
+        let nextBottom: Double
+        if let anchor = currentAnchor {
+            switch preset {
+            case .bottomRight:
+                nextBottom = 78.0
+            case .middleRight:
+                nextBottom = Double(max(48, (anchor.anchorFrame.height - panel.frame.height) / 2.0))
+            case .topRight:
+                nextBottom = Double(max(48, anchor.anchorFrame.height - panel.frame.height - 56))
+            }
+        } else {
+            nextBottom = 78.0
+        }
+        tracker.resetTextDodgeSlot()
+        configStore.update { cfg in
+            cfg.anchorInsetRight = nextRight
+            cfg.anchorInsetBottom = nextBottom
+        }
+    }
+
+    @objc private func selectTheme(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        previewStageOverride = nil
+        watcher.patchProfilePreferences(activeSpecies: name)
+        configStore.update { $0.activeSpecies = name }
+    }
+
+    @objc private func reloadCustomThemes() {
+        themes = ThemeStore.loadAll()
+        if currentTheme() == nil, let first = themes.first {
+            activeThemeName = first.name
+        }
+        resizePanelForThemeOrScale()
+    }
+
+    @objc private func selectScale(_ sender: NSMenuItem) {
+        guard let sc = SpriteScale(rawValue: sender.tag) else { return }
+        configStore.update { $0.scale = sc.configKey }
+    }
+
+    @objc private func selectSpeed(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let sp = SpeedMode(rawValue: raw) else { return }
+        configStore.update { $0.speed = sp.rawValue }
+    }
+
+    @objc private func toggleTerminalOnly() {
+        configStore.update { $0.terminalOnly.toggle() }
+    }
+
+    @objc private func toggleOcclusionSync() {
+        configStore.update { $0.occlusionSync.toggle() }
+    }
+
+    @objc private func toggleTextAvoidance() {
+        configStore.update { $0.avoidText.toggle() }
+    }
+
+    @objc private func togglePopOutUrgent() {
+        configStore.update { $0.popOutUrgent.toggle() }
+    }
+
+    @objc private func toggleClickThrough() {
+        configStore.update { $0.clickThrough.toggle() }
+    }
+
+    @objc private func toggleAlwaysShowPill() {
+        configStore.update { $0.alwaysShowPill.toggle() }
+    }
+
+    @objc private func snapCorner(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let corner = ScreenCorner(rawValue: raw) else { return }
+        let pt = panel.position(at: corner)
+        panel.setFrameOrigin(pt)
+        configStore.update { cfg in
+            cfg.floatingX = Double(pt.x)
+            cfg.floatingY = Double(pt.y)
+        }
+    }
+
+    @objc private func toggleDemoMode() {
+        demoMode.toggle()
+        manualOverrideState = nil
+        demoTimer?.invalidate()
+        demoTimer = nil
+        tracker.allowPreviewAnchor = demoMode || previewStageOverride != nil
+        if demoMode {
+            demoIndex = 0
+            let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    self.demoIndex = (self.demoIndex + 1) % BuddyState.allCases.count
+                    self.reconcileAll(forceOrder: false)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            demoTimer = timer
+        }
+        tracker.triggerImmediateRefresh()
+        reconcileAll(forceOrder: true)
+    }
+
+    @objc private func clearPreviewState() {
+        demoMode = false
+        demoTimer?.invalidate()
+        demoTimer = nil
+        manualOverrideState = nil
+        previewStageOverride = nil
+        tracker.allowPreviewAnchor = false
+        tracker.triggerImmediateRefresh()
+        reconcileAll(forceOrder: true)
+    }
+
+    @objc private func selectPreviewState(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let st = BuddyState(rawValue: raw) else { return }
+        demoMode = false
+        demoTimer?.invalidate()
+        demoTimer = nil
+        manualOverrideState = st
+        tracker.allowPreviewAnchor = true
+        tracker.triggerImmediateRefresh()
+        reconcileAll(forceOrder: true)
+    }
+
+    @objc private func toggleHidden() {
+        manuallyHidden.toggle()
+        reconcileAll(forceOrder: true)
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+}
+
+@main
+@MainActor
+struct NyxoApp {
+    private static var delegate: AppDelegate?
+
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let d = AppDelegate()
+        delegate = d
+        app.delegate = d
+        app.run()
+    }
+}

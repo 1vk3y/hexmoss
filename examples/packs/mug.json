@@ -1,0 +1,110 @@
+{
+  "name": "mug",
+  "displayName": "Steaming Mug",
+  "description": "Warm ceramic coffee mug with gently curling steam — sample custom TrueColor pixel theme.",
+  "author": "community",
+  "renderMode": "pixel",
+  "width": 16,
+  "height": 7,
+  "palette": {
+    ".": "transparent",
+    "o": "#2A2B3D",
+    "c": "#E4DDD2",
+    "h": "#F5F0E6",
+    "d": "#B2A99C",
+    "k": "#6F432B",
+    "l": "#9B6242",
+    "s": "#94A3B8",
+    "w": "#F8FAFC",
+    "a": "#E07A5F",
+    "y": "#EAB844"
+  },
+  "states": {
+    "idle": {
+      "fps": 3,
+      "frames": [
+        {
+          "color": "muted",
+          "pixels": [
+            "................",
+            ".....s...s......",
+            "......s...s.....",
+            ".....s...s......",
+            "...ooooooooo....",
+            "..okllllllkko...",
+            "..ohccccccdcoo..",
+            "..ohccaaacdco.o.",
+            "..ohccaaacdco.o.",
+            "..ohccccccdcoo..",
+            "..odccccccddo...",
+            "...odddddddo....",
+            "....ooooooo.....",
+            "................"
+          ]
+        },
+        {
+          "color": "muted",
+          "pixels": [
+            "......s...s.....",
+            ".....s...s......",
+            "......s...s.....",
+            "................",
+            "...ooooooooo....",
+            "..okllllllkko...",
+            "..ohccccccdcoo..",
+            "..ohccaaacdco.o.",
+            "..ohccaaacdco.o.",
+            "..ohccccccdcoo..",
+            "..odccccccddo...",
+            "...odddddddo....",
+            "....ooooooo.....",
+            "................"
+          ]
+        }
+      ]
+    },
+    "working": {
+      "fps": 5,
+      "frames": [
+        {
+          "color": "accent",
+          "pixels": [
+            "....w..s..y.....",
+            ".....s..w.......",
+            "....s..s..s.....",
+            ".....w...s......",
+            "...ooooooooo....",
+            "..okllllllkko...",
+            "..ohccccccdcoo..",
+            "..ohccaaacdco.o.",
+            "..ohccaaacdco.o.",
+            "..ohccccccdcoo..",
+            "..odccccccddo...",
+            "...odddddddo....",
+            "....ooooooo.....",
+            "................"
+          ]
+        },
+        {
+          "color": "accent",
+          "pixels": [
+            ".....y..w..s....",
+            "....w..s........",
+            ".....s..w..s....",
+            "....s...s.......",
+            "...ooooooooo....",
+            "..okllllllkko...",
+            "..ohccccccdcoo..",
+            "..ohccaaacdco.o.",
+            "..ohccaaacdco.o.",
+            "..ohccccccdcoo..",
+            "..odccccccddo...",
+            "...odddddddo....",
+            "....ooooooo.....",
+            "................"
+          ]
+        }
+      ]
+    }
+  }
+}

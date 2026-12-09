@@ -1,0 +1,23 @@
+# Built binaries
+/nyxo
+macos/build/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+bin/
+
+# Test & coverage outputs
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# OS & editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

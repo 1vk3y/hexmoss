@@ -1,0 +1,714 @@
+package growth
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/1vk3y/nyxo/pkg/adapter"
+	"github.com/1vk3y/nyxo/pkg/sprite"
+)
+
+const (
+	ProfileVersion     = 1
+	MaxLevel           = 99
+	MaxProfileBytes    = 128 * 1024
+	EnvProfilePath     = "NYXO_PROFILE"
+	MinTurnDuration    = 5 * time.Second
+	ActivePulseGap     = 60 * time.Second
+	SubagentXPCooldown = 60 * time.Second
+)
+
+const (
+	XPTurnComplete    = 15
+	XPActivePulse     = 8
+	XPSubagentSynergy = 12
+	XPApprovalBond    = 10
+	XPErrorRecovery   = 12
+	XPDailyCheckIn    = 25
+)
+
+// XPForNextLevel returns the XP needed to advance from level to level+1.
+// Smooth quadratic progression: Lv.1->2 = 40 XP, Lv.9->10 = 200 XP (total 1,080 XP).
+func XPForNextLevel(level int) int {
+	if level < 1 {
+		level = 1
+	}
+	return 40 + (level-1)*20
+}
+
+// DefaultProfilePath resolves the persistent partner growth profile location,
+// defaulting to ~/.cache/nyxo/profile.json (adjacent to state.json).
+func DefaultProfilePath() string {
+	if env := strings.TrimSpace(os.Getenv(EnvProfilePath)); env != "" {
+		return env
+	}
+	return filepath.Join(filepath.Dir(adapter.DefaultStatePath()), "profile.json")
+}
+
+// ProfilePathForState derives the profile.json path adjacent to a given state.json path.
+func ProfilePathForState(statePath string) string {
+	if env := strings.TrimSpace(os.Getenv(EnvProfilePath)); env != "" {
+		return env
+	}
+	if strings.TrimSpace(statePath) == "" {
+		return DefaultProfilePath()
+	}
+	return filepath.Join(filepath.Dir(statePath), "profile.json")
+}
+
+// SpeciesProgress stores per-species growth and evolution state.
+type SpeciesProgress struct {
+	Species              string    `json:"species"`
+	Level                int       `json:"level"`
+	XP                   int       `json:"xp"`
+	TotalXP              int       `json:"total_xp"`
+	Stage                int       `json:"stage"`
+	UnlockedStages       []int     `json:"unlocked_stages"`
+	Locked               bool      `json:"locked,omitempty"`
+	DisplayStageOverride int       `json:"display_stage_override,omitempty"`
+	EvolvedAt            time.Time `json:"evolved_at,omitempty"`
+}
+
+// EffectiveDisplayStage returns the stage to visually render (honoring any
+// unlocked display override such as choosing Stage 1 while at Stage 3).
+func (sp *SpeciesProgress) EffectiveDisplayStage() int {
+	if sp == nil {
+		return 1
+	}
+	if sp.DisplayStageOverride > 0 && sp.HasUnlockedStage(sp.DisplayStageOverride) {
+		return sp.DisplayStageOverride
+	}
+	if sp.Stage < 1 {
+		return 1
+	}
+	return sp.Stage
+}
+
+// HasUnlockedStage reports whether stage has been unlocked for this species.
+func (sp *SpeciesProgress) HasUnlockedStage(stage int) bool {
+	if sp == nil {
+		return stage == 1
+	}
+	if stage == 1 {
+		return true
+	}
+	for _, s := range sp.UnlockedStages {
+		if s == stage {
+			return true
+		}
+	}
+	return false
+}
+
+func (sp *SpeciesProgress) unlockStage(stage int) {
+	if stage < 1 {
+		return
+	}
+	if !sp.HasUnlockedStage(stage) {
+		sp.UnlockedStages = append(sp.UnlockedStages, stage)
+		sort.Ints(sp.UnlockedStages)
+	}
+}
+
+// NoticeEvent records the latest evolution or achievement unlock for gentle,
+// non-intrusive visual celebration in terminal & macOS companions.
+type NoticeEvent struct {
+	Kind      string    `json:"kind"` // "evolution" | "achievement"
+	Species   string    `json:"species,omitempty"`
+	FromStage int       `json:"from_stage,omitempty"`
+	ToStage   int       `json:"to_stage,omitempty"`
+	StageName string    `json:"stage_name,omitempty"`
+	Level     int       `json:"level,omitempty"`
+	ID        string    `json:"id,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	RewardXP  int       `json:"reward_xp,omitempty"`
+	At        time.Time `json:"at"`
+}
+
+// SessionEdge tracks per-session state transitions to prevent heartbeat XP farming.
+type SessionEdge struct {
+	LastState        sprite.BuddyState `json:"last_state"`
+	LastLabel        string            `json:"last_label,omitempty"`
+	ActiveSince      time.Time         `json:"active_since,omitempty"`
+	LastPulseAt      time.Time         `json:"last_pulse_at,omitempty"`
+	LastSubagentXPAt time.Time         `json:"last_subagent_xp_at,omitempty"`
+	LastToolAt       time.Time         `json:"last_tool_at,omitempty"`
+	HadError         bool              `json:"had_error,omitempty"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+}
+
+// Profile persists trainer stats, per-species levels/evolutions, and achievements.
+type Profile struct {
+	Version              int                         `json:"version"`
+	ActiveSpecies        string                      `json:"active_species"`
+	Species              map[string]*SpeciesProgress `json:"species"`
+	Achievements         map[string]time.Time        `json:"achievements"`
+	TotalTurns           int                         `json:"total_turns"`
+	TotalTools           int                         `json:"total_tools"`
+	TotalSubagentRuns    int                         `json:"total_subagent_runs"`
+	MaxParallelSubagents int                         `json:"max_parallel_subagents"`
+	TotalApprovals       int                         `json:"total_approvals"`
+	TotalRecoveries      int                         `json:"total_recoveries"`
+	CLICounts            map[string]int              `json:"cli_counts"`
+	StreakDays           int                         `json:"streak_days"`
+	LastActiveDate       string                      `json:"last_active_date,omitempty"`
+	LastEvolution        *NoticeEvent                `json:"last_evolution,omitempty"`
+	LastAchievement      *NoticeEvent                `json:"last_achievement,omitempty"`
+	UpdatedAt            time.Time                   `json:"updated_at"`
+	SessionEdges         map[string]*SessionEdge     `json:"session_edges,omitempty"`
+}
+
+// NewProfile initializes a clean Level 1 trainer profile.
+func NewProfile() *Profile {
+	p := &Profile{
+		Version:       ProfileVersion,
+		ActiveSpecies: sprite.DefaultThemeName,
+		Species:       make(map[string]*SpeciesProgress),
+		Achievements:  make(map[string]time.Time),
+		CLICounts:     make(map[string]int),
+		SessionEdges:  make(map[string]*SessionEdge),
+	}
+	p.EnsureSpecies(sprite.DefaultThemeName)
+	return p
+}
+
+// EnsureSpecies returns (or initializes) the SpeciesProgress entry for name.
+func (p *Profile) EnsureSpecies(name string) *SpeciesProgress {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		key = sprite.DefaultThemeName
+	}
+	if p.Species == nil {
+		p.Species = make(map[string]*SpeciesProgress)
+	}
+	if sp, ok := p.Species[key]; ok && sp != nil {
+		if sp.Level < 1 {
+			sp.Level = 1
+		}
+		if sp.Stage < 1 {
+			sp.Stage = 1
+		}
+		if len(sp.UnlockedStages) == 0 {
+			sp.UnlockedStages = []int{1}
+		}
+		return sp
+	}
+	sp := &SpeciesProgress{
+		Species:        key,
+		Level:          1,
+		XP:             0,
+		TotalXP:        0,
+		Stage:          1,
+		UnlockedStages: []int{1},
+	}
+	p.Species[key] = sp
+	return sp
+}
+
+// HighestStageAcrossSpecies returns the highest evolution stage achieved on any species.
+func (p *Profile) HighestStageAcrossSpecies() int {
+	best := 1
+	for _, sp := range p.Species {
+		if sp == nil {
+			continue
+		}
+		if sp.Stage > best {
+			best = sp.Stage
+		}
+		for _, s := range sp.UnlockedStages {
+			if s > best {
+				best = s
+			}
+		}
+	}
+	return best
+}
+
+// RecordOutcome summarizes XP, level-ups, evolutions, and achievements granted by an event.
+type RecordOutcome struct {
+	XPGained        int
+	LeveledUp       bool
+	Evolved         bool
+	NewLevel        int
+	NewStage        int
+	NewAchievements []AchievementDef
+	TurnCompleted   bool
+	ProfileChanged  bool
+}
+
+// RecordEvent updates p using state-edge & cooldown-gated rules from a live CLI event.
+// High-frequency heartbeats (such as agy's 300ms title refreshes) do not farm XP.
+func RecordEvent(p *Profile, ev adapter.Event, theme *sprite.Theme, now time.Time) RecordOutcome {
+	var out RecordOutcome
+	if p == nil {
+		return out
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if p.Achievements == nil {
+		p.Achievements = make(map[string]time.Time)
+	}
+	if p.CLICounts == nil {
+		p.CLICounts = make(map[string]int)
+	}
+	if p.SessionEdges == nil {
+		p.SessionEdges = make(map[string]*SessionEdge)
+	}
+
+	speciesName := p.ActiveSpecies
+	if strings.TrimSpace(speciesName) == "" {
+		speciesName = sprite.DefaultThemeName
+		p.ActiveSpecies = speciesName
+	}
+	if theme != nil && theme.Name != "" {
+		speciesName = theme.Name
+		p.ActiveSpecies = speciesName
+	}
+	sp := p.EnsureSpecies(speciesName)
+
+	// 1. Daily check-in & streak tracking (once per local date on any active event).
+	earnedXP := 0
+	if ev.State != sprite.StateIdle {
+		today := now.Local().Format("2006-01-02")
+		if p.LastActiveDate != today {
+			if p.LastActiveDate != "" {
+				yesterday := now.Local().AddDate(0, 0, -1).Format("2006-01-02")
+				if p.LastActiveDate == yesterday {
+					p.StreakDays++
+				} else {
+					p.StreakDays = 1
+				}
+			} else {
+				p.StreakDays = 1
+			}
+			p.LastActiveDate = today
+			earnedXP += XPDailyCheckIn
+			out.ProfileChanged = true
+		}
+	}
+
+	// 2. Per-session edge detection.
+	edgeKey := adapter.SessionFileKey(ev)
+	if edgeKey == "" {
+		edgeKey = string(ev.Source)
+	}
+	if edgeKey == "" {
+		edgeKey = "default"
+	}
+	edge, existed := p.SessionEdges[edgeKey]
+	if !existed || edge == nil {
+		edge = &SessionEdge{LastState: sprite.StateIdle}
+		p.SessionEdges[edgeKey] = edge
+	}
+
+	prevState := edge.LastState
+	newState := ev.State
+
+	// Approval bond: responding to waiting_approval -> working/subagents.
+	if prevState == sprite.StateWaitingApproval && (newState == sprite.StateWorking || newState == sprite.StateSubagentsRunning) {
+		p.TotalApprovals++
+		earnedXP += XPApprovalBond
+		out.ProfileChanged = true
+	}
+
+	// Subagent synergy: entering subagents_running with cooldown.
+	if newState == sprite.StateSubagentsRunning {
+		if ev.SubagentCount > p.MaxParallelSubagents {
+			p.MaxParallelSubagents = ev.SubagentCount
+			out.ProfileChanged = true
+		}
+		if prevState != sprite.StateSubagentsRunning && (edge.LastSubagentXPAt.IsZero() || now.Sub(edge.LastSubagentXPAt) >= SubagentXPCooldown) {
+			p.TotalSubagentRuns++
+			edge.LastSubagentXPAt = now
+			earnedXP += XPSubagentSynergy
+			out.ProfileChanged = true
+		}
+	}
+
+	// Track active span start and error flag.
+	if newState == sprite.StateError {
+		edge.HadError = true
+	}
+	if newState == sprite.StateWorking || newState == sprite.StateSubagentsRunning {
+		if edge.ActiveSince.IsZero() || prevState == sprite.StateIdle {
+			edge.ActiveSince = now
+		}
+		// Count distinct tool executions (ignoring generic "working"/"thinking" labels).
+		lbl := strings.ToLower(strings.TrimSpace(ev.Label))
+		if lbl != "" && lbl != "working" && lbl != "thinking" && lbl != "approve?" && lbl != "error" {
+			if lbl != edge.LastLabel || edge.LastToolAt.IsZero() || now.Sub(edge.LastToolAt) >= 5*time.Second {
+				p.TotalTools++
+				edge.LastLabel = lbl
+				edge.LastToolAt = now
+				out.ProfileChanged = true
+			}
+		}
+		// Active coding pulse: capped at once per 60s.
+		if !edge.ActiveSince.IsZero() && now.Sub(edge.ActiveSince) >= ActivePulseGap &&
+			(edge.LastPulseAt.IsZero() || now.Sub(edge.LastPulseAt) >= ActivePulseGap) {
+			edge.LastPulseAt = now
+			earnedXP += XPActivePulse
+			out.ProfileChanged = true
+		}
+	}
+
+	// Turn completion: active -> idle after at least MinTurnDuration.
+	if newState == sprite.StateIdle && (prevState == sprite.StateWorking || prevState == sprite.StateSubagentsRunning) {
+		if !edge.ActiveSince.IsZero() && now.Sub(edge.ActiveSince) >= MinTurnDuration {
+			p.TotalTurns++
+			out.TurnCompleted = true
+			earnedXP += XPTurnComplete
+			if ev.Source != "" && ev.Source != adapter.SourceGeneric {
+				p.CLICounts[string(ev.Source)]++
+			}
+			if edge.HadError {
+				p.TotalRecoveries++
+				earnedXP += XPErrorRecovery
+				edge.HadError = false
+			}
+			out.ProfileChanged = true
+		}
+		edge.ActiveSince = time.Time{}
+		edge.LastLabel = ""
+	}
+
+	if edge.LastState != newState {
+		edge.LastState = newState
+		out.ProfileChanged = true
+	}
+	edge.UpdatedAt = now.UTC()
+	pruneSessionEdges(p.SessionEdges, 32)
+
+	// 3. Apply earned XP & check evolution.
+	if earnedXP > 0 {
+		leveled, evolved := ApplyXP(p, sp, earnedXP, theme, now)
+		out.XPGained += earnedXP
+		out.LeveledUp = out.LeveledUp || leveled
+		out.Evolved = out.Evolved || evolved
+		out.ProfileChanged = true
+	}
+
+	// 4. Evaluate achievements (may award bonus XP and trigger a follow-up evolution!).
+	for _, ach := range AllAchievements() {
+		if _, already := p.Achievements[ach.ID]; already {
+			continue
+		}
+		if achievementSatisfied(ach.ID, p, out.TurnCompleted, now) {
+			p.Achievements[ach.ID] = now.UTC()
+			out.NewAchievements = append(out.NewAchievements, ach)
+			p.LastAchievement = &NoticeEvent{
+				Kind:     "achievement",
+				ID:       ach.ID,
+				Title:    ach.Title,
+				RewardXP: ach.RewardXP,
+				At:       now.UTC(),
+			}
+			if ach.RewardXP > 0 {
+				leveled, evolved := ApplyXP(p, sp, ach.RewardXP, theme, now)
+				out.XPGained += ach.RewardXP
+				out.LeveledUp = out.LeveledUp || leveled
+				out.Evolved = out.Evolved || evolved
+			}
+			out.ProfileChanged = true
+		}
+	}
+
+	// Re-check evolution-gated achievements if bonus XP just evolved the creature.
+	if out.Evolved {
+		for _, ach := range AllAchievements() {
+			if ach.ID != "first_evolution" && ach.ID != "apex_form" {
+				continue
+			}
+			if _, already := p.Achievements[ach.ID]; already {
+				continue
+			}
+			if achievementSatisfied(ach.ID, p, out.TurnCompleted, now) {
+				p.Achievements[ach.ID] = now.UTC()
+				out.NewAchievements = append(out.NewAchievements, ach)
+				p.LastAchievement = &NoticeEvent{
+					Kind:     "achievement",
+					ID:       ach.ID,
+					Title:    ach.Title,
+					RewardXP: ach.RewardXP,
+					At:       now.UTC(),
+				}
+				if ach.RewardXP > 0 {
+					leveled, evolved := ApplyXP(p, sp, ach.RewardXP, theme, now)
+					out.XPGained += ach.RewardXP
+					out.LeveledUp = out.LeveledUp || leveled
+					out.Evolved = out.Evolved || evolved
+				}
+			}
+		}
+	}
+
+	out.NewLevel = sp.Level
+	out.NewStage = sp.Stage
+	if out.ProfileChanged {
+		p.UpdatedAt = now.UTC()
+	}
+	return out
+}
+
+// ApplyXP adds delta XP to sp, advancing Level (up to MaxLevel) and checking
+// stage evolution against theme (or default Lv.10 / Lv.25 thresholds if theme == nil).
+func ApplyXP(p *Profile, sp *SpeciesProgress, delta int, theme *sprite.Theme, now time.Time) (leveledUp bool, evolved bool) {
+	if sp == nil || delta <= 0 {
+		return false, false
+	}
+	if sp.Level < 1 {
+		sp.Level = 1
+	}
+	if sp.Stage < 1 {
+		sp.Stage = 1
+	}
+	sp.TotalXP += delta
+	sp.XP += delta
+
+	for sp.Level < MaxLevel {
+		need := XPForNextLevel(sp.Level)
+		if sp.XP < need {
+			break
+		}
+		sp.XP -= need
+		sp.Level++
+		leveledUp = true
+	}
+	if sp.Level >= MaxLevel {
+		sp.XP = 0
+	}
+
+	targetStage := 1
+	if theme != nil {
+		targetStage = theme.StageForLevel(sp.Level)
+	} else {
+		if sp.Level >= 25 {
+			targetStage = 3
+		} else if sp.Level >= 10 {
+			targetStage = 2
+		}
+	}
+
+	if targetStage > sp.Stage && !sp.Locked {
+		fromStage := sp.Stage
+		for s := fromStage + 1; s <= targetStage; s++ {
+			sp.unlockStage(s)
+		}
+		sp.Stage = targetStage
+		sp.EvolvedAt = now.UTC()
+		evolved = true
+
+		stageName := fmt.Sprintf("Stage %d", targetStage)
+		if theme != nil {
+			if st := theme.StageFor(targetStage); st != nil {
+				if st.Title != "" && st.Name != "" {
+					stageName = fmt.Sprintf("%s (%s)", st.Title, st.Name)
+				} else if st.Name != "" {
+					stageName = st.Name
+				}
+			}
+		}
+		if p != nil {
+			p.LastEvolution = &NoticeEvent{
+				Kind:      "evolution",
+				Species:   sp.Species,
+				FromStage: fromStage,
+				ToStage:   targetStage,
+				StageName: stageName,
+				Level:     sp.Level,
+				At:        now.UTC(),
+			}
+		}
+	}
+	return leveledUp, evolved
+}
+
+func pruneSessionEdges(edges map[string]*SessionEdge, maxKeep int) {
+	if len(edges) <= maxKeep {
+		return
+	}
+	type pair struct {
+		key string
+		ts  time.Time
+	}
+	list := make([]pair, 0, len(edges))
+	for k, v := range edges {
+		var ts time.Time
+		if v != nil {
+			ts = v.UpdatedAt
+		}
+		list = append(list, pair{key: k, ts: ts})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].ts.After(list[j].ts)
+	})
+	for i := maxKeep; i < len(list); i++ {
+		delete(edges, list[i].key)
+	}
+}
+
+// LoadProfile reads a Profile from path, returning a clean default Profile when
+// the file does not exist yet or is malformed.
+func LoadProfile(path string) (*Profile, error) {
+	if strings.TrimSpace(path) == "" {
+		return NewProfile(), nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return NewProfile(), nil
+		}
+		return NewProfile(), err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxProfileBytes+1))
+	if err != nil {
+		return NewProfile(), err
+	}
+	if len(data) > MaxProfileBytes {
+		return NewProfile(), fmt.Errorf("profile exceeds %d bytes", MaxProfileBytes)
+	}
+	var p Profile
+	if err := json.Unmarshal(data, &p); err != nil {
+		return NewProfile(), fmt.Errorf("parse profile: %w", err)
+	}
+	normalizeLoadedProfile(&p)
+	return &p, nil
+}
+
+func normalizeLoadedProfile(p *Profile) {
+	if p.Version <= 0 {
+		p.Version = ProfileVersion
+	}
+	p.ActiveSpecies = normalizeLegacySpeciesSlug(p.ActiveSpecies)
+	if p.ActiveSpecies == "" {
+		p.ActiveSpecies = sprite.DefaultThemeName
+	}
+	if p.Species == nil {
+		p.Species = make(map[string]*SpeciesProgress)
+	}
+	if p.Achievements == nil {
+		p.Achievements = make(map[string]time.Time)
+	}
+	if p.CLICounts == nil {
+		p.CLICounts = make(map[string]int)
+	}
+	if p.SessionEdges == nil {
+		p.SessionEdges = make(map[string]*SessionEdge)
+	}
+	p.EnsureSpecies(p.ActiveSpecies)
+}
+
+func normalizeLegacySpeciesSlug(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "monster":
+		return "astra"
+	case "fire":
+		return "pyro"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+// MigrateLegacyProfileIfNeeded copies an existing ~/.cache/term-pet/profile.json
+// to targetPath once (only when targetPath does not yet exist), mapping legacy
+// species slugs ("monster"->"astra", "fire"->"pyro") and "everstone"->"locked".
+func MigrateLegacyProfileIfNeeded(targetPath string) (bool, error) {
+	if strings.TrimSpace(targetPath) == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(targetPath); err == nil {
+		return false, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return false, nil
+	}
+	legacyPath := filepath.Join(home, ".cache", "term-pet", "profile.json")
+	data, err := os.ReadFile(legacyPath)
+	if err != nil || len(data) == 0 || len(data) > MaxProfileBytes {
+		return false, nil
+	}
+
+	var raw struct {
+		Profile
+		LegacySpecies map[string]struct {
+			SpeciesProgress
+			Everstone bool `json:"everstone"`
+		} `json:"species"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return false, nil
+	}
+	p := raw.Profile
+	p.Species = make(map[string]*SpeciesProgress, len(raw.LegacySpecies))
+	for k, v := range raw.LegacySpecies {
+		slug := normalizeLegacySpeciesSlug(k)
+		sp := v.SpeciesProgress
+		sp.Species = slug
+		if v.Everstone {
+			sp.Locked = true
+		}
+		p.Species[slug] = &sp
+	}
+	normalizeLoadedProfile(&p)
+	if err := SaveProfileAtomic(targetPath, &p); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// SaveProfileAtomic persists p atomically with 0600 permissions so concurrent
+// terminal watchers and the macOS overlay never observe partial JSON.
+func SaveProfileAtomic(path string, p *Profile) error {
+	if strings.TrimSpace(path) == "" || p == nil {
+		return fmt.Errorf("invalid profile path or nil profile")
+	}
+	if p.Version <= 0 {
+		p.Version = ProfileVersion
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create profile dir: %w", err)
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal profile: %w", err)
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".profile-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp profile: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}

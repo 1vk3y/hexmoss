@@ -1,0 +1,217 @@
+import Darwin
+import Foundation
+
+/// Mirrors Go's `pkg/config.Config` (`~/.config/nyxo/config.json`) so changes
+/// made via `nyxo config set ...` and the macOS menu bar stay in live 2-way sync.
+struct NyxoConfig: Codable, Equatable {
+    var version: Int = 1
+    var activeSpecies: String = "astra"
+    var placement: String = "attached"       // attached | floating
+    var terminalOnly: Bool = true
+    var occlusionSync: Bool = true
+    var avoidText: Bool = true
+    var clickThrough: Bool = false
+    var popOutUrgent: Bool = false
+    var alwaysShowPill: Bool = false
+    var scale: String = "medium"             // small | medium | large
+    var speed: String = "medium"             // fast | medium | slow | off
+    var locale: String = "bilingual"         // bilingual | zh | en
+    var anchorInsetRight: Double = 24
+    var anchorInsetBottom: Double = 78
+    var floatingX: Double?
+    var floatingY: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case activeSpecies = "active_species"
+        case placement
+        case terminalOnly = "terminal_only"
+        case occlusionSync = "occlusion_sync"
+        case avoidText = "avoid_text"
+        case clickThrough = "click_through"
+        case popOutUrgent = "pop_out_urgent"
+        case alwaysShowPill = "always_show_pill"
+        case scale
+        case speed
+        case locale
+        case anchorInsetRight = "anchor_inset_right"
+        case anchorInsetBottom = "anchor_inset_bottom"
+        case floatingX = "floating_x"
+        case floatingY = "floating_y"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let def = NyxoConfig()
+        version = (try? c.decodeIfPresent(Int.self, forKey: .version)) ?? def.version
+        activeSpecies = ((try? c.decodeIfPresent(String.self, forKey: .activeSpecies)) ?? def.activeSpecies).lowercased()
+        placement = ((try? c.decodeIfPresent(String.self, forKey: .placement)) ?? def.placement).lowercased()
+        terminalOnly = (try? c.decodeIfPresent(Bool.self, forKey: .terminalOnly)) ?? def.terminalOnly
+        occlusionSync = (try? c.decodeIfPresent(Bool.self, forKey: .occlusionSync)) ?? def.occlusionSync
+        avoidText = (try? c.decodeIfPresent(Bool.self, forKey: .avoidText)) ?? def.avoidText
+        clickThrough = (try? c.decodeIfPresent(Bool.self, forKey: .clickThrough)) ?? def.clickThrough
+        popOutUrgent = (try? c.decodeIfPresent(Bool.self, forKey: .popOutUrgent)) ?? def.popOutUrgent
+        alwaysShowPill = (try? c.decodeIfPresent(Bool.self, forKey: .alwaysShowPill)) ?? def.alwaysShowPill
+        scale = ((try? c.decodeIfPresent(String.self, forKey: .scale)) ?? def.scale).lowercased()
+        speed = ((try? c.decodeIfPresent(String.self, forKey: .speed)) ?? def.speed).lowercased()
+        locale = ((try? c.decodeIfPresent(String.self, forKey: .locale)) ?? def.locale).lowercased()
+        anchorInsetRight = (try? c.decodeIfPresent(Double.self, forKey: .anchorInsetRight)) ?? def.anchorInsetRight
+        anchorInsetBottom = (try? c.decodeIfPresent(Double.self, forKey: .anchorInsetBottom)) ?? def.anchorInsetBottom
+        floatingX = try? c.decodeIfPresent(Double.self, forKey: .floatingX)
+        floatingY = try? c.decodeIfPresent(Double.self, forKey: .floatingY)
+    }
+
+    var placementMode: PlacementMode {
+        PlacementMode(rawValue: placement) ?? .attached
+    }
+
+    var spriteScale: SpriteScale {
+        switch scale {
+        case "small": return .small
+        case "large": return .large
+        default: return .medium
+        }
+    }
+
+    var speedMode: SpeedMode {
+        SpeedMode(rawValue: speed) ?? .medium
+    }
+}
+
+@MainActor
+final class ConfigStore {
+    let configURL: URL
+    private var dirSource: DispatchSourceFileSystemObject?
+    private var pollTimer: Timer?
+    private var lastModDate: Date?
+
+    private(set) var current: NyxoConfig = NyxoConfig()
+    var onChange: ((NyxoConfig) -> Void)?
+
+    init(configURL: URL = ConfigStore.defaultConfigURL()) {
+        self.configURL = configURL
+    }
+
+    nonisolated static func defaultConfigURL() -> URL {
+        let env = ProcessInfo.processInfo.environment
+        if let explicit = env["NYXO_CONFIG"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return URL(fileURLWithPath: explicit)
+        }
+        if let xdg = env["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
+            return URL(fileURLWithPath: xdg)
+                .appendingPathComponent("nyxo", isDirectory: true)
+                .appendingPathComponent("config.json")
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/nyxo/config.json")
+    }
+
+    func start() {
+        ensureDir()
+        if !FileManager.default.fileExists(atPath: configURL.path) {
+            save(current, notify: false)
+        } else {
+            reload(forceEmit: false)
+        }
+        attachDirSource()
+
+        pollTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.reload(forceEmit: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    func stop() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        dirSource?.cancel()
+        dirSource = nil
+    }
+
+    func update(_ mutate: (inout NyxoConfig) -> Void) {
+        var next = current
+        mutate(&next)
+        save(next, notify: true)
+    }
+
+    private func save(_ cfg: NyxoConfig, notify: Bool) {
+        ensureDir()
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? enc.encode(cfg) else { return }
+        let tmp = configURL.deletingLastPathComponent().appendingPathComponent(".config-mac-\(UUID().uuidString).tmp")
+        do {
+            try data.write(to: tmp, options: [.atomic])
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+            if rename(tmp.path, configURL.path) != 0 {
+                _ = try FileManager.default.replaceItemAt(configURL, withItemAt: tmp)
+            }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: configURL.path),
+               let mod = attrs[.modificationDate] as? Date {
+                lastModDate = mod
+            }
+            let changed = (cfg != current)
+            current = cfg
+            if notify && changed {
+                onChange?(cfg)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            let changed = (cfg != current)
+            current = cfg
+            if notify && changed {
+                onChange?(cfg)
+            }
+        }
+    }
+
+    private func ensureDir() {
+        try? FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    }
+
+    private func attachDirSource() {
+        let fd = open(configURL.deletingLastPathComponent().path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .attrib],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            Task { @MainActor in
+                self?.reload(forceEmit: false)
+            }
+        }
+        src.setCancelHandler { [fd] in
+            close(fd)
+        }
+        src.resume()
+        dirSource = src
+    }
+
+    private func reload(forceEmit: Bool) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: configURL.path),
+              let mod = attrs[.modificationDate] as? Date else {
+            return
+        }
+        let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        guard size <= 32 * 1024 else { return }
+        if !forceEmit, lastModDate == mod { return }
+        lastModDate = mod
+
+        guard let data = try? Data(contentsOf: configURL),
+              let decoded = try? JSONDecoder().decode(NyxoConfig.self, from: data) else {
+            return
+        }
+        if forceEmit || decoded != current {
+            current = decoded
+            onChange?(decoded)
+        }
+    }
+}

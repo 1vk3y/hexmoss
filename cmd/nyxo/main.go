@@ -1,0 +1,723 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/1vk3y/nyxo/pkg/adapter"
+	"github.com/1vk3y/nyxo/pkg/config"
+	"github.com/1vk3y/nyxo/pkg/growth"
+	"github.com/1vk3y/nyxo/pkg/sprite"
+)
+
+// Version is overridden at build time via -ldflags "-X main.Version=v0.1.0".
+var Version = "v0.1.0-m1"
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printUsage(stdout)
+		return 0
+	}
+
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	rest := args[1:]
+
+	switch sub {
+	case "config", "cfg":
+		return runConfigCmd(rest, stdout, stderr)
+	case "stats":
+		return runStatsCmd(rest, stdout, stderr)
+	case "atlas", "dex":
+		return runAtlasCmd(rest, stdout, stderr)
+	case "lock", "evolve":
+		return runLockCmd(rest, stdout, stderr)
+	case "watch":
+		return runWatchCmd(rest, stdout, stderr)
+	case "emit":
+		return runEmitCmd(rest, stdin, stdout, stderr)
+	case "init":
+		return runInitCmd(rest, stdout, stderr)
+	case "tmux":
+		return runTmuxCmd(rest, stdout, stderr)
+	case "preview":
+		return runPreviewCmd(rest, stdout, stderr)
+	case "list", "ls":
+		return runListCmd(rest, stdout, stderr)
+	case "version", "-v", "--version":
+		fmt.Fprintf(stdout, "nyxo %s\n", Version)
+		return 0
+	case "help", "-h", "--help":
+		printUsage(stdout)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "error: unknown subcommand %q\n\n", args[0])
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintf(w, `nyxo %s — 霓索 · AI 终端数字共生图鉴与免分屏伴侣
+
+Usage:
+  nyxo <command> [flags]
+
+Commands:
+  config    查看或修改统一行为开关 (~/.config/nyxo/config.json，与 Nyxo.app 双向实时同步)
+  stats     查看成长档案、等级 XP 进度条、成就与多 CLI 统计
+  atlas     查看图鉴名录、属性对照与各阶段解锁状态
+  lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
+  emit      接收并归一化 agy / Claude / Gemini / Codex / OpenCode 事件
+  init      输出各 AI CLI 一键接入配置模板
+  watch     在终端分屏运行无边框像素伴侣
+  tmux      在 tmux 右侧开启 28 列无焦点伴侣分屏
+  preview   非交互式预览 TrueColor 像素物种与进化阶段 (--stage 1|2|3)
+  list      列出内置与本地发现的 JSON 物种包 (支持 --json 导出)
+  version   显示版本信息
+
+Examples:
+  nyxo config list
+  nyxo config set avoid_text true
+  nyxo stats
+  nyxo atlas
+  nyxo preview astra --stage 2
+  nyxo init claude
+
+Run "nyxo <command> --help" for command-specific flags.
+`, Version)
+}
+
+func loadRegistry(customDir string) (*sprite.Registry, sprite.LoadResult) {
+	reg := sprite.NewRegistry()
+	dirs := append(sprite.DefaultPackDirs(), sprite.DefaultCustomDirs()...)
+	if strings.TrimSpace(customDir) != "" {
+		dirs = append([]string{strings.TrimSpace(customDir)}, dirs...)
+	}
+	res := sprite.LoadCustomThemesIntoRegistry(reg, dirs)
+	return reg, res
+}
+
+func resolveColorSchemeFlag(raw string) (sprite.ColorScheme, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" || trimmed == "auto" {
+		if lipgloss.HasDarkBackground() {
+			return sprite.ColorSchemeDark, nil
+		}
+		return sprite.ColorSchemeLight, nil
+	}
+	return sprite.ParseColorScheme(trimmed)
+}
+
+func runWatchCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	cfg, _ := config.Load(config.DefaultConfigPath())
+	var (
+		speciesName string
+		schemeFlag  string
+		speedFlag   string
+		stateFile   string
+		customDir   string
+		idleAfter   time.Duration
+		demoMode    bool
+		minimalMode bool
+	)
+	fs.StringVar(&speciesName, "species", cfg.ActiveSpecies, "Species slug (astra, pyro, or local JSON pack)")
+	fs.StringVar(&schemeFlag, "color-scheme", "auto", "Terminal background adaptation: auto, dark, or light")
+	fs.StringVar(&speedFlag, "speed", cfg.Speed, "Animation speed: fast, medium, slow, or off")
+	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path populated by `nyxo emit`")
+	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json species packs")
+	fs.DurationVar(&idleAfter, "idle-after", adapter.DefaultIdleAfter, "Decay stale active states back to idle after duration (0 disables)")
+	fs.BoolVar(&demoMode, "demo", false, "Start in auto-cycling demo carousel mode")
+	fs.BoolVar(&minimalMode, "minimal", false, "Hide dim source/activity sub-label")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	speed, err := sprite.ParseSpeedMode(speedFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	scheme, err := resolveColorSchemeFlag(schemeFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+
+	reg, _ := loadRegistry(customDir)
+	eng := sprite.NewEngine(reg)
+	_ = eng.SetSpeed(speed)
+	_ = eng.SetColorScheme(scheme)
+	eng.SetEnabled(true)
+
+	if _, err := eng.SelectTheme(speciesName); err != nil {
+		suggestions := reg.Suggest(speciesName, 3)
+		fmt.Fprintf(stderr, "error: %s\n", sprite.FormatUnknownThemeMessage(speciesName, suggestions))
+		return 1
+	}
+	if demoMode {
+		eng.SetDemoMode(true)
+	}
+
+	m := newWatchModel(eng, stateFile, idleAfter, minimalMode)
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(stdout))
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(stderr, "tui error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		fromFlag         string
+		stateFlag        string
+		labelFlag        string
+		subagentsFlag    int
+		stateFile        string
+		passthroughTitle bool
+		jsonOK           bool
+		quiet            bool
+	)
+	fs.StringVar(&fromFlag, "from", string(adapter.SourceAuto), "Source CLI schema: auto, agy, claude, gemini, codex, opencode, or generic")
+	fs.StringVar(&stateFlag, "state", "", "Explicit state override: idle, working, subagents, approval, or error")
+	fs.StringVar(&labelFlag, "label", "", "Optional short activity label (sanitized)")
+	fs.IntVar(&subagentsFlag, "subagents", -1, "Optional running subagent count override")
+	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path read by `nyxo watch` / Nyxo.app")
+	fs.BoolVar(&passthroughTitle, "passthrough-title", false, "Print a clean single-line window title to stdout (for agy `title` integration)")
+	fs.BoolVar(&jsonOK, "json-ok", false, "Print \"{}\" to stdout on exit 0 (for strict JSON hook hosts such as Gemini CLI)")
+	fs.BoolVar(&quiet, "quiet", false, "Suppress non-fatal parse errors and exit 0 so upstream CLI hooks never fail")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	fail := func(err error) int {
+		if passthroughTitle {
+			fmt.Fprintln(stdout, "agy")
+		} else if jsonOK && quiet {
+			fmt.Fprintln(stdout, "{}")
+		}
+		if quiet {
+			return 0
+		}
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	src, err := adapter.ParseSource(fromFlag)
+	if err != nil {
+		return fail(err)
+	}
+
+	now := time.Now().UTC()
+	var (
+		raw []byte
+		ev  adapter.Event
+	)
+
+	if fs.NArg() > 0 {
+		raw = []byte(strings.Join(fs.Args(), " "))
+	} else if strings.TrimSpace(stateFlag) == "" {
+		raw, err = readBoundedStdin(stdin, adapter.MaxStateFileBytes)
+		if err != nil {
+			return fail(err)
+		}
+	}
+
+	if len(bytes.TrimSpace(raw)) > 0 {
+		ev, err = adapter.Normalize(src, raw, now)
+		if err != nil {
+			if strings.TrimSpace(stateFlag) == "" {
+				return fail(err)
+			}
+			ev = adapter.Event{Version: adapter.SchemaVersion, Source: src, UpdatedAt: now}
+		}
+	} else if strings.TrimSpace(stateFlag) != "" {
+		if src == adapter.SourceAuto {
+			src = adapter.SourceGeneric
+		}
+		ev = adapter.Event{
+			Version:   adapter.SchemaVersion,
+			Source:    src,
+			UpdatedAt: now,
+		}
+	} else {
+		return fail(fmt.Errorf("provide a JSON payload on stdin/argument or specify --state"))
+	}
+
+	if strings.TrimSpace(stateFlag) != "" {
+		st, err := sprite.ParseBuddyState(stateFlag)
+		if err != nil {
+			return fail(err)
+		}
+		ev.State = st
+	}
+	if strings.TrimSpace(labelFlag) != "" {
+		ev.Label = labelFlag
+	}
+	if subagentsFlag >= 0 {
+		ev.SubagentCount = subagentsFlag
+		if subagentsFlag > 0 && ev.State == sprite.StateWorking {
+			ev.State = sprite.StateSubagentsRunning
+		}
+	}
+	termCtx := adapter.DetectTerminalContext()
+	if ev.TerminalProgram == "" {
+		ev.TerminalProgram = termCtx.Program
+	}
+	if ev.TerminalSessionID == "" {
+		ev.TerminalSessionID = termCtx.SessionID
+	}
+	if ev.TerminalTTY == "" {
+		ev.TerminalTTY = termCtx.TTY
+	}
+	if ev.HostPID == 0 {
+		ev.HostPID = termCtx.HostPID
+	}
+	ev.Sanitize()
+
+	if err := adapter.WriteEventAtomic(stateFile, ev); err != nil {
+		return fail(err)
+	}
+
+	// Best-effort growth XP & achievement settlement (never fails upstream CLI hooks).
+	profilePath := growth.ProfilePathForState(stateFile)
+	if profilePath == growth.DefaultProfilePath() {
+		_, _ = growth.MigrateLegacyProfileIfNeeded(profilePath)
+	}
+	if prof, pErr := growth.LoadProfile(profilePath); pErr == nil && prof != nil {
+		reg := sprite.NewRegistry()
+		activeTheme, _ := reg.Get(prof.ActiveSpecies)
+		if outcome := growth.RecordEvent(prof, ev, activeTheme, now); outcome.ProfileChanged {
+			_ = growth.SaveProfileAtomic(profilePath, prof)
+		}
+	}
+
+	if passthroughTitle {
+		fmt.Fprintln(stdout, adapter.FormatAgyTitle(raw))
+	} else if jsonOK {
+		fmt.Fprintln(stdout, "{}")
+	}
+	return 0
+}
+
+func readBoundedStdin(r io.Reader, limit int64) ([]byte, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if f, ok := r.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && (info.Mode()&os.ModeCharDevice) != 0 {
+			return nil, nil
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read stdin: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("stdin payload exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+func runInitCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var stateFile string
+	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path to reference in instructions")
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	target := "all"
+	if fs.NArg() > 0 {
+		target = strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	}
+
+	if target == "all" {
+		for i, src := range adapter.AllSources() {
+			if i > 0 {
+				fmt.Fprintln(stdout, strings.Repeat("─", 72))
+			}
+			snip, _ := adapter.InitSnippet(src, stateFile)
+			fmt.Fprint(stdout, snip)
+		}
+		return 0
+	}
+
+	src, err := adapter.ParseSource(target)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	snip, err := adapter.InitSnippet(src, stateFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	fmt.Fprint(stdout, snip)
+	return 0
+}
+
+func buildTmuxSplitArgs(binPath string, width int, speciesName, scheme, speed, stateFile, customDir string, demo, minimal bool) []string {
+	if width < 24 {
+		width = 24
+	}
+	watchArgs := []string{
+		binPath,
+		"watch",
+		"--species", speciesName,
+		"--color-scheme", scheme,
+		"--speed", speed,
+		"--state-file", stateFile,
+	}
+	if strings.TrimSpace(customDir) != "" {
+		watchArgs = append(watchArgs, "--custom-dir", strings.TrimSpace(customDir))
+	}
+	if demo {
+		watchArgs = append(watchArgs, "--demo")
+	}
+	if minimal {
+		watchArgs = append(watchArgs, "--minimal")
+	}
+	args := []string{
+		"split-window",
+		"-h",
+		"-d",
+		"-l", strconv.Itoa(width),
+	}
+	args = append(args, watchArgs...)
+	return args
+}
+
+func runTmuxCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("tmux", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		speciesName string
+		schemeFlag  string
+		speedFlag   string
+		stateFile   string
+		customDir   string
+		width       int
+		demoMode    bool
+		minimal     bool
+		dryRun      bool
+	)
+	fs.StringVar(&speciesName, "species", sprite.DefaultThemeName, "Species slug (astra, pyro, or local JSON pack)")
+	fs.StringVar(&schemeFlag, "color-scheme", "auto", "Terminal background adaptation: auto, dark, or light")
+	fs.StringVar(&speedFlag, "speed", string(sprite.SpeedMedium), "Animation speed: fast, medium, slow, or off")
+	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path")
+	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json packs")
+	fs.IntVar(&width, "width", 28, "Right-hand companion tmux pane width in columns (min 24)")
+	fs.BoolVar(&demoMode, "demo", false, "Start companion pane in demo carousel mode")
+	fs.BoolVar(&minimal, "minimal", false, "Hide dim source/activity sub-label")
+	fs.BoolVar(&dryRun, "dry-run", false, "Print the tmux command without executing it")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	if _, err := sprite.ParseSpeedMode(speedFlag); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	if schemeFlag != "auto" {
+		if _, err := sprite.ParseColorScheme(schemeFlag); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 2
+		}
+	}
+
+	binPath, err := os.Executable()
+	if err != nil || strings.TrimSpace(binPath) == "" {
+		binPath = "nyxo"
+	}
+	tmuxArgs := buildTmuxSplitArgs(binPath, width, speciesName, schemeFlag, speedFlag, stateFile, customDir, demoMode, minimal)
+
+	if dryRun {
+		fmt.Fprintf(stdout, "tmux %s\n", strings.Join(tmuxArgs, " "))
+		return 0
+	}
+	if strings.TrimSpace(os.Getenv("TMUX")) == "" {
+		fmt.Fprintf(stderr, "error: not inside a tmux session ($TMUX is empty).\nRun `nyxo watch --species %s` or launch Nyxo.app instead.\n", speciesName)
+		return 1
+	}
+
+	cmd := exec.Command("tmux", tmuxArgs...)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(stderr, "error launching tmux companion pane: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runPreviewCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		schemeFlag string
+		customDir  string
+		stageFlag  int
+	)
+	fs.StringVar(&schemeFlag, "color-scheme", "dark", "Terminal color scheme adaptation: auto, dark, or light")
+	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json packs")
+	fs.IntVar(&stageFlag, "stage", 1, "Evolution stage to preview (1, 2, or 3)")
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	scheme, err := resolveColorSchemeFlag(schemeFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	target := "all"
+	if fs.NArg() > 0 {
+		target = strings.TrimSpace(fs.Arg(0))
+	}
+
+	reg, _ := loadRegistry(customDir)
+	var themes []*sprite.Theme
+	if strings.EqualFold(target, "all") {
+		themes = reg.List()
+	} else {
+		t, ok := reg.Get(target)
+		if !ok {
+			fmt.Fprintf(stderr, "error: %s\n", sprite.FormatUnknownThemeMessage(target, reg.Suggest(target, 3)))
+			return 1
+		}
+		themes = []*sprite.Theme{t}
+	}
+
+	useColor := os.Getenv("NO_COLOR") == ""
+	fmt.Fprintf(stdout, "nyxo %s — Species Preview (%d pack(s), scheme=%s)\n", Version, len(themes), scheme)
+	fmt.Fprintln(stdout, strings.Repeat("─", 78))
+
+	states := sprite.AllStates()
+	for _, t := range themes {
+		modeTag := fmt.Sprintf("text %dx%d", t.Width, t.Height)
+		if t.IsPixel() {
+			modeTag = fmt.Sprintf("pixel %dx%dpx -> %dx%d cells", t.Width, t.Height*2, t.Width, t.Height)
+		}
+		stageLabel := ""
+		if stObj := t.StageFor(stageFlag); stObj != nil {
+			if stObj.Title != "" {
+				stageLabel = fmt.Sprintf(" · Stage %d %s (%s)", stObj.Stage, stObj.Title, stObj.Name)
+			} else {
+				stageLabel = fmt.Sprintf(" · Stage %d %s", stObj.Stage, stObj.Name)
+			}
+		}
+		fmt.Fprintf(stdout, "\n  %s  (%s%s)  [%s · %s, source=%s]\n", t.Name, t.DisplayName, stageLabel, sprite.ElementLabel(t.Element), modeTag, t.Source)
+		if t.Description != "" {
+			if useColor {
+				fmt.Fprintf(stdout, "  \x1b[38;2;130;144;170m%s\x1b[0m\n", t.Description)
+			} else {
+				fmt.Fprintf(stdout, "  %s\n", t.Description)
+			}
+		}
+		fmt.Fprintln(stdout)
+
+		rowGroups := [][]sprite.BuddyState{
+			{states[0], states[1], states[2]},
+			{states[3], states[4]},
+		}
+		for _, grp := range rowGroups {
+			docks := make([][]string, len(grp))
+			maxH := 0
+			for i, st := range grp {
+				anim, eff, pal := t.ResolveAnimationForStage(stageFlag, st)
+				var lines, ansiLines []string
+				col := sprite.ColorDefault
+				if len(anim.Frames) > 0 {
+					lines = anim.Frames[0].Lines
+					col = anim.Frames[0].Color
+					if t.IsPixel() && len(anim.Frames[0].Pixels) > 0 {
+						ansiLines = sprite.CompileHalfBlockANSIForScheme(anim.Frames[0].Pixels, pal, t.Width, t.Height*2, scheme)
+					} else {
+						ansiLines = anim.Frames[0].ANSILines
+					}
+				}
+				rf := sprite.RenderedFrame{
+					ThemeName:      t.Name,
+					DisplayName:    t.DisplayName,
+					RenderMode:     t.EffectiveRenderMode(),
+					ColorScheme:    scheme,
+					State:          st,
+					EffectiveState: eff,
+					FrameIndex:     0,
+					FrameCount:     len(anim.Frames),
+					Width:          t.Width,
+					Height:         t.Height,
+					Color:          col,
+					Lines:          lines,
+					ANSILines:      ansiLines,
+				}
+				dock := sprite.RenderFloatingDock(rf, useColor)
+				docks[i] = dock
+				if len(dock) > maxH {
+					maxH = len(dock)
+				}
+			}
+
+			padW := t.Width + sprite.FloatingMarginExtraWidth
+			for row := 0; row < maxH; row++ {
+				parts := make([]string, len(docks))
+				for i, dock := range docks {
+					if row < len(dock) {
+						parts[i] = dock[row]
+					} else {
+						parts[i] = strings.Repeat(" ", padW)
+					}
+				}
+				fmt.Fprintln(stdout, "  "+strings.Join(parts, "   "))
+			}
+			fmt.Fprintln(stdout)
+		}
+		fmt.Fprintln(stdout, strings.Repeat("─", 78))
+	}
+	return 0
+}
+
+func runListCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("list", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		customDir string
+		asJSON    bool
+	)
+	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json packs")
+	fs.BoolVar(&asJSON, "json", false, "Export full validated species definitions (including evolutions & palettes) as JSON")
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	reg, loadRes := loadRegistry(customDir)
+	themes := reg.List()
+	if asJSON {
+		exported := make([]*sprite.Theme, 0, len(themes))
+		for _, t := range themes {
+			cp := *t
+			if t.IsPixel() {
+				cp.States = stripPixelStateLines(t.States)
+				if len(t.Evolutions) > 0 {
+					evCopy := make([]sprite.EvolutionStage, len(t.Evolutions))
+					for i, ev := range t.Evolutions {
+						ev.States = stripPixelStateLines(ev.States)
+						evCopy[i] = ev
+					}
+					cp.Evolutions = evCopy
+				}
+			}
+			exported = append(exported, &cp)
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(exported); err != nil {
+			fmt.Fprintf(stderr, "error encoding species JSON: %v\n", err)
+			return 1
+		}
+		for _, w := range loadRes.Warnings {
+			fmt.Fprintf(stderr, "warning: %s\n", w.String())
+		}
+		return 0
+	}
+
+	for _, t := range themes {
+		kind := fmt.Sprintf("text %dx%d", t.Width, t.Height)
+		if t.IsPixel() {
+			kind = fmt.Sprintf("pixel %dx%dpx", t.Width, t.Height*2)
+		}
+		fmt.Fprintf(stdout, "  %-10s %-16s [%-12s · %d stages · %s, %s]\n",
+			t.Name, t.DisplayName, sprite.ElementLabel(t.Element), t.StageCount(), kind, t.Source)
+	}
+	for _, w := range loadRes.Warnings {
+		fmt.Fprintf(stderr, "warning: %s\n", w.String())
+	}
+	return 0
+}
+
+func movePositionalAfterFlags(args []string) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			if !strings.Contains(a, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				flags = append(flags, args[i])
+			}
+		} else {
+			pos = append(pos, a)
+		}
+	}
+	return append(flags, pos...)
+}
+
+func stripPixelStateLines(src map[sprite.BuddyState]sprite.StateAnimation) map[sprite.BuddyState]sprite.StateAnimation {
+	out := make(map[sprite.BuddyState]sprite.StateAnimation, len(src))
+	for st, anim := range src {
+		framesCopy := make([]sprite.Frame, len(anim.Frames))
+		for i, fr := range anim.Frames {
+			framesCopy[i] = sprite.Frame{
+				Color:  fr.Color,
+				Pixels: fr.Pixels,
+			}
+		}
+		out[st] = sprite.StateAnimation{
+			FPS:    anim.FPS,
+			Frames: framesCopy,
+		}
+	}
+	return out
+}

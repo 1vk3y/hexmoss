@@ -1,0 +1,258 @@
+import Darwin
+import Foundation
+
+@MainActor
+final class StateWatcher {
+    let stateURL: URL
+    let sessionsDirURL: URL
+    let profileURL: URL
+
+    private let decoder = JSONDecoder.nyxoEventDecoder()
+    private var rootSource: DispatchSourceFileSystemObject?
+    private var sessionsSource: DispatchSourceFileSystemObject?
+    private var pollTimer: Timer?
+
+    private var fileModCache: [String: Date] = [:]
+    private var parsedFiles: [String: StateEvent] = [:]
+    private var lastProfileMod: Date?
+    private var lastSnapshotSignature: String = ""
+
+    private(set) var liveSessions: [StateEvent] = []
+    private(set) var fallbackEvent: StateEvent?
+    private(set) var profile: GrowthProfile?
+
+    var onUpdate: (([StateEvent], StateEvent?) -> Void)?
+    var onProfileUpdate: ((GrowthProfile) -> Void)?
+
+    init(stateURL: URL = StateWatcher.defaultStateURL()) {
+        self.stateURL = stateURL
+        let baseDir = stateURL.deletingLastPathComponent()
+        self.sessionsDirURL = baseDir.appendingPathComponent("sessions", isDirectory: true)
+        self.profileURL = StateWatcher.defaultProfileURL(baseDir: baseDir)
+    }
+
+    nonisolated static func defaultStateURL() -> URL {
+        let env = ProcessInfo.processInfo.environment
+        if let explicit = env["NYXO_STATE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return URL(fileURLWithPath: explicit)
+        }
+        if let xdg = env["XDG_CACHE_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
+            return URL(fileURLWithPath: xdg)
+                .appendingPathComponent("nyxo", isDirectory: true)
+                .appendingPathComponent("state.json")
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cache/nyxo/state.json")
+    }
+
+    nonisolated static func defaultProfileURL(baseDir: URL) -> URL {
+        let env = ProcessInfo.processInfo.environment
+        if let explicit = env["NYXO_PROFILE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return URL(fileURLWithPath: explicit)
+        }
+        return baseDir.appendingPathComponent("profile.json")
+    }
+
+    func start() {
+        ensureDirectories()
+        rootSource = attachDirSource(for: stateURL.deletingLastPathComponent())
+        sessionsSource = attachDirSource(for: sessionsDirURL)
+        scan(forceEmit: true)
+
+        pollTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.scan(forceEmit: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    func stop() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        rootSource?.cancel()
+        rootSource = nil
+        sessionsSource?.cancel()
+        sessionsSource = nil
+    }
+
+    /// Safely mutates selected trainer preference fields inside profile.json
+    /// while preserving all Go-owned statistics and session edge fields verbatim.
+    func patchProfilePreferences(activeSpecies: String? = nil, speciesKey: String? = nil, locked: Bool? = nil, displayStageOverride: Int? = nil) {
+        ensureDirectories()
+        var root: [String: Any] = [:]
+        if let data = try? Data(contentsOf: profileURL),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = obj
+        } else {
+            root["version"] = 1
+            root["active_species"] = activeSpecies ?? "astra"
+            root["species"] = [String: Any]()
+            root["achievements"] = [String: Any]()
+            root["cli_counts"] = [String: Any]()
+        }
+
+        if let active = activeSpecies, !active.isEmpty {
+            root["active_species"] = active.lowercased()
+        }
+        if let spKey = speciesKey?.lowercased(), !spKey.isEmpty {
+            var spMap = (root["species"] as? [String: Any]) ?? [:]
+            var entry = (spMap[spKey] as? [String: Any]) ?? [
+                "species": spKey,
+                "level": 1,
+                "xp": 0,
+                "total_xp": 0,
+                "stage": 1,
+                "unlocked_stages": [1],
+            ]
+            if let lk = locked {
+                entry["locked"] = lk
+            }
+            if let ov = displayStageOverride {
+                if ov <= 0 {
+                    entry.removeValue(forKey: "display_stage_override")
+                } else {
+                    entry["display_stage_override"] = ov
+                }
+            }
+            spMap[spKey] = entry
+            root["species"] = spMap
+        }
+
+        guard let outData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+            return
+        }
+        let tmpURL = profileURL.deletingLastPathComponent().appendingPathComponent(".profile-mac-\(UUID().uuidString).tmp")
+        do {
+            try outData.write(to: tmpURL, options: [.atomic])
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmpURL.path)
+            if rename(tmpURL.path, profileURL.path) != 0 {
+                _ = try FileManager.default.replaceItemAt(profileURL, withItemAt: tmpURL)
+            }
+            lastProfileMod = nil
+            scanProfile(forceEmit: true)
+        } catch {
+            try? FileManager.default.removeItem(at: tmpURL)
+        }
+    }
+
+    private func ensureDirectories() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: sessionsDirURL, withIntermediateDirectories: true)
+    }
+
+    private func attachDirSource(for dir: URL) -> DispatchSourceFileSystemObject? {
+        let fd = open(dir.path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete, .attrib],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            Task { @MainActor in
+                self?.scan(forceEmit: false)
+            }
+        }
+        src.setCancelHandler { [fd] in
+            close(fd)
+        }
+        src.resume()
+        return src
+    }
+
+    private func readCachedEvent(at url: URL) -> StateEvent? {
+        let key = url.path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: key),
+              let modDate = attrs[.modificationDate] as? Date else {
+            fileModCache.removeValue(forKey: key)
+            parsedFiles.removeValue(forKey: key)
+            return nil
+        }
+        let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        guard size <= 64 * 1024 else { return nil }
+
+        if fileModCache[key] == modDate, let cached = parsedFiles[key] {
+            return cached
+        }
+        guard let data = try? Data(contentsOf: url),
+              let ev = try? decoder.decode(StateEvent.self, from: data) else {
+            return nil
+        }
+        fileModCache[key] = modDate
+        parsedFiles[key] = ev
+        return ev
+    }
+
+    private func scanProfile(forceEmit: Bool) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: profileURL.path),
+              let modDate = attrs[.modificationDate] as? Date else {
+            return
+        }
+        let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        guard size <= 128 * 1024 else { return }
+        if !forceEmit, lastProfileMod == modDate { return }
+        lastProfileMod = modDate
+
+        guard let data = try? Data(contentsOf: profileURL),
+              let decoded = try? decoder.decode(GrowthProfile.self, from: data) else {
+            return
+        }
+        if forceEmit || decoded != profile {
+            profile = decoded
+            onProfileUpdate?(decoded)
+        }
+    }
+
+    private func scan(forceEmit: Bool) {
+        scanProfile(forceEmit: forceEmit)
+
+        let fm = FileManager.default
+        var currentPaths = Set<String>()
+        var alive: [StateEvent] = []
+
+        if let files = try? fm.contentsOfDirectory(at: sessionsDirURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for file in files where file.pathExtension.lowercased() == "json" {
+                currentPaths.insert(file.path)
+                if let ev = readCachedEvent(at: file), ev.isHostAlive {
+                    alive.append(ev)
+                }
+            }
+        }
+
+        currentPaths.insert(stateURL.path)
+        let fb = readCachedEvent(at: stateURL)
+        let aliveFallback: StateEvent? = (fb?.isHostAlive == true) ? fb : nil
+
+        for key in Array(fileModCache.keys) where !currentPaths.contains(key) {
+            fileModCache.removeValue(forKey: key)
+            parsedFiles.removeValue(forKey: key)
+        }
+
+        alive.sort { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+
+        let now = Date()
+        var sigParts: [String] = []
+        sigParts.reserveCapacity(alive.count + 1)
+        for ev in alive {
+            let (eff, stale) = ev.effectiveState(now: now)
+            sigParts.append("\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)")
+        }
+        if let af = aliveFallback {
+            let (eff, stale) = af.effectiveState(now: now)
+            sigParts.append("FB:\(af.terminalSessionID ?? "")|\(af.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(af.label ?? "")")
+        }
+        let signature = sigParts.joined(separator: ";")
+
+        liveSessions = alive
+        fallbackEvent = aliveFallback
+
+        if forceEmit || signature != lastSnapshotSignature {
+            lastSnapshotSignature = signature
+            onUpdate?(alive, aliveFallback)
+        }
+    }
+}

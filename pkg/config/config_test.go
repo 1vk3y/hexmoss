@@ -1,0 +1,61 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	// Missing file returns recommended defaults.
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load missing file: %v", err)
+	}
+	if cfg.Placement != "attached" || !cfg.TerminalOnly || !cfg.OcclusionSync || !cfg.AvoidText || cfg.ClickThrough {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+
+	// Partial JSON must preserve non-zero defaults for omitted boolean keys!
+	if err := os.WriteFile(path, []byte(`{"avoid_text": false, "scale": "large"}`), 0600); err != nil {
+		t.Fatalf("write partial: %v", err)
+	}
+	partial, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load partial: %v", err)
+	}
+	if partial.AvoidText != false || partial.Scale != "large" || !partial.TerminalOnly || !partial.OcclusionSync {
+		t.Fatalf("partial load clobbered defaults: %+v", partial)
+	}
+
+	// Flexible Set & hyphenated key normalization.
+	if err := partial.Set("click-through", "on"); err != nil {
+		t.Fatalf("Set click-through: %v", err)
+	}
+	if err := partial.Set("placement", "floating"); err != nil {
+		t.Fatalf("Set placement: %v", err)
+	}
+	if err := partial.Set("placement", "bogus"); err == nil {
+		t.Fatalf("expected error for invalid placement")
+	}
+	if err := partial.Set("unknown_key", "1"); err == nil {
+		t.Fatalf("expected error for unknown key")
+	}
+
+	if err := SaveAtomic(path, partial); err != nil {
+		t.Fatalf("SaveAtomic: %v", err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !reloaded.ClickThrough || reloaded.Placement != "floating" || reloaded.Scale != "large" {
+		t.Fatalf("reloaded mismatch: %+v", reloaded)
+	}
+	if got, err := reloaded.Get("placement"); err != nil || got != "floating" {
+		t.Fatalf("Get(placement) = (%q, %v)", got, err)
+	}
+}

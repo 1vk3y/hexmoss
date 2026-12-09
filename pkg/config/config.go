@@ -1,0 +1,353 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const (
+	ConfigVersion  = 1
+	EnvConfigPath  = "NYXO_CONFIG"
+	MaxConfigBytes = 32 * 1024
+)
+
+// Config defines the unified behavior switches shared bidirectionally between
+// the `nyxo` CLI and `Nyxo.app` (macOS overlay). Every switch has a sane default.
+type Config struct {
+	Version           int      `json:"version"`
+	ActiveSpecies     string   `json:"active_species"`
+	Placement         string   `json:"placement"`           // attached | floating
+	TerminalOnly      bool     `json:"terminal_only"`       // true: show only on active Agent CLI windows/tabs
+	OcclusionSync     bool     `json:"occlusion_sync"`      // true: share normal z-order so other apps cover cleanly
+	AvoidText         bool     `json:"avoid_text"`          // true: dodge iTerm2 text + ghost-fade when full-width
+	ClickThrough      bool     `json:"click_through"`       // false: allow hover pill & drag fine-tuning
+	PopOutUrgent      bool     `json:"pop_out_urgent"`      // false: keep menu-bar alert without popping over other apps
+	AlwaysShowPill    bool     `json:"always_show_pill"`    // false: reveal status pill on hover/urgent only
+	Scale             string   `json:"scale"`               // small | medium | large
+	Speed             string   `json:"speed"`               // fast | medium | slow | off
+	Locale            string   `json:"locale"`              // bilingual | zh | en
+	AnchorInsetRight  float64  `json:"anchor_inset_right"`  // right margin inside terminal window/pane (pt)
+	AnchorInsetBottom float64  `json:"anchor_inset_bottom"` // bottom inset above statusLine/prompt (pt)
+	FloatingX         *float64 `json:"floating_x,omitempty"`
+	FloatingY         *float64 `json:"floating_y,omitempty"`
+}
+
+// KeySpec documents one user-configurable key for `nyxo config list`.
+type KeySpec struct {
+	Key         string
+	Default     string
+	Allowed     string
+	Description string
+}
+
+// DefaultConfig returns Nyxo's recommended default configuration.
+func DefaultConfig() Config {
+	return Config{
+		Version:           ConfigVersion,
+		ActiveSpecies:     "astra",
+		Placement:         "attached",
+		TerminalOnly:      true,
+		OcclusionSync:     true,
+		AvoidText:         true,
+		ClickThrough:      false,
+		PopOutUrgent:      false,
+		AlwaysShowPill:    false,
+		Scale:             "medium",
+		Speed:             "medium",
+		Locale:            "bilingual",
+		AnchorInsetRight:  24,
+		AnchorInsetBottom: 78,
+	}
+}
+
+// AllKeySpecs returns canonical documentation for all user-facing config keys.
+func AllKeySpecs() []KeySpec {
+	return []KeySpec{
+		{Key: "active_species", Default: "astra", Allowed: "<species slug>", Description: "当前陪伴物种 / Active partner species"},
+		{Key: "placement", Default: "attached", Allowed: "attached | floating", Description: "贴附终端窗口或全局悬浮 / Dock to terminal or float globally"},
+		{Key: "terminal_only", Default: "true", Allowed: "true | false", Description: "仅在开启 Agent CLI 的窗口显示 / Only show on Agent CLI windows"},
+		{Key: "occlusion_sync", Default: "true", Allowed: "true | false", Description: "同层级自然遮挡（不盖住其他应用）/ Match terminal z-order"},
+		{Key: "avoid_text", Default: "true", Allowed: "true | false", Description: "智能避让终端文字（满屏淡出穿透）/ Dodge terminal text (iTerm2)"},
+		{Key: "click_through", Default: "false", Allowed: "true | false", Description: "常驻点击穿透 / Always pass mouse clicks through"},
+		{Key: "pop_out_urgent", Default: "false", Allowed: "true | false", Description: "审批或报错时突破遮挡置顶提醒 / Float above apps on approval/error"},
+		{Key: "always_show_pill", Default: "false", Allowed: "true | false", Description: "常驻底部状态胶囊 / Keep status pill visible without hover"},
+		{Key: "scale", Default: "medium", Allowed: "small | medium | large", Description: "像素尺寸 / Sprite display scale"},
+		{Key: "speed", Default: "medium", Allowed: "fast | medium | slow | off", Description: "动画速度 / Animation cadence (off = reduced motion)"},
+		{Key: "locale", Default: "bilingual", Allowed: "bilingual | zh | en", Description: "界面语言对照模式 / UI language display mode"},
+		{Key: "anchor_inset_right", Default: "24", Allowed: "0..400", Description: "贴附右边距 (pt) / Right inset inside terminal"},
+		{Key: "anchor_inset_bottom", Default: "78", Allowed: "0..600", Description: "贴附底边距 (pt) / Bottom inset above statusLine"},
+	}
+}
+
+// DefaultConfigPath resolves ~/.config/nyxo/config.json (respecting NYXO_CONFIG & XDG_CONFIG_HOME).
+func DefaultConfigPath() string {
+	if env := strings.TrimSpace(os.Getenv(EnvConfigPath)); env != "" {
+		return env
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "nyxo", "config.json")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".config", "nyxo", "config.json")
+	}
+	return filepath.Join(os.TempDir(), "nyxo-config.json")
+}
+
+// Load reads Config from path on top of DefaultConfig() so omitted fields keep
+// their recommended defaults. Missing files cleanly return DefaultConfig().
+func Load(path string) (Config, error) {
+	cfg := DefaultConfig()
+	if strings.TrimSpace(path) == "" {
+		return cfg, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxConfigBytes+1))
+	if err != nil {
+		return cfg, err
+	}
+	if len(data) > MaxConfigBytes {
+		return cfg, fmt.Errorf("config file exceeds %d bytes", MaxConfigBytes)
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return DefaultConfig(), fmt.Errorf("parse config: %w", err)
+	}
+	cfg.Normalize()
+	return cfg, nil
+}
+
+// Normalize clamps out-of-range values back to safe defaults.
+func (c *Config) Normalize() {
+	def := DefaultConfig()
+	if c.Version <= 0 {
+		c.Version = ConfigVersion
+	}
+	c.ActiveSpecies = strings.ToLower(strings.TrimSpace(c.ActiveSpecies))
+	if c.ActiveSpecies == "" {
+		c.ActiveSpecies = def.ActiveSpecies
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Placement)) {
+	case "attached", "floating":
+		c.Placement = strings.ToLower(strings.TrimSpace(c.Placement))
+	default:
+		c.Placement = def.Placement
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Scale)) {
+	case "small", "medium", "large":
+		c.Scale = strings.ToLower(strings.TrimSpace(c.Scale))
+	default:
+		c.Scale = def.Scale
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Speed)) {
+	case "fast", "medium", "slow", "off":
+		c.Speed = strings.ToLower(strings.TrimSpace(c.Speed))
+	default:
+		c.Speed = def.Speed
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Locale)) {
+	case "bilingual", "zh", "en":
+		c.Locale = strings.ToLower(strings.TrimSpace(c.Locale))
+	default:
+		c.Locale = def.Locale
+	}
+	if c.AnchorInsetRight < 0 || c.AnchorInsetRight > 400 {
+		c.AnchorInsetRight = def.AnchorInsetRight
+	}
+	if c.AnchorInsetBottom < 0 || c.AnchorInsetBottom > 600 {
+		c.AnchorInsetBottom = def.AnchorInsetBottom
+	}
+}
+
+// Get returns the string representation of a single config key.
+func (c Config) Get(key string) (string, error) {
+	switch normalizeKey(key) {
+	case "active_species":
+		return c.ActiveSpecies, nil
+	case "placement":
+		return c.Placement, nil
+	case "terminal_only":
+		return strconv.FormatBool(c.TerminalOnly), nil
+	case "occlusion_sync":
+		return strconv.FormatBool(c.OcclusionSync), nil
+	case "avoid_text":
+		return strconv.FormatBool(c.AvoidText), nil
+	case "click_through":
+		return strconv.FormatBool(c.ClickThrough), nil
+	case "pop_out_urgent":
+		return strconv.FormatBool(c.PopOutUrgent), nil
+	case "always_show_pill":
+		return strconv.FormatBool(c.AlwaysShowPill), nil
+	case "scale":
+		return c.Scale, nil
+	case "speed":
+		return c.Speed, nil
+	case "locale":
+		return c.Locale, nil
+	case "anchor_inset_right":
+		return strconv.FormatFloat(c.AnchorInsetRight, 'f', -1, 64), nil
+	case "anchor_inset_bottom":
+		return strconv.FormatFloat(c.AnchorInsetBottom, 'f', -1, 64), nil
+	default:
+		return "", fmt.Errorf("unknown config key %q", key)
+	}
+}
+
+// Set validates and updates a single config key.
+func (c *Config) Set(key, rawValue string) error {
+	val := strings.TrimSpace(rawValue)
+	switch normalizeKey(key) {
+	case "active_species":
+		s := strings.ToLower(val)
+		if s == "" {
+			return fmt.Errorf("active_species cannot be empty")
+		}
+		c.ActiveSpecies = s
+	case "placement":
+		s := strings.ToLower(val)
+		if s != "attached" && s != "floating" {
+			return fmt.Errorf("invalid placement %q (expected attached or floating)", rawValue)
+		}
+		c.Placement = s
+	case "terminal_only":
+		b, err := parseBoolFlexible(val)
+		if err != nil {
+			return err
+		}
+		c.TerminalOnly = b
+	case "occlusion_sync":
+		b, err := parseBoolFlexible(val)
+		if err != nil {
+			return err
+		}
+		c.OcclusionSync = b
+	case "avoid_text":
+		b, err := parseBoolFlexible(val)
+		if err != nil {
+			return err
+		}
+		c.AvoidText = b
+	case "click_through":
+		b, err := parseBoolFlexible(val)
+		if err != nil {
+			return err
+		}
+		c.ClickThrough = b
+	case "pop_out_urgent":
+		b, err := parseBoolFlexible(val)
+		if err != nil {
+			return err
+		}
+		c.PopOutUrgent = b
+	case "always_show_pill":
+		b, err := parseBoolFlexible(val)
+		if err != nil {
+			return err
+		}
+		c.AlwaysShowPill = b
+	case "scale":
+		s := strings.ToLower(val)
+		if s != "small" && s != "medium" && s != "large" {
+			return fmt.Errorf("invalid scale %q (expected small, medium, or large)", rawValue)
+		}
+		c.Scale = s
+	case "speed":
+		s := strings.ToLower(val)
+		if s != "fast" && s != "medium" && s != "slow" && s != "off" {
+			return fmt.Errorf("invalid speed %q (expected fast, medium, slow, or off)", rawValue)
+		}
+		c.Speed = s
+	case "locale":
+		s := strings.ToLower(val)
+		if s != "bilingual" && s != "zh" && s != "en" {
+			return fmt.Errorf("invalid locale %q (expected bilingual, zh, or en)", rawValue)
+		}
+		c.Locale = s
+	case "anchor_inset_right":
+		n, err := strconv.ParseFloat(val, 64)
+		if err != nil || n < 0 || n > 400 {
+			return fmt.Errorf("invalid anchor_inset_right %q (expected 0..400)", rawValue)
+		}
+		c.AnchorInsetRight = n
+	case "anchor_inset_bottom":
+		n, err := strconv.ParseFloat(val, 64)
+		if err != nil || n < 0 || n > 600 {
+			return fmt.Errorf("invalid anchor_inset_bottom %q (expected 0..600)", rawValue)
+		}
+		c.AnchorInsetBottom = n
+	default:
+		return fmt.Errorf("unknown config key %q (run `nyxo config list` to view all keys)", key)
+	}
+	return nil
+}
+
+// SaveAtomic writes cfg atomically with 0600 permissions so Nyxo.app hot-reloads cleanly.
+func SaveAtomic(path string, cfg Config) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("config path is empty")
+	}
+	cfg.Normalize()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+func normalizeKey(k string) string {
+	s := strings.ToLower(strings.TrimSpace(k))
+	return strings.ReplaceAll(s, "-", "_")
+}
+
+func parseBoolFlexible(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "on", "yes", "1":
+		return true, nil
+	case "false", "off", "no", "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid boolean %q (expected true/false or on/off)", raw)
+	}
+}
