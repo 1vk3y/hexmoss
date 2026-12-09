@@ -23,8 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var textAvoidance: Bool = true
     private var textInteractionMode: TextInteractionMode = .terrain
     private var popOutUrgent: Bool = false
-    private var showPillOnHover: Bool = false
-    private var showNameplate: Bool = true
+    private var showPillOnHover: Bool = true
     private var manuallyHidden: Bool = false
 
     private var anchorInsetRight: CGFloat = 24
@@ -217,7 +216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let textModeChanged = (textInteractionMode != cfg.textInteractionMode)
         let clickThroughChanged = (clickThrough != cfg.clickThrough)
         let hoverPillChanged = (showPillOnHover != cfg.showPillOnHover)
-        let nameplateChanged = (showNameplate != cfg.showNameplate)
         let insetsChanged = (abs(Double(anchorInsetRight) - cfg.anchorInsetRight) > 0.5 ||
                              abs(Double(anchorInsetBottom) - cfg.anchorInsetBottom) > 0.5)
         let floatingChanged = (floatingOriginX != cfg.floatingX || floatingOriginY != cfg.floatingY)
@@ -234,7 +232,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clickThrough = cfg.clickThrough
         popOutUrgent = cfg.popOutUrgent
         showPillOnHover = cfg.showPillOnHover
-        showNameplate = cfg.showNameplate
         anchorInsetRight = CGFloat(max(0, min(2000, cfg.anchorInsetRight)))
         anchorInsetBottom = CGFloat(max(0, min(2000, cfg.anchorInsetBottom)))
         floatingOriginX = cfg.floatingX
@@ -247,7 +244,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             habitat.updateTerrain(nil)
         }
         canvasView?.showPillOnHover = showPillOnHover
-        canvasView?.showNameplate = showNameplate
 
         guard !initial, panel != nil else { return }
 
@@ -286,13 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             } else if hoverPillChanged {
                 showToast(
-                    showPillOnHover ? t("✓ 悬停显示状态胶囊：开启", "✓ Hover Status Pill: ON") : t("✓ 悬停显示状态胶囊：关闭", "✓ Hover Status Pill: OFF"),
-                    accent: NSColor(hex: "#4CE0C5")!,
-                    duration: 1.8
-                )
-            } else if nameplateChanged {
-                showToast(
-                    showNameplate ? t("✓ #编号与名称胶囊：开启", "✓ #ID & Nameplate: ON") : t("✓ #编号与名称胶囊：关闭", "✓ #ID & Nameplate: OFF"),
+                    showPillOnHover ? t("✓ 悬停显示底部胶囊：开启", "✓ Hover Bottom Pill: ON") : t("✓ 悬停显示底部胶囊：关闭", "✓ Hover Bottom Pill: OFF"),
                     accent: NSColor(hex: "#4CE0C5")!,
                     duration: 1.8
                 )
@@ -440,7 +430,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.activeStage = resolvedStageNumber()
         canvasView.pixelScale = scale.cgFloat
         canvasView.showPillOnHover = showPillOnHover
-        canvasView.showNameplate = showNameplate
         canvasView.dragBoundsProvider = { [weak self] in
             guard let self = self, self.placementMode == .attached else { return nil }
             return self.currentAnchor?.anchorFrame
@@ -774,11 +763,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             canvasView.activeStage = resolvedStageNumber()
         }
         let plate = resolvedNameplate()
-        canvasView.showNameplate = showNameplate
         canvasView.nameplateNumber = plate.number
         canvasView.nameplateTitle = plate.title
         canvasView.effectiveState = displayedState
-        canvasView.caption = currentCaption()
+        canvasView.caption = compactHoverStatus()
         canvasView.frameIndex = frameIndex
         updateMenuBarIcon()
 
@@ -1398,12 +1386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popOutItem.state = popOutUrgent ? .on : .off
         menu.addItem(popOutItem)
 
-        let nameplateItem = NSMenuItem(title: t("显示 #编号与名称胶囊", "Show #ID & Nameplate"), action: #selector(toggleShowNameplate), keyEquivalent: "")
-        nameplateItem.target = self
-        nameplateItem.state = showNameplate ? .on : .off
-        menu.addItem(nameplateItem)
-
-        let pillItem = NSMenuItem(title: t("悬停显示底部胶囊", "Show Status Pill on Hover"), action: #selector(toggleShowPillOnHover), keyEquivalent: "")
+        let pillItem = NSMenuItem(title: t("悬停显示底部胶囊", "Show Bottom Pill on Hover"), action: #selector(toggleShowPillOnHover), keyEquivalent: "")
         pillItem.target = self
         pillItem.state = showPillOnHover ? .on : .off
         menu.addItem(pillItem)
@@ -1685,8 +1668,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return (num, defaultName.isEmpty ? theme.displayName : defaultName)
     }
 
-    @objc private func toggleShowNameplate() {
-        configStore.update { $0.showNameplate.toggle() }
+    private func compactHoverStatus() -> String {
+        if isShowingEgg, let egg = growthProfile?.activeEgg {
+            return egg.isReady() ? t("✨ 可破壳", "✨ Ready") : "\(egg.overallPercent())%"
+        }
+        if let previewStage = previewStageOverride, let th = currentTheme() {
+            let stObj = th.stageObj(for: previewStage)
+            return "Lv.\(stObj.minLevel)+"
+        }
+        switch displayedState {
+        case .idle:
+            return t("空闲", "idle")
+        case .thinking:
+            return t("◌ 思考", "◌ think")
+        case .working:
+            return t("✦ 工作", "✦ work")
+        case .subagentsRunning:
+            if let cnt = activeEvent?.subagentCount, cnt > 0 {
+                return "⚡×\(cnt)"
+            }
+            return t("⚡ 协作", "⚡ swarm")
+        case .waitingApproval:
+            return t("◈ 待审批", "◈ approve?")
+        case .error:
+            return t("✕ 报错", "✕ error!")
+        case .sleeping:
+            return "☽ Zzz"
+        case .hatching:
+            return t("✨ 破壳", "✨ hatch")
+        }
     }
 
     @objc private func toggleShowPillOnHover() {

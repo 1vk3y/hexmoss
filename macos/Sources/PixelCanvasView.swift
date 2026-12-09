@@ -4,7 +4,7 @@ import CoreGraphics
 @MainActor
 final class PixelCanvasView: NSView {
     static let sidePadding: CGFloat = 14
-    static let topPadding: CGFloat = 26
+    static let topPadding: CGFloat = 12
     static let bottomPillReserve: CGFloat = 30
 
     var theme: CompiledTheme? {
@@ -40,19 +40,12 @@ final class PixelCanvasView: NSView {
             needsDisplay = true
         }
     }
-    var showPillOnHover: Bool = false {
+    var showPillOnHover: Bool = true {
         didSet {
             if !showPillOnHover {
                 externalHovered = false
             }
             if oldValue != showPillOnHover {
-                needsDisplay = true
-            }
-        }
-    }
-    var showNameplate: Bool = true {
-        didSet {
-            if oldValue != showNameplate {
                 needsDisplay = true
             }
         }
@@ -347,78 +340,12 @@ final class PixelCanvasView: NSView {
             break
         }
 
-        if showNameplate && (!nameplateNumber.isEmpty || !nameplateTitle.isEmpty) {
-            drawNameplatePill(in: ctx)
-        }
-
         let hasToast = !(toastText ?? "").isEmpty
         let isEffectivelyHovered = isHovered || externalHovered
         let showPill = hasToast || (showPillOnHover && isEffectivelyHovered)
         if showPill {
             drawStatusPill(in: ctx, belowY: Self.topPadding + spriteH + 4, hasToast: hasToast)
         }
-    }
-
-    /// Draws the top borderless, high-transparency nameplate capsule showing `#ID` and name/nickname.
-    private func drawNameplatePill(in ctx: CGContext) {
-        let attrStr = NSMutableAttributedString()
-        let para = NSMutableParagraphStyle()
-        para.lineBreakMode = .byTruncatingTail
-        para.alignment = .center
-
-        let numFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
-        let titleFont = NSFont.systemFont(ofSize: 10.0, weight: .medium)
-
-        if !nameplateNumber.isEmpty {
-            let numAttrs: [NSAttributedString.Key: Any] = [
-                .font: numFont,
-                .foregroundColor: NSColor(srgbRed: 0.64, green: 0.87, blue: 0.90, alpha: 0.85),
-                .paragraphStyle: para,
-            ]
-            attrStr.append(NSAttributedString(string: nameplateNumber, attributes: numAttrs))
-        }
-        if !nameplateNumber.isEmpty && !nameplateTitle.isEmpty {
-            attrStr.append(NSAttributedString(string: " ", attributes: [.font: numFont, .paragraphStyle: para]))
-        }
-        if !nameplateTitle.isEmpty {
-            let titleAttrs: [NSAttributedString.Key: Any] = [
-                .font: titleFont,
-                .foregroundColor: NSColor(white: 0.96, alpha: 0.90),
-                .paragraphStyle: para,
-            ]
-            attrStr.append(NSAttributedString(string: nameplateTitle, attributes: titleAttrs))
-        }
-        guard attrStr.length > 0 else { return }
-
-        let measured = attrStr.size()
-        let padH: CGFloat = 8
-        let padV: CGFloat = 2.5
-        let maxPillW = bounds.width - 6
-        let pillW = min(maxPillW, ceil(measured.width) + padH * 2)
-        let pillH = min(Self.topPadding - 5, ceil(measured.height) + padV * 2)
-        let pillX = floor((bounds.width - pillW) / 2.0)
-        let pillY = floor(max(2, Self.topPadding - pillH - 4))
-        let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
-        let radius = pillH / 2.0
-
-        ctx.saveGState()
-        ctx.setShouldAntialias(true)
-        let path = CGPath(roundedRect: pillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        ctx.addPath(path)
-        // Borderless, high-transparency frosted tint (zero stroke).
-        ctx.setFillColor(NSColor(srgbRed: 0.05, green: 0.07, blue: 0.11, alpha: 0.36).cgColor)
-        ctx.fillPath()
-        ctx.restoreGState()
-
-        let textH = ceil(measured.height)
-        let drawY = pillY + floor((pillH - textH) / 2.0) - 0.5
-        let drawRect = CGRect(
-            x: pillX + padH,
-            y: drawY,
-            width: max(8, pillW - padH * 2),
-            height: textH + 1
-        )
-        attrStr.draw(in: drawRect)
     }
 
     private func drawWaterBubblesFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, phase: Double) {
@@ -512,32 +439,68 @@ final class PixelCanvasView: NSView {
     }
 
     private func drawStatusPill(in ctx: CGContext, belowY: CGFloat, hasToast: Bool) {
-        let text: String
-        let accent: NSColor
-        let highlightText: Bool
+        let attrStr = NSMutableAttributedString()
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        para.alignment = .center
+
         if hasToast, let tt = toastText {
-            text = tt
-            accent = toastAccent ?? NSColor(hex: "#FFD166")!
-            highlightText = true
+            let accent = toastAccent ?? NSColor(hex: "#FFD166")!
+            let toastAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 10.0, weight: .medium),
+                .foregroundColor: accent,
+                .paragraphStyle: para,
+            ]
+            attrStr.append(NSAttributedString(string: tt, attributes: toastAttrs))
         } else {
-            text = caption.isEmpty ? "\(effectiveState.icon) \(effectiveState.shortLabel)" : caption
-            accent = effectiveState.accentColor
-            highlightText = effectiveState.isUrgent
+            let numFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
+            let nameFont = NSFont.systemFont(ofSize: 10.0, weight: .medium)
+            let statusFont = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+
+            if !nameplateNumber.isEmpty {
+                attrStr.append(NSAttributedString(string: nameplateNumber, attributes: [
+                    .font: numFont,
+                    .foregroundColor: NSColor(srgbRed: 0.64, green: 0.87, blue: 0.90, alpha: 0.88),
+                    .paragraphStyle: para,
+                ]))
+            }
+            if !nameplateNumber.isEmpty && !nameplateTitle.isEmpty {
+                attrStr.append(NSAttributedString(string: " ", attributes: [.font: numFont, .paragraphStyle: para]))
+            }
+            if !nameplateTitle.isEmpty {
+                attrStr.append(NSAttributedString(string: nameplateTitle, attributes: [
+                    .font: nameFont,
+                    .foregroundColor: NSColor(white: 0.96, alpha: 0.93),
+                    .paragraphStyle: para,
+                ]))
+            }
+            let statusStr = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !statusStr.isEmpty {
+                if attrStr.length > 0 {
+                    attrStr.append(NSAttributedString(string: " · ", attributes: [
+                        .font: statusFont,
+                        .foregroundColor: NSColor(white: 0.75, alpha: 0.52),
+                        .paragraphStyle: para,
+                    ]))
+                }
+                let statusColor = (effectiveState == .idle || effectiveState == .sleeping)
+                    ? NSColor(white: 0.85, alpha: 0.78)
+                    : effectiveState.accentColor.withAlphaComponent(0.92)
+                attrStr.append(NSAttributedString(string: statusStr, attributes: [
+                    .font: statusFont,
+                    .foregroundColor: statusColor,
+                    .paragraphStyle: para,
+                ]))
+            }
         }
+        guard attrStr.length > 0 else { return }
 
-        let font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: highlightText ? accent : NSColor(white: 0.94, alpha: 0.96),
-        ]
-        let nsStr = text as NSString
-        let textSize = nsStr.size(withAttributes: attrs)
-
+        let textSize = attrStr.size()
         let padH: CGFloat = 9
-        let padV: CGFloat = 3.5
+        let padV: CGFloat = 3.0
         let maxPillW = bounds.width - 4
         let pillW = min(maxPillW, ceil(textSize.width) + padH * 2)
-        let pillH = ceil(textSize.height) + padV * 2
+        let pillH = min(Self.bottomPillReserve - 6, ceil(textSize.height) + padV * 2)
         let pillX = floor((bounds.width - pillW) / 2.0)
         let pillY = floor(belowY)
         let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
@@ -547,22 +510,20 @@ final class PixelCanvasView: NSView {
         ctx.setShouldAntialias(true)
         let path = CGPath(roundedRect: pillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         ctx.addPath(path)
-        ctx.setFillColor(NSColor(srgbRed: 0.07, green: 0.08, blue: 0.12, alpha: 0.88).cgColor)
+        // Borderless, high-transparency frosted tint (zero stroke).
+        let bgAlpha: CGFloat = hasToast ? 0.56 : 0.40
+        ctx.setFillColor(NSColor(srgbRed: 0.05, green: 0.07, blue: 0.11, alpha: bgAlpha).cgColor)
         ctx.fillPath()
-
-        ctx.addPath(path)
-        let borderAlpha: CGFloat = highlightText ? 0.85 : 0.34
-        ctx.setStrokeColor(accent.withAlphaComponent(borderAlpha).cgColor)
-        ctx.setLineWidth(1.0)
-        ctx.strokePath()
         ctx.restoreGState()
 
+        let textH = ceil(textSize.height)
+        let drawY = pillY + floor((pillH - textH) / 2.0) - 0.5
         let drawRect = CGRect(
             x: pillX + padH,
-            y: pillY + padV - 0.5,
-            width: pillW - padH * 2,
-            height: pillH - padV * 2 + 1
+            y: drawY,
+            width: max(8, pillW - padH * 2),
+            height: textH + 1
         )
-        nsStr.draw(in: drawRect, withAttributes: attrs)
+        attrStr.draw(in: drawRect)
     }
 }

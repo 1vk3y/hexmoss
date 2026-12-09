@@ -28,8 +28,7 @@ type Config struct {
 	TextInteraction   string   `json:"text_interaction"`    // terrain | dodge | off
 	ClickThrough      bool     `json:"click_through"`       // false: allow hover pill & drag fine-tuning
 	PopOutUrgent      bool     `json:"pop_out_urgent"`      // false: keep menu-bar alert without popping over other apps
-	ShowPillOnHover   bool     `json:"show_pill_on_hover"`  // false: hide status pill; true: reveal only while mouse hovers creature
-	ShowNameplate     bool     `json:"show_nameplate"`      // true: show borderless translucent #ID + name/nickname pill
+	ShowPillOnHover   bool     `json:"show_pill_on_hover"`  // true: hidden at rest; reveal translucent #ID+name+status bottom pill on hover
 	Scale             string   `json:"scale"`               // small | medium | large
 	Speed             string   `json:"speed"`               // fast | medium | slow | off
 	Locale            string   `json:"locale"`              // zh | en
@@ -59,8 +58,7 @@ func DefaultConfig() Config {
 		TextInteraction:   "terrain",
 		ClickThrough:      false,
 		PopOutUrgent:      false,
-		ShowPillOnHover:   false,
-		ShowNameplate:     true,
+		ShowPillOnHover:   true,
 		Scale:             "medium",
 		Speed:             "medium",
 		Locale:            "zh",
@@ -80,8 +78,7 @@ func AllKeySpecs() []KeySpec {
 		{Key: "text_interaction", Default: "terrain", Allowed: "terrain | dodge | off", Description: "终端文字互动模式（生态地形/轻量避让/关闭）/ Text habitat mode"},
 		{Key: "click_through", Default: "false", Allowed: "true | false", Description: "常驻点击穿透 / Always pass mouse clicks through"},
 		{Key: "pop_out_urgent", Default: "false", Allowed: "true | false", Description: "审批或报错时突破遮挡置顶提醒 / Float above apps on approval/error"},
-		{Key: "show_pill_on_hover", Default: "false", Allowed: "true | false", Description: "鼠标移上小怪兽时显示底部胶囊（默认不显示）/ Reveal status pill on hover"},
-		{Key: "show_nameplate", Default: "true", Allowed: "true | false", Description: "显示无边框半透明 #编号与名称/昵称胶囊（默认开启）/ Show translucent #ID & name pill"},
+		{Key: "show_pill_on_hover", Default: "true", Allowed: "true | false", Description: "静置隐藏胶囊，鼠标移上时在底部显示无边框透明 #编号/名称与状态胶囊 / Reveal translucent bottom pill on hover"},
 		{Key: "scale", Default: "medium", Allowed: "small | medium | large", Description: "像素尺寸 / Sprite display scale"},
 		{Key: "speed", Default: "medium", Allowed: "fast | medium | slow | off", Description: "动画速度 / Animation cadence (off = reduced motion)"},
 		{Key: "locale", Default: "zh", Allowed: "zh | en", Description: "菜单界面语言 / Menu UI language"},
@@ -210,10 +207,8 @@ func (c Config) Get(key string) (string, error) {
 		return strconv.FormatBool(c.ClickThrough), nil
 	case "pop_out_urgent":
 		return strconv.FormatBool(c.PopOutUrgent), nil
-	case "show_pill_on_hover", "hover_pill", "always_show_pill":
+	case "show_pill_on_hover", "hover_pill", "show_nameplate", "nameplate", "always_show_pill":
 		return strconv.FormatBool(c.ShowPillOnHover), nil
-	case "show_nameplate", "nameplate":
-		return strconv.FormatBool(c.ShowNameplate), nil
 	case "scale":
 		return c.Scale, nil
 	case "speed":
@@ -287,18 +282,12 @@ func (c *Config) Set(key, rawValue string) error {
 			return err
 		}
 		c.PopOutUrgent = b
-	case "show_pill_on_hover", "hover_pill", "always_show_pill":
+	case "show_pill_on_hover", "hover_pill", "show_nameplate", "nameplate", "always_show_pill":
 		b, err := parseBoolFlexible(val)
 		if err != nil {
 			return err
 		}
 		c.ShowPillOnHover = b
-	case "show_nameplate", "nameplate":
-		b, err := parseBoolFlexible(val)
-		if err != nil {
-			return err
-		}
-		c.ShowNameplate = b
 	case "scale":
 		s := strings.ToLower(val)
 		if s != "small" && s != "medium" && s != "large" {

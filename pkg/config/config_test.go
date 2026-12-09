@@ -70,30 +70,15 @@ func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
 		t.Fatalf("Set avoid_text=true should restore terrain mode: %v %+v", err, reloaded)
 	}
 
-	// Verify show_pill_on_hover defaults to false and ignores legacy always_show_pill=true on load.
-	if cfg.ShowPillOnHover {
-		t.Fatalf("expected show_pill_on_hover default false, got true")
+	// Verify show_pill_on_hover defaults to true (hidden at rest, revealed on hover)
+	// and can be toggled off via config.
+	if !cfg.ShowPillOnHover {
+		t.Fatalf("expected show_pill_on_hover default true, got false")
+	}
+	if err := reloaded.Set("show_pill_on_hover", "false"); err != nil || reloaded.ShowPillOnHover {
+		t.Fatalf("Set show_pill_on_hover=false failed: %v %+v", err, reloaded)
 	}
 	if err := reloaded.Set("show_pill_on_hover", "true"); err != nil || !reloaded.ShowPillOnHover {
 		t.Fatalf("Set show_pill_on_hover=true failed: %v %+v", err, reloaded)
-	}
-	legacyPath := filepath.Join(dir, "legacy.json")
-	if err := os.WriteFile(legacyPath, []byte(`{"always_show_pill": true}`), 0600); err != nil {
-		t.Fatalf("write legacy: %v", err)
-	}
-	legacyCfg, err := Load(legacyPath)
-	if err != nil {
-		t.Fatalf("Load legacy: %v", err)
-	}
-	if legacyCfg.ShowPillOnHover {
-		t.Fatalf("legacy always_show_pill=true should not force show_pill_on_hover=true")
-	}
-
-	// Verify show_nameplate defaults to true and can be toggled off via config.
-	if !cfg.ShowNameplate || !legacyCfg.ShowNameplate {
-		t.Fatalf("expected show_nameplate default true")
-	}
-	if err := reloaded.Set("show_nameplate", "false"); err != nil || reloaded.ShowNameplate {
-		t.Fatalf("Set show_nameplate=false failed: %v %+v", err, reloaded)
 	}
 }
