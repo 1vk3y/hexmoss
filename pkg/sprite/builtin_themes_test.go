@@ -6,7 +6,7 @@ import (
 )
 
 func TestAllBuiltinThemesStrictGridAndStates(t *testing.T) {
-	expectedNames := []string{"astra", "pyro", "sylva", "egg_ember", "egg_pulse", "egg_shadow"}
+	expectedNames := []string{"astra", "pyro", "sylva", "lotus", "egg_ember", "egg_pulse", "egg_shadow"}
 	themes := BuiltinThemes()
 
 	if len(themes) != len(expectedNames) {
@@ -179,5 +179,17 @@ func TestEmbeddedSpeciesPacksEvolutionsAndAtlas(t *testing.T) {
 	}
 	if totalDex != 9 {
 		t.Fatalf("total starter Atlas entries = %d, want 9", totalDex)
+	}
+
+	lotus, ok := reg.Get("lotus")
+	if !ok {
+		t.Fatalf("expected standalone rooted species lotus (#010) in registry")
+	}
+	if lotus.Starter || lotus.DexNumber != 10 || lotus.LocomotionForStage(1) != "rooted" || lotus.StageCount() != 1 {
+		t.Fatalf("unexpected lotus metadata: starter=%v dex=%d loco=%s stages=%d",
+			lotus.Starter, lotus.DexNumber, lotus.LocomotionForStage(1), lotus.StageCount())
+	}
+	if got := len(lotus.AtlasEntries()); got != 1 {
+		t.Fatalf("lotus AtlasEntries = %d, want 1", got)
 	}
 }

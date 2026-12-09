@@ -10,7 +10,8 @@
   "eggPool": [
     "pyro",
     "astra",
-    "sylva"
+    "sylva",
+    "lotus"
   ],
   "eggAffinity": [
     "craft",
