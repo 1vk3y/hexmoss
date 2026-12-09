@@ -183,9 +183,9 @@ func TestEmbeddedSpeciesPacksEvolutionsAndAtlas(t *testing.T) {
 
 	lotus, ok := reg.Get("lotus")
 	if !ok {
-		t.Fatalf("expected standalone rooted species lotus (#010) in registry")
+		t.Fatalf("expected standalone aquatic species lotus (#010) in registry")
 	}
-	if lotus.Starter || lotus.DexNumber != 10 || lotus.LocomotionForStage(1) != "rooted" || lotus.StageCount() != 1 {
+	if lotus.Starter || lotus.DexNumber != 10 || lotus.LocomotionForStage(1) != "swimmer" || lotus.StageCount() != 1 {
 		t.Fatalf("unexpected lotus metadata: starter=%v dex=%d loco=%s stages=%d",
 			lotus.Starter, lotus.DexNumber, lotus.LocomotionForStage(1), lotus.StageCount())
 	}
