@@ -1,0 +1,33 @@
+HOST_ARCH := $(shell uname -m)
+ifeq ($(HOST_ARCH),arm64)
+GOARCH_NATIVE := arm64
+else
+GOARCH_NATIVE := amd64
+endif
+
+BIN_DIR ?= $(HOME)/.local/bin
+VERSION ?= v0.4.0-m4
+
+.PHONY: test test-race build-cli install-cli build-app install
+
+test:
+	CGO_ENABLED=0 go vet ./...
+	CGO_ENABLED=0 go test -count=1 ./...
+
+test-race:
+	CC=/usr/bin/clang go test -race -ldflags='-linkmode=external' ./...
+
+build-cli:
+	GOOS=darwin GOARCH=$(GOARCH_NATIVE) CGO_ENABLED=0 go build -ldflags "-X main.Version=$(VERSION)" -o ./bin/nyxo ./cmd/nyxo
+	file ./bin/nyxo
+
+install-cli:
+	mkdir -p $(BIN_DIR)
+	GOOS=darwin GOARCH=$(GOARCH_NATIVE) CGO_ENABLED=0 go build -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/nyxo ./cmd/nyxo
+	file $(BIN_DIR)/nyxo
+
+build-app:
+	./macos/build.sh
+
+install: install-cli
+	./macos/install.sh --autostart

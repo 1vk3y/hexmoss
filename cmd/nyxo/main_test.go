@@ -11,6 +11,7 @@ import (
 
 	"github.com/1vk3y/nyxo/pkg/adapter"
 	"github.com/1vk3y/nyxo/pkg/config"
+	"github.com/1vk3y/nyxo/pkg/growth"
 	"github.com/1vk3y/nyxo/pkg/sprite"
 )
 
@@ -225,5 +226,46 @@ func TestNicknameCLI(t *testing.T) {
 	errBuf.Reset()
 	if code := run([]string{"nickname", "--profile", profileFile, "--species", "pyro", "--clear"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "已恢复默认名称") {
 		t.Fatalf("clear nickname failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
+
+func TestForgeConfigAndEvolveCLI(t *testing.T) {
+	dir := t.TempDir()
+	forgeCfg := filepath.Join(dir, "forge.json")
+	keyFile := filepath.Join(dir, "creator.key")
+	var out, errBuf bytes.Buffer
+
+	// 1. Configure BYOK provider + creator handle/tag + Ed25519 identity
+	if code := run([]string{
+		"forge", "config",
+		"--config", forgeCfg,
+		"--key", keyFile,
+		"--provider", "gemini",
+		"--model", "gemini-2.5-flash",
+		"--handle", "@1vk3y",
+		"--tag", "CyberLab",
+		"--size", "32x32",
+	}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "@1vk3y") || !strings.Contains(out.String(), "32x32") {
+		t.Fatalf("forge config failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 2. Verify manual evolution confirmation CLI
+	profFile := filepath.Join(dir, "profile.json")
+	reg := sprite.NewRegistry()
+	astra, _ := reg.Get("astra")
+	prof := growth.NewProfile()
+	sp := prof.EnsureSpecies("astra")
+	growth.ApplyXP(prof, sp, 1500, astra, time.Now())
+	if sp.PendingEvolutionStage != 2 || sp.Stage != 1 {
+		t.Fatalf("expected pending evolution to stage 2, got stage=%d pending=%d", sp.Stage, sp.PendingEvolutionStage)
+	}
+	if err := growth.SaveProfileAtomic(profFile, prof); err != nil {
+		t.Fatalf("save profile: %v", err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"evolve", "--profile", profFile, "--species", "astra"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "进化仪式完成") {
+		t.Fatalf("evolve cmd failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }

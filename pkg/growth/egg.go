@@ -206,6 +206,17 @@ func HatchActiveEgg(p *Profile, reg *sprite.Registry, now time.Time) (*sprite.Th
 	if sp.HatchedFrom == "" {
 		sp.HatchedFrom = egg.EggID
 	}
+	if chosen.Creator != nil {
+		if sp.CreatorHandle == "" {
+			sp.CreatorHandle = chosen.Creator.Handle
+		}
+		if sp.CreatorTag == "" {
+			sp.CreatorTag = chosen.Creator.Tag
+		}
+	}
+	if chosen.GenomeHash != "" && sp.GenomeHash == "" {
+		sp.GenomeHash = chosen.GenomeHash
+	}
 	// Transfer incubation nutrients as birth nourishment!
 	sp.Nutrients.Add(egg.Nutrients)
 	p.ActiveSpecies = chosen.Name
@@ -260,11 +271,21 @@ func HatchActiveEgg(p *Profile, reg *sprite.Registry, now time.Time) (*sprite.Th
 // so hatching feels responsive to how the user coded during incubation.
 func resolveEggOutcome(p *Profile, egg *ActiveEgg, eggTheme *sprite.Theme, reg *sprite.Registry) *sprite.Theme {
 	var pool []*sprite.Theme
+	seen := make(map[string]bool)
 	if eggTheme != nil {
 		for _, slug := range eggTheme.EggPool {
-			if th, ok := reg.Get(slug); ok && !th.IsEgg() {
+			if th, ok := reg.Get(slug); ok && !th.IsEgg() && !seen[th.Name] {
 				pool = append(pool, th)
+				seen[th.Name] = true
 			}
+		}
+	}
+	// Include locally registered community/forged species packs in the hatch pool
+	// so Mystery Eggs can discover original creator-tagged creatures!
+	for _, th := range reg.ListSpecies() {
+		if th.Source == sprite.SourceCustom && !th.IsEgg() && !seen[th.Name] {
+			pool = append(pool, th)
+			seen[th.Name] = true
 		}
 	}
 	if len(pool) == 0 {

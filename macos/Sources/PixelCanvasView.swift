@@ -86,6 +86,7 @@ final class PixelCanvasView: NSView {
     var onMouseInteractionEnded: (() -> Void)?
     var dragBoundsProvider: (() -> NSRect?)?
     var onDoubleClick: (() -> Void)?
+    var onPrimaryClick: (() -> Void)?
     var onUrgentClick: (() -> Void)?
     var contextMenuProvider: (() -> NSMenu)?
 
@@ -108,6 +109,22 @@ final class PixelCanvasView: NSView {
         externalHovered = hovered
     }
 
+    /// Normalizes pixel size so 22x16, 24x24, and 32x32 sprites render at crisp,
+    /// balanced visual heights inside the terminal without oversized 32x32 sprites.
+    static func effectivePixelScale(for theme: CompiledTheme?, baseScale: CGFloat) -> CGFloat {
+        let pxH = CGFloat(theme?.pixelHeight ?? 16)
+        if pxH <= 18 {
+            return baseScale
+        }
+        let targetH: CGFloat = (pxH <= 26) ? (16.0 * baseScale * 1.15) : (16.0 * baseScale * 1.25)
+        let raw = max(1.5, targetH / pxH)
+        return max(1.5, (raw * 2.0).rounded() / 2.0)
+    }
+
+    private var renderPixelScale: CGFloat {
+        Self.effectivePixelScale(for: theme, baseScale: pixelScale)
+    }
+
     /// Returns true if the given macOS screen point lies over the creature sprite body
     /// (excluding the invisible bottom pill reserve), enabling hover-pill detection even
     /// when `click_through = true` (`panel.ignoresMouseEvents = true`).
@@ -116,8 +133,9 @@ final class PixelCanvasView: NSView {
         let frame = win.frame
         let pxW = CGFloat(theme?.pixelWidth ?? 22)
         let pxH = CGFloat(theme?.pixelHeight ?? 16)
-        let spriteW = pxW * pixelScale
-        let spriteH = pxH * pixelScale
+        let effScale = renderPixelScale
+        let spriteW = pxW * effScale
+        let spriteH = pxH * effScale
         let pad: CGFloat = 6
         let originX = frame.minX + floor((frame.width - spriteW) / 2.0) - pad
         let topY = frame.maxY - Self.topPadding + pad
@@ -136,8 +154,9 @@ final class PixelCanvasView: NSView {
     static func preferredSize(for theme: CompiledTheme?, scale: CGFloat) -> NSSize {
         let pxW = CGFloat(theme?.pixelWidth ?? 22)
         let pxH = CGFloat(theme?.pixelHeight ?? 16)
-        let width = max(168, pxW * scale + sidePadding * 2)
-        let height = pxH * scale + topPadding + bottomPillReserve
+        let effScale = effectivePixelScale(for: theme, baseScale: scale)
+        let width = max(168, pxW * effScale + sidePadding * 2)
+        let height = pxH * effScale + topPadding + bottomPillReserve
         return NSSize(width: width, height: height)
     }
 
@@ -148,8 +167,9 @@ final class PixelCanvasView: NSView {
         }
         let pxW = CGFloat(theme?.pixelWidth ?? 22)
         let pxH = CGFloat(theme?.pixelHeight ?? 16)
-        let spriteW = pxW * pixelScale
-        let spriteH = pxH * pixelScale
+        let effScale = renderPixelScale
+        let spriteW = pxW * effScale
+        let spriteH = pxH * effScale
         let pad: CGFloat = 6
         let originX = floor((bounds.width - spriteW) / 2.0) - pad
         let spriteRect = NSRect(
@@ -211,8 +231,11 @@ final class PixelCanvasView: NSView {
             onMouseInteractionEnded?()
             if event.clickCount >= 2 {
                 onDoubleClick?()
-            } else if effectiveState.isUrgent {
-                onUrgentClick?()
+            } else {
+                onPrimaryClick?()
+                if effectiveState.isUrgent {
+                    onUrgentClick?()
+                }
             }
         }
         dragStartMouse = nil
@@ -265,8 +288,9 @@ final class PixelCanvasView: NSView {
         let frame = anim.frames[frameIndex % anim.frames.count]
         let palette = stageObj.palette
 
-        let spriteW = CGFloat(theme.pixelWidth) * pixelScale
-        let spriteH = CGFloat(theme.pixelHeight) * pixelScale
+        let effScale = renderPixelScale
+        let spriteW = CGFloat(theme.pixelWidth) * effScale
+        let spriteH = CGFloat(theme.pixelHeight) * effScale
         let originX = floor((bounds.width - spriteW) / 2.0)
         let originY = Self.topPadding - bobOffsetY
 
@@ -311,7 +335,7 @@ final class PixelCanvasView: NSView {
         let flashColor = NSColor(srgbRed: 1.0, green: 0.97, blue: 0.85, alpha: 1.0).cgColor
 
         for (rIdx, row) in frame.rows.enumerated() {
-            let y = originY + CGFloat(rIdx) * pixelScale
+            let y = originY + CGFloat(rIdx) * effScale
             var cIdx = 0
             while cIdx < row.count {
                 let key = row[cIdx]
@@ -323,10 +347,10 @@ final class PixelCanvasView: NSView {
                 while runEnd < row.count && row[runEnd] == key {
                     runEnd += 1
                 }
-                let x = originX + CGFloat(cIdx) * pixelScale
-                let runW = CGFloat(runEnd - cIdx) * pixelScale
+                let x = originX + CGFloat(cIdx) * effScale
+                let runW = CGFloat(runEnd - cIdx) * effScale
                 ctx.setFillColor(flashSilhouette ? flashColor : color)
-                ctx.fill(CGRect(x: x, y: y, width: runW, height: pixelScale))
+                ctx.fill(CGRect(x: x, y: y, width: runW, height: effScale))
                 cIdx = runEnd
             }
         }

@@ -213,6 +213,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyConfig(_ cfg: NyxoConfig, initial: Bool, fromExternal: Bool) {
         let normalizedSpecies = normalizeSpeciesSlug(cfg.activeSpecies)
+        // Auto-discover newly forged packs from ~/.config/nyxo/packs if CLI switched to one!
+        if !themes.contains(where: { $0.name == normalizedSpecies }) {
+            themes = ThemeStore.loadAll()
+        }
         let resolvedSpecies: String
         if themes.contains(where: { $0.name == normalizedSpecies }) {
             resolvedSpecies = normalizedSpecies
@@ -372,9 +376,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             xp: 0,
             totalXP: 0,
             stage: 1,
+            pendingEvolutionStage: nil,
             unlockedStages: [1],
             locked: false,
             displayStageOverride: 0,
+            creatorHandle: nil,
+            creatorTag: nil,
             evolvedAt: nil
         )
     }
@@ -470,6 +477,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         canvasView.onDoubleClick = { [weak self] in
             self?.activateTargetTerminal()
+        }
+        canvasView.onPrimaryClick = { [weak self] in
+            self?.handleReadyCeremonyClick()
         }
         canvasView.onUrgentClick = { [weak self] in
             self?.activateTargetTerminal()
@@ -570,7 +580,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                ts > launchedAt, ts != lastCelebratedHatchAt {
                 lastCelebratedHatchAt = ts
                 if let spName = hatch.species, !spName.isEmpty {
-                    activeThemeName = spName.lowercased()
+                    let slug = spName.lowercased()
+                    if !themes.contains(where: { $0.name == slug }) {
+                        themes = ThemeStore.loadAll()
+                    }
+                    activeThemeName = slug
                 }
                 let label = hatch.stageName ?? activeThemeName
                 startEvolutionFlash(from: 1, to: 1, toast: t("✨ 破壳诞生！\(label)", "✨ Hatched! \(label)"))
@@ -581,7 +595,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let toS = evo.toStage ?? 2
                 let label = evo.stageName ?? "Stage \(toS)"
                 let lv = evo.level ?? currentSpeciesProgress().level
-                startEvolutionFlash(from: fromS, to: toS, toast: t("★ 进化！\(label) (Lv.\(lv))", "★ Evolved! \(label) (Lv.\(lv))"))
+                if evo.kind == "evolution_ready" {
+                    showToast(
+                        t("✨ 进化就绪！按 ⌃⌥N 确认进化 → \(label)", "✨ Ready to Evolve! Press ⌃⌥N → \(label)"),
+                        accent: NSColor(hex: "#4CE0C5")!,
+                        duration: 5.0
+                    )
+                } else {
+                    startEvolutionFlash(from: fromS, to: toS, toast: t("★ 进化！\(label) (Lv.\(lv))", "★ Evolved! \(label) (Lv.\(lv))"))
+                }
             } else if let ach = prof.lastAchievement, let ts = ach.at,
                       ts > launchedAt, ts != lastCelebratedAchievementAt {
                 lastCelebratedAchievementAt = ts
@@ -1089,6 +1111,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         growthHeader.isEnabled = false
         menu.addItem(growthHeader)
 
+        if let badge = theme?.creatorBadge {
+            let cRow = NSMenuItem(title: "  ✦ \(t("创作者", "Creator")): \(badge)", action: nil, keyEquivalent: "")
+            cRow.isEnabled = false
+            menu.addItem(cRow)
+        }
+
+        if sp.hasPendingEvolution, let nextStage = sp.pendingEvolutionStage, let th = theme {
+            let nextObj = th.stageObj(for: nextStage)
+            let curName = stageObj?.shortName(for: uiLocale) ?? activeThemeName
+            let nextName = nextObj.shortName(for: uiLocale)
+            let evolveBtn = NSMenuItem(
+                title: t("✨ 确认进化仪式：\(curName) → \(nextName)！", "✨ Confirm Evolution: \(curName) → \(nextName)!"),
+                action: #selector(confirmEvolutionFromMenu),
+                keyEquivalent: ""
+            )
+            evolveBtn.target = self
+            menu.addItem(evolveBtn)
+        }
+
+        if isShowingEgg, let activeEgg = growthProfile?.activeEgg, activeEgg.isReady() {
+            let hatchTopBtn = NSMenuItem(
+                title: t("✨ 神秘蛋已就绪：点击确认破壳孵化！", "✨ Egg Ready: Click to Hatch Now!"),
+                action: #selector(hatchEggFromMenu),
+                keyEquivalent: ""
+            )
+            hatchTopBtn.target = self
+            menu.addItem(hatchTopBtn)
+        }
+
         let editNickTitle: String
         if let nick = customNick {
             editNickTitle = t("✎ 修改昵称（当前：\(nick)）…", "✎ Edit Nickname (\(nick))…")
@@ -1160,6 +1211,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let evoDemoItem = NSMenuItem(title: t("✨ 演示进化闪光演出", "✨ Preview Evolution Flash"), action: #selector(triggerDemoEvolutionFlash), keyEquivalent: "")
         evoDemoItem.target = self
         atlasMenu.addItem(evoDemoItem)
+
+        let reloadPacksItem = NSMenuItem(title: t("↻ 刷新工坊图鉴包 (~/.config/nyxo/packs)", "↻ Reload Workshop Packs (~/.config/nyxo/packs)"), action: #selector(reloadCustomPacksFromMenu), keyEquivalent: "")
+        reloadPacksItem.target = self
+        atlasMenu.addItem(reloadPacksItem)
         atlasMenu.addItem(.separator())
 
         let totalForms = speciesThemes.reduce(0) { $0 + $1.stages.count }
@@ -1184,8 +1239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let req = unlocked
                     ? t("已解锁", "Unlocked")
                     : t("Lv.\(st.minLevel)解锁 · 预览", "Lv.\(st.minLevel) · Preview")
+                let creatorSuffix = th.creatorBadge.map { " · \($0)" } ?? ""
                 let mi = NSMenuItem(
-                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)]",
+                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)\(creatorSuffix)]",
                     action: #selector(selectAtlasForm(_:)),
                     keyEquivalent: ""
                 )
@@ -1484,7 +1540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.3.0-m3)", "Quit Nyxo (v0.3.0-m3)"), action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.4.0-m4)", "Quit Nyxo (v0.4.0-m4)"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -1500,6 +1556,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleFormLock() {
         let sp = currentSpeciesProgress()
         watcher.patchProfilePreferences(speciesKey: sp.species, locked: !sp.isLocked)
+    }
+
+    private func handleReadyCeremonyClick() {
+        if isShowingEgg, let egg = growthProfile?.activeEgg, egg.isReady() {
+            let eggTitle = eggThemes.first(where: { $0.name == egg.eggID.lowercased() })?.displayName ?? egg.eggID
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = t("✨ \(eggTitle) 已准备好破壳！", "✨ \(eggTitle) is Ready to Hatch!")
+            alert.informativeText = t("点击「立即破壳」举行诞生仪式，揭晓你的新伙伴。", "Click Hatch Now to reveal your new companion.")
+            alert.addButton(withTitle: t("立即破壳", "Hatch Now"))
+            alert.addButton(withTitle: t("稍后", "Later"))
+            if alert.runModal() == .alertFirstButtonReturn {
+                hatchEggFromMenu()
+            }
+            return
+        }
+        let sp = currentSpeciesProgress()
+        if sp.hasPendingEvolution, let nextStage = sp.pendingEvolutionStage, let th = currentTheme() {
+            let curName = th.stageObj(for: resolvedStageNumber()).shortName(for: uiLocale)
+            let nextName = th.stageObj(for: nextStage).shortName(for: uiLocale)
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = t("✨ 进化仪式就绪：\(curName) → \(nextName)", "✨ Evolution Ready: \(curName) → \(nextName)")
+            alert.informativeText = t("点击「确认进化」立刻触发进化闪光演出，或稍后再进化。", "Click Evolve Now to trigger the evolution ceremony.")
+            alert.addButton(withTitle: t("确认进化", "Evolve Now"))
+            alert.addButton(withTitle: t("稍后", "Later"))
+            if alert.runModal() == .alertFirstButtonReturn {
+                confirmEvolutionFromMenu()
+            }
+        }
+    }
+
+    @objc private func confirmEvolutionFromMenu() {
+        let sp = currentSpeciesProgress()
+        guard sp.hasPendingEvolution else { return }
+        watcher.runNyxoCLI(arguments: ["evolve", "--species", sp.species]) { [weak self] ok in
+            guard let self = self else { return }
+            if !ok {
+                self.showToast(self.t("⚠ 暂未满足进化条件", "⚠ Evolution not ready"), accent: NSColor(hex: "#FFD166")!, duration: 2.2)
+            }
+        }
+    }
+
+    @objc private func reloadCustomPacksFromMenu() {
+        let before = speciesThemes.count
+        themes = ThemeStore.loadAll()
+        let after = speciesThemes.count
+        showToast(
+            t("✓ 图鉴已刷新（共 \(after) 个物种）", "✓ Atlas Reloaded (\(after) species)"),
+            accent: NSColor(hex: "#4CE0C5")!,
+            duration: 2.2
+        )
+        if before != after || currentTheme() != nil {
+            resizePanelForThemeOrScale()
+        }
+        rebuildStatusMenu()
     }
 
     @objc private func adoptEggFromMenu(_ sender: NSMenuItem) {
@@ -1710,6 +1824,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func compactHoverStatus() -> String {
         if isShowingEgg, let egg = growthProfile?.activeEgg {
             return egg.isReady() ? t("✨ 可破壳", "✨ Ready") : "\(egg.overallPercent())%"
+        }
+        if previewStageOverride == nil && currentSpeciesProgress().hasPendingEvolution {
+            return t("✨ 可进化!", "✨ Evolve!")
         }
         if let previewStage = previewStageOverride, let th = currentTheme() {
             let stObj = th.stageObj(for: previewStage)

@@ -1,0 +1,281 @@
+package forge
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/1vk3y/nyxo/pkg/sprite"
+)
+
+// CreatorIdentity holds the user's local Ed25519 signing keypair used to stamp
+// verifiable creator provenance onto every forged species pack.
+type CreatorIdentity struct {
+	PrivateKey  ed25519.PrivateKey
+	PublicKey   ed25519.PublicKey
+	PubKeyB64   string
+	PubKeyShort string
+}
+
+// EnsureCreatorIdentity loads an existing Ed25519 creator keypair from keyPath
+// or generates and saves a new one (0600 permissions) on first use.
+func EnsureCreatorIdentity(keyPath string) (*CreatorIdentity, error) {
+	if strings.TrimSpace(keyPath) == "" {
+		keyPath = DefaultIdentityKeyPath()
+	}
+	if data, err := os.ReadFile(keyPath); err == nil {
+		seed, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
+		if decErr == nil && len(seed) == ed25519.SeedSize {
+			priv := ed25519.NewKeyFromSeed(seed)
+			return identityFromPrivate(priv), nil
+		}
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate Ed25519 creator key: %w", err)
+	}
+	_ = pub
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
+		return nil, fmt.Errorf("create creator key dir: %w", err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(priv.Seed()) + "\n"
+	if err := os.WriteFile(keyPath, []byte(encoded), 0600); err != nil {
+		return nil, fmt.Errorf("write creator key: %w", err)
+	}
+	return identityFromPrivate(priv), nil
+}
+
+func identityFromPrivate(priv ed25519.PrivateKey) *CreatorIdentity {
+	pub := priv.Public().(ed25519.PublicKey)
+	pubHash := sha256.Sum256(pub)
+	return &CreatorIdentity{
+		PrivateKey:  priv,
+		PublicKey:   pub,
+		PubKeyB64:   base64.StdEncoding.EncodeToString(pub),
+		PubKeyShort: hex.EncodeToString(pubHash[:6]),
+	}
+}
+
+// ComputeGenomeHash produces a canonical deterministic SHA-256 fingerprint over
+// a species pack's identity, element, locomotion, palettes, and animation pixels.
+// Creator signature fields are intentionally excluded so the hash stays invariant
+// before and after signing.
+func ComputeGenomeHash(t *sprite.Theme) (string, error) {
+	if t == nil {
+		return "", fmt.Errorf("theme is nil")
+	}
+	type canonicalFrame struct {
+		Color  string   `json:"color,omitempty"`
+		Pixels []string `json:"pixels,omitempty"`
+		Lines  []string `json:"lines,omitempty"`
+	}
+	type canonicalAnim struct {
+		FPS    int              `json:"fps"`
+		Frames []canonicalFrame `json:"frames"`
+	}
+	canonStates := func(src map[sprite.BuddyState]sprite.StateAnimation) map[string]canonicalAnim {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make(map[string]canonicalAnim, len(src))
+		for st, anim := range src {
+			frames := make([]canonicalFrame, 0, len(anim.Frames))
+			for _, fr := range anim.Frames {
+				cf := canonicalFrame{Color: fr.Color}
+				if len(fr.Pixels) > 0 {
+					cf.Pixels = fr.Pixels
+				} else if len(fr.Lines) > 0 {
+					cf.Lines = fr.Lines
+				}
+				frames = append(frames, cf)
+			}
+			out[string(st)] = canonicalAnim{FPS: anim.FPS, Frames: frames}
+		}
+		return out
+	}
+
+	type canonicalStage struct {
+		Stage      int                      `json:"stage"`
+		Name       string                   `json:"name"`
+		Title      string                   `json:"title,omitempty"`
+		MinLevel   int                      `json:"minLevel"`
+		Locomotion string                   `json:"locomotion,omitempty"`
+		Palette    map[string]string        `json:"palette,omitempty"`
+		States     map[string]canonicalAnim `json:"states"`
+	}
+	type canonicalPayload struct {
+		Name       string                   `json:"name"`
+		Kind       string                   `json:"kind"`
+		Element    string                   `json:"element,omitempty"`
+		Locomotion string                   `json:"locomotion,omitempty"`
+		Width      int                      `json:"width"`
+		Height     int                      `json:"height"`
+		Palette    map[string]string        `json:"palette,omitempty"`
+		States     map[string]canonicalAnim `json:"states,omitempty"`
+		Evolutions []canonicalStage         `json:"evolutions,omitempty"`
+	}
+
+	payload := canonicalPayload{
+		Name:       strings.ToLower(strings.TrimSpace(t.Name)),
+		Kind:       t.EffectiveKind(),
+		Element:    strings.ToLower(strings.TrimSpace(t.Element)),
+		Locomotion: strings.ToLower(strings.TrimSpace(t.Locomotion)),
+		Width:      t.Width,
+		Height:     t.Height,
+		Palette:    t.Palette,
+	}
+	if len(t.Evolutions) > 0 {
+		evs := make([]canonicalStage, 0, len(t.Evolutions))
+		for _, ev := range t.Evolutions {
+			evs = append(evs, canonicalStage{
+				Stage:      ev.Stage,
+				Name:       strings.TrimSpace(ev.Name),
+				Title:      strings.TrimSpace(ev.Title),
+				MinLevel:   ev.MinLevel,
+				Locomotion: strings.ToLower(strings.TrimSpace(ev.Locomotion)),
+				Palette:    ev.Palette,
+				States:     canonStates(ev.States),
+			})
+		}
+		sort.Slice(evs, func(i, j int) bool { return evs[i].Stage < evs[j].Stage })
+		payload.Evolutions = evs
+	} else {
+		payload.States = canonStates(t.States)
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:16]), nil
+}
+
+// StampTheme computes GenomeHash and stamps an Ed25519-signed Creator Tag onto t.
+func StampTheme(t *sprite.Theme, id *CreatorIdentity, handle, tag, forgedWith string, now time.Time) error {
+	if t == nil {
+		return fmt.Errorf("theme is nil")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	genome, err := ComputeGenomeHash(t)
+	if err != nil {
+		return err
+	}
+	t.GenomeHash = genome
+
+	cleanHandle := sanitizeCreatorHandle(handle)
+	if cleanHandle == "" {
+		cleanHandle = "@creator"
+	}
+	meta := &sprite.CreatorMeta{
+		Handle:     cleanHandle,
+		Tag:        strings.TrimSpace(tag),
+		ForgedWith: strings.TrimSpace(forgedWith),
+		CreatedAt:  now.UTC().Format(time.RFC3339),
+	}
+	if id != nil && len(id.PrivateKey) == ed25519.PrivateKeySize {
+		sig := ed25519.Sign(id.PrivateKey, []byte(genome))
+		meta.PubKeyShort = id.PubKeyShort
+		meta.PubKey = id.PubKeyB64
+		meta.Signature = base64.StdEncoding.EncodeToString(sig)
+	}
+	t.Creator = meta
+	if strings.TrimSpace(t.Author) == "" {
+		t.Author = cleanHandle
+	}
+	return nil
+}
+
+// VerifyThemeSignature checks that t's GenomeHash matches its pixel art and
+// (when signed) cryptographically verifies the Ed25519 creator signature.
+func VerifyThemeSignature(t *sprite.Theme) (verified bool, err error) {
+	if t == nil {
+		return false, fmt.Errorf("theme is nil")
+	}
+	expected, err := ComputeGenomeHash(t)
+	if err != nil {
+		return false, err
+	}
+	if t.GenomeHash == "" {
+		return false, nil
+	}
+	if t.GenomeHash != expected {
+		return false, fmt.Errorf("genome_hash mismatch: stored %s != computed %s", t.GenomeHash, expected)
+	}
+	if t.Creator == nil || t.Creator.PubKey == "" || t.Creator.Signature == "" {
+		return false, nil
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(t.Creator.PubKey)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return false, fmt.Errorf("invalid creator public key")
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(t.Creator.Signature)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return false, fmt.Errorf("invalid creator signature")
+	}
+	if !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(expected), sigBytes) {
+		return false, fmt.Errorf("Ed25519 creator signature verification failed")
+	}
+	return true, nil
+}
+
+// ContrastReport summarizes palette legibility across dark and light terminals.
+type ContrastReport struct {
+	PaletteCount int
+	MinLuma      uint8
+	MaxLuma      uint8
+	DarkOK       bool
+	LightOK      bool
+	Warnings     []string
+}
+
+// CheckContrast inspects t's compiled palette colors against dark and light backdrops.
+func CheckContrast(t *sprite.Theme) ContrastReport {
+	rep := ContrastReport{MinLuma: 255, MaxLuma: 0}
+	if t == nil {
+		return rep
+	}
+	pal := t.CompiledPalette()
+	if len(pal) == 0 && len(t.Evolutions) > 0 {
+		pal = t.Evolutions[0].CompiledPalette()
+	}
+	for _, rgb := range pal {
+		if rgb.Transparent {
+			continue
+		}
+		rep.PaletteCount++
+		l := rgb.Luminance()
+		if l < rep.MinLuma {
+			rep.MinLuma = l
+		}
+		if l > rep.MaxLuma {
+			rep.MaxLuma = l
+		}
+	}
+	if rep.PaletteCount == 0 {
+		rep.MinLuma = 0
+		rep.Warnings = append(rep.Warnings, "no visible opaque colors found in palette")
+		return rep
+	}
+	rep.DarkOK = rep.MaxLuma >= 85
+	rep.LightOK = rep.MinLuma <= 185
+	if !rep.DarkOK {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("low brightness on dark terminals (max luma %d < 85)", rep.MaxLuma))
+	}
+	if !rep.LightOK {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("low contrast on light terminals (min luma %d > 185)", rep.MinLuma))
+	}
+	return rep
+}

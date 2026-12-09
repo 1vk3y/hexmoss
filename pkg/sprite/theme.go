@@ -141,26 +141,41 @@ type AtlasEntry struct {
 	Description string `json:"description,omitempty"`
 }
 
+// CreatorMeta records permanent attribution, Ed25519 provenance, and model/tool
+// lineage stamped by `nyxo forge` when creating or registering an original species.
+type CreatorMeta struct {
+	Handle      string `json:"handle,omitempty"`       // e.g. "@1vk3y"
+	Tag         string `json:"tag,omitempty"`          // personal badge / short tagline
+	PubKeyShort string `json:"pubkey_short,omitempty"` // short hex prefix of Ed25519 public key
+	PubKey      string `json:"pubkey,omitempty"`       // base64-encoded Ed25519 public key for verification
+	Signature   string `json:"signature,omitempty"`    // base64 Ed25519 signature over genome_hash
+	ForgedWith  string `json:"forged_with,omitempty"`  // e.g. "png-import" or "openai/gpt-4o"
+	CreatedAt   string `json:"created_at,omitempty"`   // RFC3339 UTC timestamp
+}
+
 // ThemeMetadata describes the identity, dimensions, and provenance of a theme.
 type ThemeMetadata struct {
-	Name        string      `json:"name"`
-	DisplayName string      `json:"displayName"`
-	Description string      `json:"description,omitempty"`
-	Author      string      `json:"author,omitempty"`
-	Kind        string      `json:"kind,omitempty"`    // "species" (default) or "egg"
-	Starter     bool        `json:"starter,omitempty"` // data-driven starter roster flag
-	DexNumber   int         `json:"dexNumber,omitempty"`
-	Element     string      `json:"element,omitempty"`
-	Locomotion  string      `json:"locomotion,omitempty"` // M3+: walker | flier | swimmer | phaser | rooted
-	Rarity      string      `json:"rarity,omitempty"`
-	UnlockRule  string      `json:"unlockRule,omitempty"`
-	EggPool     []string    `json:"eggPool,omitempty"`     // candidate species slugs for egg packs
-	EggAffinity []string    `json:"eggAffinity,omitempty"` // nutrient/element hints for egg packs
-	RenderMode  string      `json:"renderMode,omitempty"`
-	Width       int         `json:"width"`
-	Height      int         `json:"height"`
-	Source      ThemeSource `json:"-"`
-	SourcePath  string      `json:"-"`
+	Name        string       `json:"name"`
+	DisplayName string       `json:"displayName"`
+	Description string       `json:"description,omitempty"`
+	Author      string       `json:"author,omitempty"`
+	Kind        string       `json:"kind,omitempty"`    // "species" (default) or "egg"
+	Starter     bool         `json:"starter,omitempty"` // data-driven starter roster flag
+	DexNumber   int          `json:"dexNumber,omitempty"`
+	Element     string       `json:"element,omitempty"`
+	Locomotion  string       `json:"locomotion,omitempty"` // M3+: walker | flier | swimmer | phaser | rooted
+	Rarity      string       `json:"rarity,omitempty"`
+	UnlockRule  string       `json:"unlockRule,omitempty"`
+	EggPool     []string     `json:"eggPool,omitempty"`     // candidate species slugs for egg packs
+	EggAffinity []string     `json:"eggAffinity,omitempty"` // nutrient/element hints for egg packs
+	GenomeHash  string       `json:"genome_hash,omitempty"` // deterministic SHA-256 fingerprint
+	Creator     *CreatorMeta `json:"creator,omitempty"`     // permanent Creator Tag attribution
+	DLCPack     string       `json:"dlc_pack,omitempty"`    // optional expansion pack ID
+	RenderMode  string       `json:"renderMode,omitempty"`
+	Width       int          `json:"width"`
+	Height      int          `json:"height"`
+	Source      ThemeSource  `json:"-"`
+	SourcePath  string       `json:"-"`
 }
 
 // EffectiveKind returns "egg" for mystery egg packs and "species" otherwise.
@@ -445,6 +460,25 @@ func ValidateTheme(t *Theme) error {
 			return fmt.Errorf("invalid description: %w", err)
 		}
 	}
+	if t.Creator != nil {
+		for field, val := range map[string]string{
+			"creator.handle":       t.Creator.Handle,
+			"creator.tag":          t.Creator.Tag,
+			"creator.pubkey_short": t.Creator.PubKeyShort,
+			"creator.forged_with":  t.Creator.ForgedWith,
+		} {
+			if val != "" {
+				if err := ValidateRawLine(val); err != nil {
+					return fmt.Errorf("invalid %s: %w", field, err)
+				}
+			}
+		}
+	}
+	if t.GenomeHash != "" {
+		if err := ValidateRawLine(t.GenomeHash); err != nil {
+			return fmt.Errorf("invalid genome_hash: %w", err)
+		}
+	}
 	if t.Width < 1 || t.Width > MaxBoxWidth {
 		return fmt.Errorf("theme %q width %d out of bounds [1, %d]", t.Name, t.Width, MaxBoxWidth)
 	}
@@ -610,6 +644,10 @@ func NormalizeTheme(t *Theme) (*Theme, error) {
 	out := &Theme{
 		ThemeMetadata: t.ThemeMetadata,
 		States:        make(map[BuddyState]StateAnimation),
+	}
+	if t.Creator != nil {
+		cp := *t.Creator
+		out.Creator = &cp
 	}
 	out.RenderMode = mode
 	if strings.TrimSpace(out.DisplayName) == "" {

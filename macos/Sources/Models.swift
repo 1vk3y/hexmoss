@@ -493,9 +493,12 @@ struct SpeciesProgress: Decodable, Equatable {
     let xp: Int
     let totalXP: Int
     let stage: Int
+    let pendingEvolutionStage: Int?
     let unlockedStages: [Int]?
     let locked: Bool?
     let displayStageOverride: Int?
+    let creatorHandle: String?
+    let creatorTag: String?
     let evolvedAt: Date?
 
     enum CodingKeys: String, CodingKey {
@@ -505,14 +508,21 @@ struct SpeciesProgress: Decodable, Equatable {
         case xp
         case totalXP = "total_xp"
         case stage
+        case pendingEvolutionStage = "pending_evolution_stage"
         case unlockedStages = "unlocked_stages"
         case locked
         case displayStageOverride = "display_stage_override"
+        case creatorHandle = "creator_handle"
+        case creatorTag = "creator_tag"
         case evolvedAt = "evolved_at"
     }
 
     var sanitizedNickname: String? {
         NicknameValidator.sanitizeOrNil(nickname)
+    }
+
+    var hasPendingEvolution: Bool {
+        !isLocked && (pendingEvolutionStage ?? 0) > max(1, stage)
     }
 
     func hasUnlocked(stage s: Int) -> Bool {
@@ -691,9 +701,12 @@ struct GrowthProfile: Decodable, Equatable {
             xp: 0,
             totalXP: 0,
             stage: 1,
+            pendingEvolutionStage: nil,
             unlockedStages: [1],
             locked: false,
             displayStageOverride: 0,
+            creatorHandle: nil,
+            creatorTag: nil,
             evolvedAt: nil
         )
     }
@@ -751,6 +764,22 @@ struct EvolutionStageSpec: Decodable {
     let states: [String: StateAnimSpec]
 }
 
+struct CreatorMetaSpec: Decodable {
+    let handle: String?
+    let tag: String?
+    let pubkeyShort: String?
+    let forgedWith: String?
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case handle
+        case tag
+        case pubkeyShort = "pubkey_short"
+        case forgedWith = "forged_with"
+        case createdAt = "created_at"
+    }
+}
+
 struct ThemeSpec: Decodable {
     let name: String
     let displayName: String?
@@ -761,12 +790,20 @@ struct ThemeSpec: Decodable {
     let element: String?
     let locomotion: String?
     let rarity: String?
+    let genomeHash: String?
+    let creator: CreatorMetaSpec?
     let renderMode: String?
     let width: Int
     let height: Int
     let palette: [String: String]?
     let states: [String: StateAnimSpec]?
     let evolutions: [EvolutionStageSpec]?
+
+    enum CodingKeys: String, CodingKey {
+        case name, displayName, description, kind, starter, dexNumber, element, locomotion, rarity
+        case genomeHash = "genome_hash"
+        case creator, renderMode, width, height, palette, states, evolutions
+    }
 }
 
 struct CompiledFrame {
@@ -833,12 +870,23 @@ struct CompiledTheme {
     let element: String
     let defaultLocomotion: LocomotionKind
     let rarity: String
+    let genomeHash: String?
+    let creatorHandle: String?
+    let creatorTag: String?
     let pixelWidth: Int
     let pixelHeight: Int
     let stages: [CompiledStage]
     let isCustom: Bool
 
     var isEgg: Bool { kind == "egg" }
+
+    var creatorBadge: String? {
+        guard let h = creatorHandle, !h.isEmpty else { return nil }
+        if let tag = creatorTag, !tag.isEmpty {
+            return "by \(h) · \(tag)"
+        }
+        return "by \(h)"
+    }
 
     func locomotion(for stageNum: Int) -> LocomotionKind {
         stageObj(for: stageNum).locomotion ?? defaultLocomotion
@@ -968,6 +1016,9 @@ struct CompiledTheme {
             element: spec.element ?? "custom",
             defaultLocomotion: baseLoc,
             rarity: spec.rarity ?? "common",
+            genomeHash: spec.genomeHash,
+            creatorHandle: spec.creator?.handle,
+            creatorTag: spec.creator?.tag,
             pixelWidth: pxW,
             pixelHeight: pxH,
             stages: compiledStages,
@@ -977,7 +1028,7 @@ struct CompiledTheme {
 }
 
 enum ThemeStore {
-    static let maxCustomFileBytes = 64 * 1024
+    static let maxCustomFileBytes = 256 * 1024
 
     static func loadAll() -> [CompiledTheme] {
         var byName: [String: CompiledTheme] = [:]

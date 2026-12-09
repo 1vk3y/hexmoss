@@ -10,13 +10,16 @@ import (
 )
 
 // Hard safety bounds enforced by the Terminal Buddy rendering sandbox.
+// Pixel sprites use half-block rows (2 vertical pixels per terminal row),
+// so 32x16 terminal cells unlock up to 32x32 GBA-class pixel-art sprites
+// while keeping legacy 22x16 packs 100% compatible.
 const (
-	MaxBoxWidth           = 24
-	MaxBoxHeight          = 10
+	MaxBoxWidth           = 32
+	MaxBoxHeight          = 16
 	MaxFramesPerState     = 24
 	MaxStatesPerTheme     = 12
 	MaxEvolutionsPerTheme = 6
-	MaxThemeFileBytes     = 64 * 1024 // 64 KiB
+	MaxThemeFileBytes     = 256 * 1024 // 256 KiB
 	MinFPS                = 1
 	MaxFPS                = 20
 )

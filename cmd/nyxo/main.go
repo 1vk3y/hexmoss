@@ -21,8 +21,8 @@ import (
 	"github.com/1vk3y/nyxo/pkg/sprite"
 )
 
-// Version is overridden at build time via -ldflags "-X main.Version=v0.3.0".
-var Version = "v0.3.0-m3"
+// Version is overridden at build time via -ldflags "-X main.Version=v0.4.0".
+var Version = "v0.4.0-m4"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -48,8 +48,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runStatsCmd(rest, stdout, stderr)
 	case "atlas", "dex":
 		return runAtlasCmd(rest, stdout, stderr)
-	case "lock", "evolve":
+	case "lock":
 		return runLockCmd(rest, stdout, stderr)
+	case "evolve":
+		return runEvolveCmd(rest, stdout, stderr)
+	case "forge", "workshop":
+		return runForgeCmd(rest, stdout, stderr)
 	case "nickname", "rename", "nick":
 		return runNicknameCmd(rest, stdout, stderr)
 	case "watch":
@@ -89,7 +93,9 @@ Commands:
   config    交互式配置开关面板 (TTY) 或 list/get/set/reset，与 Nyxo.app 双向实时同步
   stats     查看成长档案、5 维 AI 养分、等级 XP 进度条、成就与多 CLI 统计
   atlas     查看图鉴名录、属性对照与各阶段解锁状态
+  evolve    手动确认并触发达到门槛的小怪兽进化仪式
   lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
+  forge     创意工坊：PNG 图像转像素包、BYOK AI 造兽 Harness、沙箱校验与蛋池管理
   nickname  查看或修改小怪兽昵称（支持 --clear 恢复默认名称，限制宽度与安全字符）
   emit      接收并归一化 agy / Claude / Gemini / Codex / OpenCode 事件
   init      输出各 AI CLI 一键接入配置模板

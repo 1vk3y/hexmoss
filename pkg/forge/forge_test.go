@@ -1,0 +1,235 @@
+package forge
+
+import (
+	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestIdentitySignVerifyAndPNGImport32x32(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "creator_ed25519.key")
+	id, err := EnsureCreatorIdentity(keyPath)
+	if err != nil {
+		t.Fatalf("EnsureCreatorIdentity: %v", err)
+	}
+	// Reloading must yield the exact same key fingerprint.
+	id2, err := EnsureCreatorIdentity(keyPath)
+	if err != nil || id2.PubKeyShort != id.PubKeyShort {
+		t.Fatalf("reloaded identity mismatch: %v vs %v (%v)", id2, id, err)
+	}
+
+	// Synthesize a distinct winged cyber-origami crane PNG on a solid white background
+	// (testing corner flood-fill bg removal + crisp 32x32 pixelization + quantization).
+	imgPath := filepath.Join(dir, "crane.png")
+	img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	bg := color.NRGBA{250, 250, 250, 255}
+	outline := color.NRGBA{20, 28, 44, 255}
+	wingCyan := color.NRGBA{64, 224, 198, 255}
+	goldEye := color.NRGBA{255, 210, 90, 255}
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			img.SetNRGBA(x, y, bg)
+		}
+	}
+	// Draw triangular folded wings + body + interior white eye (must NOT be erased by edge flood fill!).
+	for y := 12; y < 52; y++ {
+		for x := 10; x < 54; x++ {
+			dx := x - 32
+			dy := y - 34
+			if dx*dx/4+dy*dy < 180 || (y >= 16 && y <= 34 && (x <= 24 || x >= 40) && (x+y)%2 == 0) {
+				if (x-32)*(x-32)+(y-30)*(y-30) < 12 {
+					img.SetNRGBA(x, y, goldEye)
+				} else if y == 12 || y == 51 || x == 10 || x == 53 {
+					img.SetNRGBA(x, y, outline)
+				} else {
+					img.SetNRGBA(x, y, wingCyan)
+				}
+			}
+		}
+	}
+	// Crisp dark outline ring
+	for x := 18; x < 46; x++ {
+		img.SetNRGBA(x, 22, outline)
+		img.SetNRGBA(x, 46, outline)
+	}
+
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatalf("create test png: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatalf("encode test png: %v", err)
+	}
+	_ = f.Close()
+
+	theme, err := ImportFromPNG(PNGImportOptions{
+		Slug:          "cyber_crane",
+		DisplayName:   "霓虹纸鹤 (CyberCrane)",
+		Element:       "cyber",
+		Locomotion:    "flier",
+		PixelWidth:    32,
+		PixelHeight:   32,
+		Stages:        []PNGImportStageInput{{Stage: 1, ImagePath: imgPath, Name: "CyberCrane", Title: "霓虹纸鹤"}},
+		Identity:      id,
+		CreatorHandle: "1vk3y",
+		CreatorTag:    "FounderForge",
+	})
+	if err != nil {
+		t.Fatalf("ImportFromPNG(32x32): %v", err)
+	}
+	if theme.Width != 32 || theme.Height != 16 {
+		t.Fatalf("unexpected theme dimensions %dx%d (want 32x16 cells = 32x32 px)", theme.Width, theme.Height)
+	}
+	if theme.Creator == nil || theme.Creator.Handle != "@1vk3y" || theme.Creator.Tag != "FounderForge" {
+		t.Fatalf("unexpected creator metadata: %+v", theme.Creator)
+	}
+	verified, err := VerifyThemeSignature(theme)
+	if err != nil || !verified {
+		t.Fatalf("VerifyThemeSignature failed: verified=%v err=%v", verified, err)
+	}
+
+	// Register pack + export & sync local Community Egg Pool round-trip!
+	packsDir := filepath.Join(dir, "packs")
+	outPack := filepath.Join(dir, "cyber_crane.json")
+	if err := SaveThemePack(outPack, theme); err != nil {
+		t.Fatalf("SaveThemePack: %v", err)
+	}
+	if _, _, err := RegisterPackFile(outPack, packsDir); err != nil {
+		t.Fatalf("RegisterPackFile: %v", err)
+	}
+	poolIdx, err := BuildPoolIndex(packsDir, "test-pool", "Test Community Egg Pool")
+	if err != nil || len(poolIdx.Entries) != 1 || poolIdx.Entries[0].Name != "cyber_crane" {
+		t.Fatalf("BuildPoolIndex failed: err=%v idx=%+v", err, poolIdx)
+	}
+	idxPath := filepath.Join(packsDir, "pool-index.json")
+	rawIdx, _ := json.MarshalIndent(poolIdx, "", "  ")
+	if err := os.WriteFile(idxPath, rawIdx, 0644); err != nil {
+		t.Fatalf("write pool-index: %v", err)
+	}
+
+	syncedDir := filepath.Join(dir, "synced")
+	installed, warns, err := SyncPoolSource(idxPath, syncedDir, nil)
+	if err != nil || len(warns) != 0 || len(installed) != 1 || installed[0] != "cyber_crane" {
+		t.Fatalf("SyncPoolSource failed: installed=%v warns=%v err=%v", installed, warns, err)
+	}
+}
+
+func TestBYOKHarnessAutoRepairLoop(t *testing.T) {
+	dir := t.TempDir()
+	id, err := EnsureCreatorIdentity(filepath.Join(dir, "creator.key"))
+	if err != nil {
+		t.Fatalf("EnsureCreatorIdentity: %v", err)
+	}
+
+	// Build a valid 22x16 winged sprite for attempt #2; attempt #1 intentionally
+	// returns a malformed row length so we verify the auto-repair feedback loop!
+	validRows := []string{
+		"......................",
+		"....oo..........oo....",
+		"...obbo........obbo...",
+		"..obccbo..oo..obccbo..",
+		"..obccboobbbboobccbo..",
+		"...obbbobwbbwobbbbo...",
+		"....ooobbbbbbbbooo....",
+		"......obbbccbbbo......",
+		"......obccccccbo......",
+		".......obbbbbbo.......",
+		"........obbbbo........",
+		".......oob..boo.......",
+		"......obbo..obbo......",
+		".......oo....oo.......",
+		"......................",
+		"......................",
+	}
+	badRows := append([]string(nil), validRows...)
+	badRows[3] = "SHORT"
+
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+
+		bp := llmBlueprint{
+			Slug:        "volt_moth",
+			DisplayName: "脉冲蛾 (VoltMoth)",
+			Description: "A neon cyber-moth fluttering across terminal windows.",
+			Element:     "volt",
+			Locomotion:  "flier",
+			Palette: map[string]string{
+				".": "transparent",
+				"o": "#141A29",
+				"b": "#3B82F6",
+				"c": "#4CE0C5",
+				"w": "#F8FAFC",
+			},
+			Stages: []llmBlueprintStage{
+				{
+					Stage:  1,
+					Name:   "VoltMoth",
+					Title:  "脉冲蛾",
+					FrameA: validRows,
+					FrameB: validRows,
+				},
+			},
+		}
+		if calls == 1 {
+			bp.Stages[0].FrameA = badRows
+		} else {
+			// Verify the repair feedback actually included exact row mismatch diagnostics!
+			rawReq, _ := json.Marshal(body)
+			if !strings.Contains(string(rawReq), "row 3 has length 5") {
+				t.Errorf("expected repair prompt to cite exact row 3 mismatch, got: %s", string(rawReq))
+			}
+		}
+		bpJSON, _ := json.Marshal(bp)
+		resp := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"message": map[string]string{"content": "```json\n" + string(bpJSON) + "\n```"}},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_FORGE_KEY", "sk-test-123")
+	res, err := ForgeWithLLM(context.Background(), ForgePromptOptions{
+		Prompt:      "A neon cyber-moth with wide wings",
+		PixelWidth:  22,
+		PixelHeight: 16,
+		Stages:      1,
+		Config: ForgeConfig{
+			Provider:      ProviderCustom,
+			BaseURL:       srv.URL,
+			Model:         "mock-pixel-v1",
+			APIKeyEnv:     "TEST_FORGE_KEY",
+			CreatorHandle: "@tester",
+			CreatorTag:    "AutoRepair",
+		},
+		Identity:   id,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("ForgeWithLLM failed: %v", err)
+	}
+	if res.Attempts != 2 || len(res.RepairHistory) != 1 {
+		t.Fatalf("expected repair on attempt 2, got attempts=%d history=%v", res.Attempts, res.RepairHistory)
+	}
+	if res.Theme.Name != "volt_moth" || res.Theme.Locomotion != "flier" {
+		t.Fatalf("unexpected forged theme: %+v", res.Theme.ThemeMetadata)
+	}
+	if ok, err := VerifyThemeSignature(res.Theme); err != nil || !ok {
+		t.Fatalf("forged signature verify failed: ok=%v err=%v", ok, err)
+	}
+}

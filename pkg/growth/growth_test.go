@@ -74,14 +74,26 @@ func TestEvolutionFormLockAndAtomicPersistence(t *testing.T) {
 		t.Fatalf("Lock must block evolution, got evolved=%v stage=%d", evolved, sp.Stage)
 	}
 
-	// Remove Lock and gain 1 XP -> evolves straight to Stage 2!
+	// Remove Lock and gain 1 XP -> marks PendingEvolutionStage = 2 (manual confirmation ceremony)!
 	sp.Locked = false
 	_, evolved = ApplyXP(p, sp, 1, astra, now)
-	if !evolved || sp.Stage != 2 || !sp.HasUnlockedStage(2) {
-		t.Fatalf("expected evolution to Stage 2, got evolved=%v stage=%d unlocked=%v", evolved, sp.Stage, sp.UnlockedStages)
+	if evolved || sp.Stage != 1 || sp.PendingEvolutionStage != 2 {
+		t.Fatalf("expected pending evolution to Stage 2 (not silent auto-evolve), got evolved=%v stage=%d pending=%d", evolved, sp.Stage, sp.PendingEvolutionStage)
 	}
-	if p.LastEvolution == nil || p.LastEvolution.ToStage != 2 {
-		t.Fatalf("expected LastEvolution recorded: %+v", p.LastEvolution)
+	if p.LastEvolution == nil || p.LastEvolution.Kind != "evolution_ready" || p.LastEvolution.ToStage != 2 {
+		t.Fatalf("expected evolution_ready notice recorded: %+v", p.LastEvolution)
+	}
+
+	// Trainer manually confirms evolution -> executes Stage 2 evolution ceremony!
+	fromS, toS, _, err := ConfirmEvolution(p, "astra", astra, now)
+	if err != nil || fromS != 1 || toS != 2 || sp.Stage != 2 || !sp.HasUnlockedStage(2) || sp.PendingEvolutionStage != 0 {
+		t.Fatalf("ConfirmEvolution to Stage 2 failed: err=%v from=%d to=%d stage=%d pending=%d unlocked=%v", err, fromS, toS, sp.Stage, sp.PendingEvolutionStage, sp.UnlockedStages)
+	}
+	if p.LastEvolution == nil || p.LastEvolution.Kind != "evolution" || p.LastEvolution.ToStage != 2 {
+		t.Fatalf("expected confirmed evolution notice: %+v", p.LastEvolution)
+	}
+	if _, ok := p.Achievements["first_evolution"]; !ok {
+		t.Fatalf("expected first_evolution achievement unlocked on ConfirmEvolution")
 	}
 
 	// Display override lets trainer show Stage 1 while remaining Stage 2.
@@ -90,11 +102,16 @@ func TestEvolutionFormLockAndAtomicPersistence(t *testing.T) {
 		t.Fatalf("EffectiveDisplayStage = %d, want 1", got)
 	}
 
-	// Advance to Lv.25+ -> Stage 3 Astra!
+	// Advance to Lv.25+ -> marks PendingEvolutionStage = 3, then confirm to Stage 3 Astra!
 	_, evolved = ApplyXP(p, sp, 6000, astra, now)
-	if !evolved || sp.Level < 25 || sp.Stage != 3 || !sp.HasUnlockedStage(3) {
-		t.Fatalf("expected Stage 3 at Lv.25+, got Lv.%d stage=%d unlocked=%v", sp.Level, sp.Stage, sp.UnlockedStages)
+	if evolved || sp.Level < 25 || sp.Stage != 2 || sp.PendingEvolutionStage != 3 {
+		t.Fatalf("expected pending Stage 3 at Lv.25+, got Lv.%d stage=%d pending=%d", sp.Level, sp.Stage, sp.PendingEvolutionStage)
 	}
+	if _, toS, _, err := ConfirmEvolution(p, "astra", astra, now); err != nil || toS != 3 || sp.Stage != 3 || !sp.HasUnlockedStage(3) {
+		t.Fatalf("ConfirmEvolution to Stage 3 failed: err=%v to=%d stage=%d unlocked=%v", err, toS, sp.Stage, sp.UnlockedStages)
+	}
+	// Re-apply display override for persistence round-trip test below.
+	sp.DisplayStageOverride = 1
 
 	// Atomic save & reload round-trip.
 	path := filepath.Join(t.TempDir(), "profile.json")

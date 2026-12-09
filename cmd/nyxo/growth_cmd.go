@@ -124,6 +124,16 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 	if sp.Locked {
 		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#FFD166")).Bold(true).Padding(0, 1).
 			Render("🔒 定形锁 Lock")
+	} else if sp.PendingEvolutionStage > sp.Stage {
+		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#4CE0C5")).Bold(true).Padding(0, 1).
+			Render("✨ 可进化! 运行 nyxo evolve")
+	}
+	if th != nil && th.Creator != nil && th.Creator.Handle != "" {
+		cBadge := "✦ by " + th.Creator.Handle
+		if th.Creator.Tag != "" {
+			cBadge += " · " + th.Creator.Tag
+		}
+		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#FFE066")).Background(lipgloss.Color("#282112")).Padding(0, 1).Render(cBadge)
 	}
 
 	var lvLine string
@@ -514,6 +524,62 @@ func runLockCmd(args []string, stdout, stderr io.Writer) int {
 
 	fmt.Fprintf(stdout, "Updated %s: Lv.%d, Stage %d (display=%d, lock=%v, active=%v)\n",
 		sp.Species, sp.Level, sp.Stage, sp.EffectiveDisplayStage(), sp.Locked, prof.ActiveSpecies == sp.Species)
+	return 0
+}
+
+func runEvolveCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("evolve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		profileFile string
+		customDir   string
+		speciesFlag string
+	)
+	fs.StringVar(&profileFile, "profile", growth.DefaultProfilePath(), "Growth profile JSON path")
+	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json species packs")
+	fs.StringVar(&speciesFlag, "species", "", "Target species slug (defaults to active partner)")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile: %v\n", err)
+		return 1
+	}
+
+	reg, _ := loadRegistry(customDir)
+	target := strings.TrimSpace(speciesFlag)
+	if target == "" {
+		target = prof.ActiveSpecies
+	}
+	th, ok := reg.Get(target)
+	if !ok {
+		fmt.Fprintf(stderr, "error: unknown species %q\n", target)
+		return 2
+	}
+
+	fromStage, toStage, stageName, err := growth.ConfirmEvolution(prof, th.Name, th, time.Now())
+	if err != nil {
+		fmt.Fprintf(stderr, "提示：%v\n", err)
+		return 1
+	}
+	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
+		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
+		return 1
+	}
+
+	fromName := fmt.Sprintf("Stage %d", fromStage)
+	if st := th.StageFor(fromStage); st != nil && st.Title != "" {
+		fromName = st.Title
+	}
+	fmt.Fprintf(stdout, "✨ 进化仪式完成！%s (Stage %d) ──▶ %s (Stage %d)\n", fromName, fromStage, stageName, toStage)
 	return 0
 }
 

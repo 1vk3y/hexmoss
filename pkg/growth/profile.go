@@ -64,21 +64,25 @@ func ProfilePathForState(statePath string) string {
 
 // SpeciesProgress stores per-species growth, nutrient, and evolution state.
 type SpeciesProgress struct {
-	Species              string    `json:"species"`
-	Nickname             string    `json:"nickname,omitempty"`
-	Level                int       `json:"level"`
-	XP                   int       `json:"xp"`
-	TotalXP              int       `json:"total_xp"`
-	Stage                int       `json:"stage"`
-	UnlockedStages       []int     `json:"unlocked_stages"`
-	Locked               bool      `json:"locked,omitempty"`
-	DisplayStageOverride int       `json:"display_stage_override,omitempty"`
-	Nutrients            Nutrients `json:"nutrients,omitempty"`
-	AdoptedAt            time.Time `json:"adopted_at,omitempty"`
-	ActiveDays           int       `json:"active_days,omitempty"`
-	LastActiveDate       string    `json:"last_active_date,omitempty"`
-	HatchedFrom          string    `json:"hatched_from,omitempty"`
-	EvolvedAt            time.Time `json:"evolved_at,omitempty"`
+	Species               string    `json:"species"`
+	Nickname              string    `json:"nickname,omitempty"`
+	Level                 int       `json:"level"`
+	XP                    int       `json:"xp"`
+	TotalXP               int       `json:"total_xp"`
+	Stage                 int       `json:"stage"`
+	PendingEvolutionStage int       `json:"pending_evolution_stage,omitempty"`
+	UnlockedStages        []int     `json:"unlocked_stages"`
+	Locked                bool      `json:"locked,omitempty"`
+	DisplayStageOverride  int       `json:"display_stage_override,omitempty"`
+	Nutrients             Nutrients `json:"nutrients,omitempty"`
+	AdoptedAt             time.Time `json:"adopted_at,omitempty"`
+	ActiveDays            int       `json:"active_days,omitempty"`
+	LastActiveDate        string    `json:"last_active_date,omitempty"`
+	HatchedFrom           string    `json:"hatched_from,omitempty"`
+	CreatorHandle         string    `json:"creator_handle,omitempty"`
+	CreatorTag            string    `json:"creator_tag,omitempty"`
+	GenomeHash            string    `json:"genome_hash,omitempty"`
+	EvolvedAt             time.Time `json:"evolved_at,omitempty"`
 }
 
 // EffectiveDisplayStage returns the stage to visually render (honoring any
@@ -628,37 +632,149 @@ func ApplyXP(p *Profile, sp *SpeciesProgress, delta int, theme *sprite.Theme, no
 	}
 
 	if targetStage > sp.Stage && !sp.Locked {
-		fromStage := sp.Stage
-		for s := fromStage + 1; s <= targetStage; s++ {
-			sp.unlockStage(s)
+		// Never silently auto-evolve behind the scenes: mark evolution ready so the
+		// trainer manually confirms and experiences the full evolution ceremony!
+		prevPending := sp.PendingEvolutionStage
+		if targetStage > sp.PendingEvolutionStage {
+			sp.PendingEvolutionStage = targetStage
 		}
-		sp.Stage = targetStage
-		sp.EvolvedAt = now.UTC()
-		evolved = true
-
-		stageName := fmt.Sprintf("Stage %d", targetStage)
-		if theme != nil {
-			if st := theme.StageFor(targetStage); st != nil {
-				if st.Title != "" && st.Name != "" {
-					stageName = fmt.Sprintf("%s (%s)", st.Title, st.Name)
-				} else if st.Name != "" {
-					stageName = st.Name
+		if sp.PendingEvolutionStage > prevPending {
+			stageName := stageDisplayLabel(theme, sp.PendingEvolutionStage)
+			if p != nil {
+				p.LastEvolution = &NoticeEvent{
+					Kind:      "evolution_ready",
+					Species:   sp.Species,
+					FromStage: sp.Stage,
+					ToStage:   sp.PendingEvolutionStage,
+					StageName: stageName,
+					Level:     sp.Level,
+					At:        now.UTC(),
 				}
 			}
 		}
-		if p != nil {
-			p.LastEvolution = &NoticeEvent{
-				Kind:      "evolution",
-				Species:   sp.Species,
-				FromStage: fromStage,
-				ToStage:   targetStage,
-				StageName: stageName,
-				Level:     sp.Level,
-				At:        now.UTC(),
+	} else if sp.Locked {
+		sp.PendingEvolutionStage = 0
+	}
+	return leveledUp, evolved
+}
+
+// ComputeEligibleStage evaluates the highest evolution stage sp currently qualifies
+// for under theme's level, active-days, and nutrient thresholds.
+func ComputeEligibleStage(sp *SpeciesProgress, theme *sprite.Theme) int {
+	if sp == nil {
+		return 1
+	}
+	targetStage := 1
+	if theme != nil && len(theme.Evolutions) > 0 {
+		for _, ev := range theme.Evolutions {
+			minLv := ev.MinLevel
+			if minLv < 1 {
+				minLv = 1
+			}
+			if sp.Level < minLv {
+				continue
+			}
+			if ev.MinDays > 0 && sp.ActiveDays < ev.MinDays {
+				continue
+			}
+			if ev.MinNutrient != "" && ev.MinNutrientValue > 0 && sp.Nutrients.Get(ev.MinNutrient) < ev.MinNutrientValue {
+				continue
+			}
+			if ev.Stage > targetStage {
+				targetStage = ev.Stage
+			}
+		}
+	} else {
+		if sp.Level >= 25 {
+			targetStage = 3
+		} else if sp.Level >= 10 {
+			targetStage = 2
+		}
+	}
+	return targetStage
+}
+
+// ConfirmEvolution performs a user-confirmed evolution ceremony for species when
+// its level/days/nutrient thresholds have been met and form Lock is disabled.
+func ConfirmEvolution(p *Profile, species string, theme *sprite.Theme, now time.Time) (fromStage, toStage int, stageName string, err error) {
+	if p == nil {
+		return 0, 0, "", fmt.Errorf("profile is nil")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	sp := p.EnsureSpecies(species)
+	if sp.Locked {
+		return sp.Stage, sp.Stage, "", fmt.Errorf("定形锁已开启，无法进化（请先用 nyxo lock --lock off 解除）/ form Lock is active")
+	}
+	eligible := ComputeEligibleStage(sp, theme)
+	if sp.PendingEvolutionStage > eligible {
+		eligible = sp.PendingEvolutionStage
+	}
+	if eligible <= sp.Stage {
+		return sp.Stage, sp.Stage, "", fmt.Errorf("当前尚未达到下一阶段进化条件（Lv.%d，Stage %d）/ not yet eligible to evolve", sp.Level, sp.Stage)
+	}
+
+	fromStage = sp.Stage
+	toStage = eligible
+	for s := fromStage + 1; s <= toStage; s++ {
+		sp.unlockStage(s)
+	}
+	sp.Stage = toStage
+	sp.PendingEvolutionStage = 0
+	sp.DisplayStageOverride = 0
+	sp.EvolvedAt = now.UTC()
+	stageName = stageDisplayLabel(theme, toStage)
+
+	p.LastEvolution = &NoticeEvent{
+		Kind:      "evolution",
+		Species:   sp.Species,
+		FromStage: fromStage,
+		ToStage:   toStage,
+		StageName: stageName,
+		Level:     sp.Level,
+		At:        now.UTC(),
+	}
+	if p.Achievements == nil {
+		p.Achievements = make(map[string]time.Time)
+	}
+	for _, ach := range AllAchievements() {
+		if ach.ID != "first_evolution" && ach.ID != "apex_form" {
+			continue
+		}
+		if _, already := p.Achievements[ach.ID]; already {
+			continue
+		}
+		if achievementSatisfied(ach.ID, p, false, now) {
+			p.Achievements[ach.ID] = now.UTC()
+			p.LastAchievement = &NoticeEvent{
+				Kind:     "achievement",
+				ID:       ach.ID,
+				Title:    ach.Title,
+				RewardXP: ach.RewardXP,
+				At:       now.UTC(),
+			}
+			if ach.RewardXP > 0 {
+				ApplyXP(p, sp, ach.RewardXP, theme, now)
 			}
 		}
 	}
-	return leveledUp, evolved
+	p.UpdatedAt = now.UTC()
+	return fromStage, toStage, stageName, nil
+}
+
+func stageDisplayLabel(theme *sprite.Theme, stage int) string {
+	stageName := fmt.Sprintf("Stage %d", stage)
+	if theme != nil {
+		if st := theme.StageFor(stage); st != nil {
+			if st.Title != "" && st.Name != "" {
+				stageName = fmt.Sprintf("%s (%s)", st.Title, st.Name)
+			} else if st.Name != "" {
+				stageName = st.Name
+			}
+		}
+	}
+	return stageName
 }
 
 func pruneSessionEdges(edges map[string]*SessionEdge, maxKeep int) {

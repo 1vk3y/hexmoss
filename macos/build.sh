@@ -9,8 +9,15 @@ RES_DIR="$APP_DIR/Contents/Resources"
 
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
+HOST_ARCH="$(uname -m)"
+if [ "$HOST_ARCH" = "arm64" ]; then
+  NATIVE_GOARCH="arm64"
+else
+  NATIVE_GOARCH="amd64"
+fi
+
 echo "1/3 Exporting bundled JSON species packs from Go core..."
-(cd "$REPO_ROOT" && go run ./cmd/nyxo list --json > "$RES_DIR/themes.json")
+(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=0 go run ./cmd/nyxo list --json > "$RES_DIR/themes.json")
 
 echo "2/3 Compiling native Swift + AppKit Nyxo.app..."
 swiftc -O \

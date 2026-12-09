@@ -76,7 +76,7 @@ func TestLoadThemeBytesValidationRejections(t *testing.T) {
 			name: "oversized width > MaxBoxWidth",
 			json: `{
 				"name": "wide",
-				"width": 25,
+				"width": 33,
 				"height": 2,
 				"states": {
 					"idle": {"fps": 2, "frames": [{"lines": ["ok"]}]}
@@ -88,7 +88,7 @@ func TestLoadThemeBytesValidationRejections(t *testing.T) {
 			json: `{
 				"name": "tall",
 				"width": 10,
-				"height": 11,
+				"height": 17,
 				"states": {
 					"idle": {"fps": 2, "frames": [{"lines": ["ok"]}]}
 				}
