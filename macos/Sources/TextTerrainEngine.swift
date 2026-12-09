@@ -771,11 +771,14 @@ final class HabitatPhysicsEngine {
             }
         }
 
-        let strideFreq: Double = (action == .running) ? 14.0 : 9.0
-        let strideWave = (action == .walking || action == .running) ? CGFloat(abs(sin(simTime * strideFreq))) : 0
-        let bob = strideWave * 4.5
-        var sqX: CGFloat = 1.0 - strideWave * 0.045
-        var sqY: CGFloat = 1.0 + strideWave * 0.055
+        let strideFreq: Double = (action == .running) ? 12.0 : 7.5
+        let isMoving = (action == .walking || action == .running)
+        let strideSin = isMoving ? CGFloat(sin(simTime * strideFreq)) : 0
+        // Grounded waddle stride (subtle footstep + gentle left-right rock) — no kangaroo hopping while walking!
+        let bob: CGFloat = isMoving ? abs(strideSin) * ((action == .running) ? 1.5 : 0.8) : 0
+        let waddleTilt: CGFloat = isMoving ? strideSin * ((action == .running) ? 4.2 : 2.8) : 0
+        var sqX: CGFloat = 1.0 - abs(strideSin) * 0.025
+        var sqY: CGFloat = 1.0 + abs(strideSin) * 0.025
         if landingSquashTimer > 0 {
             let k = CGFloat(min(1.0, landingSquashTimer / 0.22))
             sqX = 1.0 + 0.16 * k
@@ -785,7 +788,7 @@ final class HabitatPhysicsEngine {
             localOrigin: floorPoint(clampLocal(pos, paneSize: paneSize, petSize: petSize)),
             alpha: 1.0,
             flipX: flipX,
-            tiltDegrees: 0,
+            tiltDegrees: waddleTilt,
             bobOffsetY: bob,
             scaleMultiplier: 1.0,
             squashX: sqX,
@@ -873,8 +876,8 @@ final class HabitatPhysicsEngine {
         pos = clampLocal(pos, paneSize: paneSize, petSize: petSize)
 
         if abs(vel.dx) > 6 { flipX = (vel.dx < 0) }
-        let bank = min(14, max(-14, -vel.dx * 0.14))
-        let wingBob = sin(simTime * (isEnergetic ? 8.5 : 5.2)) * 5.5
+        let bank = min(10, max(-10, -vel.dx * 0.11))
+        let wingBob = sin(simTime * (isEnergetic ? 6.5 : 3.8)) * (isEnergetic ? 4.5 : 4.0)
 
         return HabitatFramePose(
             localOrigin: floorPoint(pos),
