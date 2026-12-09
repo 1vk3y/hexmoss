@@ -5,9 +5,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/1vk3y/nyxo/pkg/config"
 	"github.com/1vk3y/nyxo/pkg/growth"
@@ -21,10 +24,12 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 	var (
 		profileFile string
 		customDir   string
+		schemeFlag  string
 		asJSON      bool
 	)
 	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
 	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom JSON species packs")
+	fs.StringVar(&schemeFlag, "color-scheme", "dark", "Color scheme for portrait: auto, dark, or light")
 	fs.BoolVar(&asJSON, "json", false, "Output raw growth profile JSON")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
@@ -47,76 +52,167 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	scheme, err := resolveColorSchemeFlag(schemeFlag)
+	if err != nil {
+		scheme = sprite.ColorSchemeDark
+	}
+	useColor := os.Getenv("NO_COLOR") == ""
+	r := newUIRenderer(stdout)
+
 	reg, _ := loadRegistry(customDir)
 	sp := prof.EnsureSpecies(prof.ActiveSpecies)
 	th, _ := reg.Get(sp.Species)
 
 	stageTitle := sp.Species
 	dexTag := ""
-	elemTag := ""
+	elemKey := "cosmic"
 	if th != nil {
-		elemTag = sprite.ElementLabel(th.Element)
+		elemKey = th.Element
 		if st := th.StageFor(sp.EffectiveDisplayStage()); st != nil {
-			if st.Title != "" {
+			if st.Title != "" && st.Name != "" {
 				stageTitle = fmt.Sprintf("%s (%s)", st.Title, st.Name)
 			} else if st.Name != "" {
 				stageTitle = st.Name
 			}
-			if st.DexNumber > 0 {
-				dexTag = fmt.Sprintf("#%03d ", st.DexNumber)
-			}
+			dexTag = formatDexNum(st.DexNumber)
 		}
 	}
+	ev := visualForElement(elemKey)
 
 	needXP := growth.XPForNextLevel(sp.Level)
 	pct := 100
 	if sp.Level < growth.MaxLevel && needXP > 0 {
 		pct = (sp.XP * 100) / needXP
 	}
-	bar := renderProgressBar(pct, 16)
+	bar := renderColoredProgressBar(r, pct, 20, ev.FG)
 
 	unlockedAtlas, totalAtlas := countAtlasProgress(reg, prof)
 	allAch := growth.AllAchievements()
 
-	fmt.Fprintf(stdout, "nyxo %s — 成长档案 / Growth Profile\n", Version)
-	fmt.Fprintln(stdout, strings.Repeat("─", 66))
-	fmt.Fprintf(stdout, "  当前伙伴 / Partner:     %s%s  [%s · %s · Stage %d", dexTag, stageTitle, sp.Species, elemTag, sp.EffectiveDisplayStage())
-	if sp.Locked {
-		fmt.Fprint(stdout, " · 定形锁 Lock ON")
-	}
-	fmt.Fprintln(stdout, "]")
-	if sp.Level >= growth.MaxLevel {
-		fmt.Fprintf(stdout, "  等级 / Level:           Lv.%d MAX  (Total XP: %d)\n", sp.Level, sp.TotalXP)
-	} else {
-		fmt.Fprintf(stdout, "  等级 / Level:           Lv.%d  [%s] %d/%d XP (%d%%)\n", sp.Level, bar, sp.XP, needXP, pct)
-	}
-	fmt.Fprintf(stdout, "  图鉴 / Atlas:           %d / %d 形态已解锁 (forms unlocked)\n", unlockedAtlas, totalAtlas)
-	fmt.Fprintf(stdout, "  成就 / Achievements:    %d / %d 已达成 (unlocked)\n", len(prof.Achievements), len(allAch))
-	fmt.Fprintf(stdout, "  连续活跃 / Streak:      %d 天 (day(s))\n", prof.StreakDays)
-	fmt.Fprintln(stdout, strings.Repeat("─", 66))
-	fmt.Fprintf(stdout, "  轮次 Turns: %-4d  工具 Tools: %-4d  协作 Swarm: %-3d  审批 Approvals: %-3d  修复 Recoveries: %d\n",
-		prof.TotalTurns, prof.TotalTools, prof.TotalSubagentRuns, prof.TotalApprovals, prof.TotalRecoveries)
+	fmt.Fprintln(stdout, renderBrandHeader(r, "成长档案 / Growth Profile"))
+	fmt.Fprintln(stdout)
 
+	// Left: TrueColor pixel portrait card
+	portraitLines := renderSpriteLines(th, sp.EffectiveDisplayStage(), sprite.StateIdle, scheme, useColor)
+	portraitCaption := r.NewStyle().Foreground(ev.FG).Bold(true).Align(lipgloss.Center).Width(24).
+		Render(strings.TrimSpace(dexTag + " " + stageTitle))
+	portraitBody := strings.Join(portraitLines, "\n") + "\n\n" + portraitCaption
+	portraitCard := r.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ev.Border).
+		Padding(1, 2).
+		Render(portraitBody)
+
+	// Right: Partner growth & KPI card
+	titleLine := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(stageTitle) +
+		"  " + renderElementBadge(r, elemKey) +
+		"  " + r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Background(lipgloss.Color("#1E283A")).Padding(0, 1).
+		Render(fmt.Sprintf("Stage %d", sp.EffectiveDisplayStage()))
+	if sp.Locked {
+		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#FFD166")).Bold(true).Padding(0, 1).
+			Render("🔒 定形锁 Lock")
+	}
+
+	var lvLine string
+	if sp.Level >= growth.MaxLevel {
+		lvLine = r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render(fmt.Sprintf("Lv.%d MAX", sp.Level)) +
+			"  " + bar + "  " + r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Render(fmt.Sprintf("Total %d XP", sp.TotalXP))
+	} else {
+		lvLine = r.NewStyle().Foreground(ev.FG).Bold(true).Render(fmt.Sprintf("Lv.%-2d", sp.Level)) +
+			"  " + bar + "  " + r.NewStyle().Foreground(lipgloss.Color("#D5E2F5")).Render(fmt.Sprintf("%d/%d XP (%d%%)", sp.XP, needXP, pct))
+	}
+
+	kpiStyle := r.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#2C3B54")).
+		Padding(0, 1)
+	kpiLabel := r.NewStyle().Foreground(lipgloss.Color("#7D95BD"))
+	kpiVal := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true)
+
+	kpiRow := lipgloss.JoinHorizontal(lipgloss.Top,
+		kpiStyle.Render(kpiLabel.Render("图鉴 Atlas  ")+kpiVal.Render(fmt.Sprintf("%d/%d", unlockedAtlas, totalAtlas))),
+		" ",
+		kpiStyle.Render(kpiLabel.Render("成就 Ach  ")+kpiVal.Render(fmt.Sprintf("%d/%d", len(prof.Achievements), len(allAch)))),
+		" ",
+		kpiStyle.Render(kpiLabel.Render("连击 Streak  ")+kpiVal.Render(fmt.Sprintf("%d天", prof.StreakDays))),
+	)
+
+	dimLabel := r.NewStyle().Foreground(lipgloss.Color("#7D95BD"))
+	numStyle := r.NewStyle().Foreground(lipgloss.Color("#E5EDF8")).Bold(true)
+	activityLine := fmt.Sprintf("%s %s   %s %s   %s %s   %s %s   %s %s",
+		dimLabel.Render("轮次 Turns"), numStyle.Render(strconv.Itoa(prof.TotalTurns)),
+		dimLabel.Render("工具 Tools"), numStyle.Render(strconv.Itoa(prof.TotalTools)),
+		dimLabel.Render("协作 Swarm"), numStyle.Render(strconv.Itoa(prof.TotalSubagentRuns)),
+		dimLabel.Render("审批 Approvals"), numStyle.Render(strconv.Itoa(prof.TotalApprovals)),
+		dimLabel.Render("修复 Recoveries"), numStyle.Render(strconv.Itoa(prof.TotalRecoveries)),
+	)
+
+	var cliChips string
 	if len(prof.CLICounts) > 0 {
 		keys := make([]string, 0, len(prof.CLICounts))
 		for k := range prof.CLICounts {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
+		chipStyle := r.NewStyle().Foreground(lipgloss.Color("#7BF7DE")).Background(lipgloss.Color("#162A35")).Padding(0, 1)
 		parts := make([]string, 0, len(keys))
 		for _, k := range keys {
-			parts = append(parts, fmt.Sprintf("%s:%d", k, prof.CLICounts[k]))
+			parts = append(parts, chipStyle.Render(fmt.Sprintf("%s ×%d", k, prof.CLICounts[k])))
 		}
-		fmt.Fprintf(stdout, "  AI CLIs:                %s\n", strings.Join(parts, "  "))
+		cliChips = dimLabel.Render("AI CLIs   ") + strings.Join(parts, " ")
+	} else {
+		cliChips = dimLabel.Render("AI CLIs   等待首次会话事件...")
 	}
 
+	rightBody := strings.Join([]string{
+		titleLine,
+		"",
+		lvLine,
+		"",
+		kpiRow,
+		"",
+		activityLine,
+		cliChips,
+	}, "\n")
+	rightCard := r.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#2E4466")).
+		Padding(1, 2).
+		Render(rightBody)
+
+	fmt.Fprintln(stdout, lipgloss.JoinHorizontal(lipgloss.Top, portraitCard, "  ", rightCard))
+
+	// Achievements card
 	if len(prof.Achievements) > 0 {
-		fmt.Fprintln(stdout, "\n  已解锁成就 / Unlocked Achievements:")
+		fmt.Fprintln(stdout)
+		star := r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render("★")
+		titleS := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true)
+		enS := r.NewStyle().Foreground(lipgloss.Color("#8FA6CC"))
+		xpS := r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true)
+		dateS := r.NewStyle().Foreground(lipgloss.Color("#637491"))
+
+		var achRows []string
+		achRows = append(achRows, r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).
+			Render(fmt.Sprintf("🏆 已解锁成就 / Unlocked Achievements (%d / %d)", len(prof.Achievements), len(allAch))))
+		achRows = append(achRows, "")
 		for _, a := range allAch {
 			if ts, ok := prof.Achievements[a.ID]; ok {
-				fmt.Fprintf(stdout, "    ★ %-10s %-18s (+%d XP · %s)\n", a.Title, a.Name, a.RewardXP, ts.Local().Format("2006-01-02"))
+				row := fmt.Sprintf("  %s %s  %s  %s  %s",
+					star,
+					titleS.Render(padRightDisplay(a.Title, 14)),
+					enS.Render(padRightDisplay(a.Name, 18)),
+					xpS.Render(padRightDisplay(fmt.Sprintf("+%d XP", a.RewardXP), 8)),
+					dateS.Render(ts.Local().Format("2006-01-02")),
+				)
+				achRows = append(achRows, row)
 			}
 		}
+		achCard := r.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#3D3722")).
+			Padding(0, 2).
+			Render(strings.Join(achRows, "\n"))
+		fmt.Fprintln(stdout, achCard)
 	}
 	return 0
 }
@@ -128,9 +224,11 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 	var (
 		profileFile string
 		customDir   string
+		schemeFlag  string
 	)
 	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
 	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom JSON species packs")
+	fs.StringVar(&schemeFlag, "color-scheme", "dark", "Color scheme for sprites: auto, dark, or light")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -145,29 +243,95 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 	reg, _ := loadRegistry(customDir)
 	unlockedAtlas, totalAtlas := countAtlasProgress(reg, prof)
 
-	fmt.Fprintf(stdout, "nyxo %s — 图鉴 / Atlas (%d / %d 已解锁)\n", Version, unlockedAtlas, totalAtlas)
-	fmt.Fprintln(stdout, strings.Repeat("─", 78))
+	scheme, err := resolveColorSchemeFlag(schemeFlag)
+	if err != nil {
+		scheme = sprite.ColorSchemeDark
+	}
+	useColor := os.Getenv("NO_COLOR") == ""
+	r := newUIRenderer(stdout)
+
+	pct := 0
+	if totalAtlas > 0 {
+		pct = (unlockedAtlas * 100) / totalAtlas
+	}
+	headerBar := renderColoredProgressBar(r, pct, 18, "#4CE0C5")
+	fmt.Fprintln(stdout, renderBrandHeader(r, "图鉴名录 / Atlas"))
+	fmt.Fprintf(stdout, "  %s  %s  %s\n\n",
+		r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Render("收集进度 / Progress"),
+		headerBar,
+		r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(fmt.Sprintf("%d / %d (%d%%)", unlockedAtlas, totalAtlas, pct)),
+	)
 
 	for _, th := range reg.List() {
 		sp := prof.EnsureSpecies(th.Name)
-		for _, entry := range th.AtlasEntries() {
+		ev := visualForElement(th.Element)
+		isActive := strings.EqualFold(prof.ActiveSpecies, th.Name)
+
+		// Sprite preview of current unlocked stage
+		spriteStage := sp.EffectiveDisplayStage()
+		sprLines := renderSpriteLines(th, spriteStage, sprite.StateIdle, scheme, useColor)
+		leftSprite := r.NewStyle().Padding(0, 1).Render(strings.Join(sprLines, "\n"))
+
+		// Header row inside species card
+		cardTitle := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(th.DisplayName) +
+			"  " + renderElementBadge(r, th.Element) +
+			"  " + r.NewStyle().Foreground(ev.FG).Bold(true).Render(fmt.Sprintf("Lv.%d", sp.Level))
+		if isActive {
+			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(ev.FG).Bold(true).Padding(0, 1).
+				Render("● 当前伴侣")
+		}
+
+		// Evolution stages table
+		entries := th.AtlasEntries()
+		var stageRows []string
+		stageRows = append(stageRows, cardTitle)
+		stageRows = append(stageRows, r.NewStyle().Foreground(lipgloss.Color("#637491")).Render(th.Description))
+		stageRows = append(stageRows, "")
+
+		for idx, entry := range entries {
 			unlocked := sp.HasUnlockedStage(entry.Stage)
-			mark := "[ ]"
+			var icon, statusBadge string
+			var nameStyle lipgloss.Style
 			if unlocked {
-				mark = "[★]"
+				icon = r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render("★")
+				nameStyle = r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true)
+				statusBadge = r.NewStyle().Foreground(lipgloss.Color("#0B1410")).Background(lipgloss.Color("#4CE0C5")).Bold(true).Padding(0, 1).Render("已解锁")
+			} else {
+				icon = r.NewStyle().Foreground(lipgloss.Color("#5E6F8C")).Render("🔒")
+				nameStyle = r.NewStyle().Foreground(lipgloss.Color("#7A8BA8"))
+				statusBadge = r.NewStyle().Foreground(lipgloss.Color("#8B9BB5")).Background(lipgloss.Color("#1E2636")).Padding(0, 1).Render(fmt.Sprintf("Lv.%d 解锁", entry.MinLevel))
 			}
-			dexStr := "---"
-			if entry.DexNumber > 0 {
-				dexStr = fmt.Sprintf("#%03d", entry.DexNumber)
-			}
+
 			label := entry.Name
 			if entry.Title != "" {
 				label = fmt.Sprintf("%s (%s)", entry.Title, entry.Name)
 			}
-			fmt.Fprintf(stdout, "  %s %-5s %-18s  species=%-7s stage=%d  Lv.%-2d+  [%s]\n",
-				mark, dexStr, label, entry.Species, entry.Stage, entry.MinLevel, sprite.ElementLabel(entry.Element))
+			dexTag := r.NewStyle().Foreground(ev.FG).Bold(true).Render(padRightDisplay(formatDexNum(entry.DexNumber), 5))
+			stageTag := r.NewStyle().Foreground(lipgloss.Color("#7D95BD")).Render(fmt.Sprintf("Stage %d", entry.Stage))
+			row := fmt.Sprintf("%s %s %s  %s  %s",
+				padRightDisplay(icon, 2),
+				dexTag,
+				nameStyle.Render(padRightDisplay(label, 18)),
+				stageTag,
+				statusBadge,
+			)
+			stageRows = append(stageRows, row)
+			if idx < len(entries)-1 {
+				stageRows = append(stageRows, r.NewStyle().Foreground(lipgloss.Color("#3B4A63")).Render("  │"))
+			}
 		}
+
+		rightInfo := r.NewStyle().Padding(0, 1).Render(strings.Join(stageRows, "\n"))
+		card := r.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ev.Border).
+			Padding(1, 1).
+			Render(lipgloss.JoinHorizontal(lipgloss.Center, leftSprite, " ", rightInfo))
+		fmt.Fprintln(stdout, card)
 	}
+
+	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#637491")).
+		Render("  Tip: `nyxo preview <species> --stage 1|2|3` 预览任意进化阶段 · `nyxo config` 交互式切换伙伴与开关"))
 	return 0
 }
 
@@ -281,18 +445,4 @@ func countAtlasProgress(reg *sprite.Registry, prof *growth.Profile) (unlocked in
 		}
 	}
 	return unlocked, total
-}
-
-func renderProgressBar(pct, width int) string {
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	filled := (pct * width) / 100
-	if filled > width {
-		filled = width
-	}
-	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
 }

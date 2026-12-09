@@ -7,6 +7,9 @@ import (
 	"io"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
 	"github.com/1vk3y/nyxo/pkg/config"
 	"github.com/1vk3y/nyxo/pkg/growth"
 )
@@ -29,12 +32,23 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	pos := fs.Args()
-	action := "list"
+	action := ""
 	if len(pos) > 0 {
 		action = strings.ToLower(strings.TrimSpace(pos[0]))
 	}
 
+	// Interactive TUI by default when user runs bare `nyxo config` in a TTY!
+	if action == "" {
+		if !asJSON && isWriterTTY(stdout) {
+			return runConfigInteractive(configFile, stdout, stderr)
+		}
+		action = "list"
+	}
+
 	switch action {
+	case "tui", "edit", "ui":
+		return runConfigInteractive(configFile, stdout, stderr)
+
 	case "list", "ls", "show":
 		cfg, err := config.Load(configFile)
 		if err != nil {
@@ -49,17 +63,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 			}
 			return 0
 		}
-		fmt.Fprintf(stdout, "nyxo %s — Configuration (%s)\n", Version, configFile)
-		fmt.Fprintln(stdout, strings.Repeat("─", 86))
-		for _, spec := range config.AllKeySpecs() {
-			val, _ := cfg.Get(spec.Key)
-			mark := " "
-			if val != spec.Default {
-				mark = "*"
-			}
-			fmt.Fprintf(stdout, " %s %-20s = %-11s (default: %-9s)  %s\n", mark, spec.Key, val, spec.Default, spec.Description)
-		}
-		fmt.Fprintln(stdout, "\nUsage: nyxo config set <key> <value>  |  nyxo config get <key>  |  nyxo config reset")
+		renderConfigTable(stdout, configFile, cfg)
 		return 0
 
 	case "get":
@@ -100,7 +104,9 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		val, _ := cfg.Get(pos[1])
-		fmt.Fprintf(stdout, "Updated %s = %s (%s)\n", pos[1], val, configFile)
+		r := newUIRenderer(stdout)
+		ok := r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("✓")
+		fmt.Fprintf(stdout, "%s Updated %s = %s  (%s)\n", ok, pos[1], val, configFile)
 		return 0
 
 	case "reset":
@@ -109,11 +115,78 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error resetting config: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Reset configuration to defaults (%s)\n", configFile)
+		r := newUIRenderer(stdout)
+		ok := r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("✓")
+		fmt.Fprintf(stdout, "%s Reset configuration to defaults (%s)\n", ok, configFile)
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "error: unknown config subcommand %q (expected list, get, set, or reset)\n", action)
+		fmt.Fprintf(stderr, "error: unknown config subcommand %q (expected list, edit, get, set, or reset)\n", action)
 		return 2
 	}
+}
+
+func runConfigInteractive(configFile string, stdout, stderr io.Writer) int {
+	cfg, _ := config.Load(configFile)
+	reg, _ := loadRegistry("")
+	var species []string
+	for _, th := range reg.List() {
+		species = append(species, th.Name)
+	}
+	m := newConfigTUIModel(configFile, cfg, species, stdout)
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(stdout))
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(stderr, "config tui error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func renderConfigTable(stdout io.Writer, configFile string, cfg config.Config) {
+	r := newUIRenderer(stdout)
+	fmt.Fprintln(stdout, renderBrandHeader(r, "配置总览 / Configuration"))
+	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#6E82A6")).Render("  "+configFile))
+	fmt.Fprintln(stdout)
+
+	onBadge := r.NewStyle().Foreground(lipgloss.Color("#0B1410")).Background(lipgloss.Color("#4CE0C5")).Bold(true).Padding(0, 1)
+	offBadge := r.NewStyle().Foreground(lipgloss.Color("#9AA9C2")).Background(lipgloss.Color("#232B3A")).Padding(0, 1)
+	valBadge := r.NewStyle().Foreground(lipgloss.Color("#FFE066")).Background(lipgloss.Color("#282518")).Bold(true).Padding(0, 1)
+	keyStyle := r.NewStyle().Foreground(lipgloss.Color("#D8E4F8")).Bold(true)
+	defStyle := r.NewStyle().Foreground(lipgloss.Color("#637491"))
+	descStyle := r.NewStyle().Foreground(lipgloss.Color("#9FB4D6"))
+	modStyle := r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true)
+
+	var lines []string
+	for _, spec := range config.AllKeySpecs() {
+		val, _ := cfg.Get(spec.Key)
+		mark := " "
+		if val != spec.Default {
+			mark = modStyle.Render("*")
+		}
+		var badge string
+		switch val {
+		case "true":
+			badge = onBadge.Render("● ON     ")
+		case "false":
+			badge = offBadge.Render("○ OFF    ")
+		default:
+			badge = valBadge.Render(padRightDisplay(val, 9))
+		}
+		line := fmt.Sprintf("%s %s  %s  %s  %s",
+			mark,
+			keyStyle.Render(padRightDisplay(spec.Key, 20)),
+			badge,
+			defStyle.Render(padRightDisplay("默认:"+spec.Default, 14)),
+			descStyle.Render(spec.Description),
+		)
+		lines = append(lines, line)
+	}
+
+	box := r.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#2E4466")).
+		Padding(0, 1).
+		Render(strings.Join(lines, "\n"))
+	fmt.Fprintln(stdout, box)
+	fmt.Fprintln(stdout, defStyle.Render("  Tip: 直接运行 `nyxo config` 进入交互式开关面板 · 或 `nyxo config set <key> <value>`"))
 }

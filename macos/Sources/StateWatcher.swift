@@ -6,6 +6,8 @@ final class StateWatcher {
     let stateURL: URL
     let sessionsDirURL: URL
     let profileURL: URL
+    private let legacySessionsDirURL: URL
+    private let legacyStateURL: URL
 
     private let decoder = JSONDecoder.nyxoEventDecoder()
     private var rootSource: DispatchSourceFileSystemObject?
@@ -29,6 +31,9 @@ final class StateWatcher {
         let baseDir = stateURL.deletingLastPathComponent()
         self.sessionsDirURL = baseDir.appendingPathComponent("sessions", isDirectory: true)
         self.profileURL = StateWatcher.defaultProfileURL(baseDir: baseDir)
+        let legacyBase = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/term-pet", isDirectory: true)
+        self.legacySessionsDirURL = legacyBase.appendingPathComponent("sessions", isDirectory: true)
+        self.legacyStateURL = legacyBase.appendingPathComponent("state.json")
     }
 
     nonisolated static func defaultStateURL() -> URL {
@@ -213,19 +218,45 @@ final class StateWatcher {
         let fm = FileManager.default
         var currentPaths = Set<String>()
         var alive: [StateEvent] = []
+        var seenKeys = Set<String>()
+
+        func sessionIdentity(_ ev: StateEvent) -> String? {
+            if let sid = ev.terminalSessionID, !sid.isEmpty { return "sid:\(sid.lowercased())" }
+            if let pid = ev.hostPID, pid > 0 { return "pid:\(pid)" }
+            return nil
+        }
 
         if let files = try? fm.contentsOfDirectory(at: sessionsDirURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             for file in files where file.pathExtension.lowercased() == "json" {
                 currentPaths.insert(file.path)
                 if let ev = readCachedEvent(at: file), ev.isHostAlive {
                     alive.append(ev)
+                    if let key = sessionIdentity(ev) { seenKeys.insert(key) }
+                }
+            }
+        }
+
+        // Read-only fallback for pre-migration sessions still running without restart.
+        if let legacyFiles = try? fm.contentsOfDirectory(at: legacySessionsDirURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for file in legacyFiles where file.pathExtension.lowercased() == "json" {
+                currentPaths.insert(file.path)
+                if let ev = readCachedEvent(at: file), ev.isHostAlive {
+                    if let key = sessionIdentity(ev), seenKeys.contains(key) { continue }
+                    alive.append(ev)
+                    if let key = sessionIdentity(ev) { seenKeys.insert(key) }
                 }
             }
         }
 
         currentPaths.insert(stateURL.path)
         let fb = readCachedEvent(at: stateURL)
-        let aliveFallback: StateEvent? = (fb?.isHostAlive == true) ? fb : nil
+        var aliveFallback: StateEvent? = (fb?.isHostAlive == true) ? fb : nil
+        if aliveFallback == nil {
+            currentPaths.insert(legacyStateURL.path)
+            if let lfb = readCachedEvent(at: legacyStateURL), lfb.isHostAlive {
+                aliveFallback = lfb
+            }
+        }
 
         for key in Array(fileModCache.keys) where !currentPaths.contains(key) {
             fileModCache.removeValue(forKey: key)

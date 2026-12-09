@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/1vk3y/nyxo/pkg/adapter"
+	"github.com/1vk3y/nyxo/pkg/config"
 	"github.com/1vk3y/nyxo/pkg/sprite"
 )
 
@@ -124,5 +125,38 @@ func TestWatchModelHotkeysAndDecay(t *testing.T) {
 	m = updated.(watchModel)
 	if eng.ActiveThemeName() != "pyro" {
 		t.Fatalf("expected 't' to switch to pyro, got %q", eng.ActiveThemeName())
+	}
+}
+
+func TestConfigTUIInteractiveToggleAndPersist(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	var buf bytes.Buffer
+	m := newConfigTUIModel(cfgPath, config.DefaultConfig(), []string{"astra", "pyro"}, &buf)
+	if !strings.Contains(m.View(), "Interactive Settings") {
+		t.Fatalf("expected Interactive Settings header in TUI view")
+	}
+
+	// Row 0 is active_species: right arrow switches astra -> pyro and saves.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = updated.(configTUIModel)
+	if m.cfg.ActiveSpecies != "pyro" {
+		t.Fatalf("expected active_species=pyro, got %q", m.cfg.ActiveSpecies)
+	}
+
+	// Move down to row 2 (terminal_only) and press space -> false.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m = updated.(configTUIModel)
+	if m.cfg.TerminalOnly != false {
+		t.Fatalf("expected terminal_only=false after space toggle")
+	}
+
+	// Press 'r' -> reset to defaults.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m = updated.(configTUIModel)
+	if m.cfg.ActiveSpecies != "astra" || !m.cfg.TerminalOnly {
+		t.Fatalf("expected reset to defaults, got species=%q terminal_only=%v", m.cfg.ActiveSpecies, m.cfg.TerminalOnly)
 	}
 }

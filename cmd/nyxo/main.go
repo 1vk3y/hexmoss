@@ -78,7 +78,7 @@ Usage:
   nyxo <command> [flags]
 
 Commands:
-  config    查看或修改统一行为开关 (~/.config/nyxo/config.json，与 Nyxo.app 双向实时同步)
+  config    交互式配置开关面板 (TTY) 或 list/get/set/reset，与 Nyxo.app 双向实时同步
   stats     查看成长档案、等级 XP 进度条、成就与多 CLI 统计
   atlas     查看图鉴名录、属性对照与各阶段解锁状态
   lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
@@ -533,90 +533,92 @@ func runPreviewCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	useColor := os.Getenv("NO_COLOR") == ""
-	fmt.Fprintf(stdout, "nyxo %s — Species Preview (%d pack(s), scheme=%s)\n", Version, len(themes), scheme)
-	fmt.Fprintln(stdout, strings.Repeat("─", 78))
+	r := newUIRenderer(stdout)
+	fmt.Fprintln(stdout, renderBrandHeader(r, fmt.Sprintf("形态预览 / Species Preview (%d pack(s), scheme=%s)", len(themes), scheme)))
+	fmt.Fprintln(stdout)
 
 	states := sprite.AllStates()
 	for _, t := range themes {
-		modeTag := fmt.Sprintf("text %dx%d", t.Width, t.Height)
-		if t.IsPixel() {
-			modeTag = fmt.Sprintf("pixel %dx%dpx -> %dx%d cells", t.Width, t.Height*2, t.Width, t.Height)
-		}
-		stageLabel := ""
+		ev := visualForElement(t.Element)
+		activeStageNum := stageFlag
 		if stObj := t.StageFor(stageFlag); stObj != nil {
-			if stObj.Title != "" {
-				stageLabel = fmt.Sprintf(" · Stage %d %s (%s)", stObj.Stage, stObj.Title, stObj.Name)
+			activeStageNum = stObj.Stage
+		}
+
+		// Stage evolution timeline pill row
+		var timeline []string
+		entries := t.AtlasEntries()
+		for i, entry := range entries {
+			name := entry.Name
+			if entry.Title != "" {
+				name = entry.Title + " " + entry.Name
+			}
+			if entry.Stage == activeStageNum {
+				timeline = append(timeline, r.NewStyle().
+					Foreground(lipgloss.Color("#0B101A")).
+					Background(ev.FG).
+					Bold(true).
+					Padding(0, 1).
+					Render(fmt.Sprintf("● %s %s", formatDexNum(entry.DexNumber), name)))
 			} else {
-				stageLabel = fmt.Sprintf(" · Stage %d %s", stObj.Stage, stObj.Name)
+				timeline = append(timeline, r.NewStyle().
+					Foreground(lipgloss.Color("#7D95BD")).
+					Background(lipgloss.Color("#1A2232")).
+					Padding(0, 1).
+					Render(fmt.Sprintf("○ %s %s", formatDexNum(entry.DexNumber), name)))
+			}
+			if i < len(entries)-1 {
+				timeline = append(timeline, r.NewStyle().Foreground(lipgloss.Color("#3D4A61")).Render(" ─ "))
 			}
 		}
-		fmt.Fprintf(stdout, "\n  %s  (%s%s)  [%s · %s, source=%s]\n", t.Name, t.DisplayName, stageLabel, sprite.ElementLabel(t.Element), modeTag, t.Source)
+
+		headerTop := r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(t.DisplayName) +
+			"  " + r.NewStyle().Foreground(lipgloss.Color("#7D95BD")).Render("("+t.Name+")") +
+			"  " + renderElementBadge(r, t.Element) +
+			"  " + r.NewStyle().Foreground(lipgloss.Color("#637491")).Render(fmt.Sprintf("%dx%dpx", t.Width, t.Height*2))
+		headerLines := []string{headerTop}
 		if t.Description != "" {
-			if useColor {
-				fmt.Fprintf(stdout, "  \x1b[38;2;130;144;170m%s\x1b[0m\n", t.Description)
-			} else {
-				fmt.Fprintf(stdout, "  %s\n", t.Description)
-			}
+			headerLines = append(headerLines, r.NewStyle().Foreground(lipgloss.Color("#8EA3C4")).Render(t.Description))
 		}
-		fmt.Fprintln(stdout)
+		if len(timeline) > 0 {
+			headerLines = append(headerLines, "", strings.Join(timeline, ""))
+		}
+		headerCard := r.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ev.Border).
+			Padding(0, 2).
+			Render(strings.Join(headerLines, "\n"))
+		fmt.Fprintln(stdout, headerCard)
 
 		rowGroups := [][]sprite.BuddyState{
 			{states[0], states[1], states[2]},
 			{states[3], states[4]},
 		}
 		for _, grp := range rowGroups {
-			docks := make([][]string, len(grp))
-			maxH := 0
+			cards := make([]string, 0, len(grp)*2)
 			for i, st := range grp {
-				anim, eff, pal := t.ResolveAnimationForStage(stageFlag, st)
-				var lines, ansiLines []string
-				col := sprite.ColorDefault
-				if len(anim.Frames) > 0 {
-					lines = anim.Frames[0].Lines
-					col = anim.Frames[0].Color
-					if t.IsPixel() && len(anim.Frames[0].Pixels) > 0 {
-						ansiLines = sprite.CompileHalfBlockANSIForScheme(anim.Frames[0].Pixels, pal, t.Width, t.Height*2, scheme)
-					} else {
-						ansiLines = anim.Frames[0].ANSILines
-					}
+				stColor := colorForState(st)
+				sprLines := renderSpriteLines(t, activeStageNum, st, scheme, useColor)
+				pill := r.NewStyle().
+					Foreground(stColor).
+					Bold(true).
+					Align(lipgloss.Center).
+					Width(t.Width).
+					Render(stateShortPill(st))
+				body := strings.Join(sprLines, "\n") + "\n\n" + pill
+				card := r.NewStyle().
+					Border(lipgloss.RoundedBorder()).
+					BorderForeground(stColor).
+					Padding(0, 2).
+					Render(body)
+				if i > 0 {
+					cards = append(cards, " ")
 				}
-				rf := sprite.RenderedFrame{
-					ThemeName:      t.Name,
-					DisplayName:    t.DisplayName,
-					RenderMode:     t.EffectiveRenderMode(),
-					ColorScheme:    scheme,
-					State:          st,
-					EffectiveState: eff,
-					FrameIndex:     0,
-					FrameCount:     len(anim.Frames),
-					Width:          t.Width,
-					Height:         t.Height,
-					Color:          col,
-					Lines:          lines,
-					ANSILines:      ansiLines,
-				}
-				dock := sprite.RenderFloatingDock(rf, useColor)
-				docks[i] = dock
-				if len(dock) > maxH {
-					maxH = len(dock)
-				}
+				cards = append(cards, card)
 			}
-
-			padW := t.Width + sprite.FloatingMarginExtraWidth
-			for row := 0; row < maxH; row++ {
-				parts := make([]string, len(docks))
-				for i, dock := range docks {
-					if row < len(dock) {
-						parts[i] = dock[row]
-					} else {
-						parts[i] = strings.Repeat(" ", padW)
-					}
-				}
-				fmt.Fprintln(stdout, "  "+strings.Join(parts, "   "))
-			}
-			fmt.Fprintln(stdout)
+			fmt.Fprintln(stdout, lipgloss.JoinHorizontal(lipgloss.Top, cards...))
 		}
-		fmt.Fprintln(stdout, strings.Repeat("─", 78))
+		fmt.Fprintln(stdout)
 	}
 	return 0
 }

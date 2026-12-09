@@ -142,17 +142,56 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
     private var lastSlotSwitchAt: Date = .distantPast
     private var nextAllowedScanAt: Date = .distantPast
 
-    private static let scriptSource = """
-    tell application "iTerm2"
-      if (count of windows) is 0 then return ""
-      set s to current session of current tab of front window
-      set c to columns of s
-      set r to rows of s
-      set sid to unique ID of s
-      set txt to contents of s
-      return sid & "\t" & (c as text) & "\t" & (r as text) & "\n" & txt
-    end tell
-    """
+    private func buildScript(targetSID: String?) -> NSAppleScript? {
+        let escaped = (targetSID ?? "").replacingOccurrences(of: "\"", with: "")
+        let src: String
+        if escaped.isEmpty {
+            src = """
+            tell application "iTerm2"
+              if (count of windows) is 0 then return ""
+              set s to current session of current tab of front window
+              set c to columns of s
+              set r to rows of s
+              set sid to unique ID of s
+              set txt to text of s
+              return sid & "\t" & (c as text) & "\t" & (r as text) & linefeed & txt
+            end tell
+            """
+        } else {
+            src = """
+            tell application "iTerm2"
+              if (count of windows) is 0 then return ""
+              set ct to current tab of front window
+              set picked to missing value
+              repeat with s in sessions of ct
+                if (unique ID of s) is "\(escaped)" then
+                  set picked to s
+                  exit repeat
+                end if
+              end repeat
+              if picked is missing value then return ""
+              set c to columns of picked
+              set r to rows of picked
+              set sid to unique ID of picked
+              set txt to text of picked
+              return sid & "\t" & (c as text) & "\t" & (r as text) & linefeed & txt
+            end tell
+            """
+        }
+        if let cached = self.compiled, self.compiledKey == escaped {
+            return cached
+        }
+        let s = NSAppleScript(source: src)
+        var compileErr: NSDictionary?
+        if s?.compileAndReturnError(&compileErr) == true {
+            self.compiled = s
+            self.compiledKey = escaped
+            return s
+        }
+        return nil
+    }
+
+    private var compiledKey: String = ""
 
     func reset() {
         queue.async {
@@ -166,41 +205,37 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
         expectedSessionUUID: String?,
         paneSize: CGSize,
         petSize: CGSize,
+        preferredRightInset: CGFloat,
         preferredBottomInset: CGFloat,
+        forceNow: Bool = false,
         completion: @escaping @Sendable (TextAvoidanceResult?) -> Void
     ) {
         queue.async {
             let now = Date()
-            if self.inFlight || now < self.nextAllowedScanAt { return }
+            if self.inFlight { return }
+            if !forceNow && now < self.nextAllowedScanAt { return }
             self.inFlight = true
             defer { self.inFlight = false }
 
-            if self.compiled == nil {
-                let s = NSAppleScript(source: Self.scriptSource)
-                var compileErr: NSDictionary?
-                if s?.compileAndReturnError(&compileErr) == true {
-                    self.compiled = s
-                } else {
-                    completion(nil)
-                    return
-                }
+            guard let script = self.buildScript(targetSID: expectedSessionUUID) else {
+                completion(nil)
+                return
             }
 
             let t0 = CFAbsoluteTimeGetCurrent()
             var errInfo: NSDictionary?
-            guard let desc = self.compiled?.executeAndReturnError(&errInfo),
-                  let raw = desc.stringValue, !raw.isEmpty else {
+            let desc = script.executeAndReturnError(&errInfo)
+            guard errInfo == nil, let raw = desc.stringValue, !raw.isEmpty else {
                 completion(nil)
                 return
             }
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-            // Adaptive backoff for huge scrollback sessions so CPU stays minimal.
-            if elapsedMs > 500 {
-                self.nextAllowedScanAt = Date().addingTimeInterval(6.0)
-            } else if elapsedMs > 250 {
-                self.nextAllowedScanAt = Date().addingTimeInterval(3.5)
+            if elapsedMs > 2500 {
+                self.nextAllowedScanAt = Date().addingTimeInterval(3.0)
+            } else if elapsedMs > 1000 {
+                self.nextAllowedScanAt = Date().addingTimeInterval(1.6)
             } else {
-                self.nextAllowedScanAt = Date().addingTimeInterval(1.4)
+                self.nextAllowedScanAt = Date().addingTimeInterval(0.85)
             }
 
             guard let nl = raw.firstIndex(of: "\n") else {
@@ -209,8 +244,8 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             }
             let header = raw[..<nl].split(separator: "\t")
             guard header.count >= 3,
-                  let cols = Int(header[1]), cols >= 40,
-                  let rows = Int(header[2]), rows >= 12 else {
+                  let cols = Int(header[1]), cols >= 30,
+                  let rows = Int(header[2]), rows >= 10 else {
                 completion(nil)
                 return
             }
@@ -221,7 +256,6 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             }
 
             let body = raw[raw.index(after: nl)...]
-            // Extract only the visible viewport (last `rows` lines).
             let allLines = body.split(separator: "\n", omittingEmptySubsequences: false)
             let startIdx = max(0, allLines.count - rows)
             let visibleLines = Array(allLines[startIdx...])
@@ -232,25 +266,29 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             let charW = max(5.0, paneSize.width / CGFloat(cols))
             let charH = max(10.0, innerH / CGFloat(rows))
 
-            let petCols = Int(ceil(petSize.width / charW)) + 2
+            // Compute exact column threshold from the creature's ACTUAL horizontal position.
+            let petRightPx = max(petSize.width, paneSize.width - preferredRightInset)
+            let petLeftPx = max(0, petRightPx - petSize.width)
+            let safeColThreshold = max(4, Int(floor(petLeftPx / charW)) - 1)
             let petRows = max(3, Int(ceil(petSize.height / charH)))
-            let safeColThreshold = max(20, cols - petCols)
 
-            // Reserve bottom 6 rows for prompt box / statusLine and top 2 rows for chrome.
-            let minRow = 2
-            let maxStartRow = max(minRow, rows - 6 - petRows)
-            let span = max(0, maxStartRow - minRow)
-
-            // 4 ordered candidate slots (0 = bottom-right above prompt -> 3 = top-right).
-            let slotRows: [Int] = [
-                maxStartRow,
-                minRow + Int(Double(span) * 0.66),
-                minRow + Int(Double(span) * 0.33),
-                minRow,
+            // 6 ordered candidate bottom insets inside pane: slot 0 is the user's resting inset,
+            // slots 1..5 step upward cleanly to the top margin so the creature always finds a clear pocket.
+            let maxInsetBottom = max(preferredBottomInset, paneSize.height - petSize.height - 44)
+            let insetSpan = max(0, maxInsetBottom - preferredBottomInset)
+            let slotInsets: [CGFloat] = [
+                preferredBottomInset,
+                preferredBottomInset + insetSpan * 0.22,
+                preferredBottomInset + insetSpan * 0.44,
+                preferredBottomInset + insetSpan * 0.66,
+                preferredBottomInset + insetSpan * 0.84,
+                maxInsetBottom,
             ]
 
-            func slotIsClear(_ startRow: Int) -> Bool {
-                let endRow = min(widths.count, startRow + petRows)
+            func slotIsClear(_ bottomInset: CGFloat) -> Bool {
+                let rowsFromBottom = Int(floor(bottomInset / charH))
+                let endRow = max(1, min(widths.count, rows - rowsFromBottom))
+                let startRow = max(0, endRow - petRows)
                 guard startRow < endRow else { return true }
                 for r in startRow..<endRow {
                     if widths[r] > safeColThreshold {
@@ -260,39 +298,38 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 return true
             }
 
-            func insetForSlot(_ idx: Int) -> CGFloat {
-                if idx == 0 {
-                    return preferredBottomInset
+            let clearFlags = slotInsets.map { slotIsClear($0) }
+            let cur = min(max(0, self.lastSlot), slotInsets.count - 1)
+
+            // Prefer returning smoothly toward slot 0 once clear; otherwise hold current clear slot.
+            if clearFlags[0] && (cur == 0 || now.timeIntervalSince(self.lastSlotSwitchAt) >= 1.6) {
+                if cur != 0 {
+                    self.lastSlot = 0
+                    self.lastSlotSwitchAt = now
                 }
-                let startRow = slotRows[idx]
-                let rowsFromBottom = max(0, rows - (startRow + petRows))
-                return max(preferredBottomInset, CGFloat(rowsFromBottom) * charH + 10)
+                completion(TextAvoidanceResult(slotIndex: 0, insetBottom: floor(slotInsets[0]), ghostFade: false))
+                return
             }
-
-            let clearFlags = slotRows.map { slotIsClear($0) }
-
-            // Hysteresis: if current slot is already clear, hold completely still!
-            let cur = min(max(0, self.lastSlot), slotRows.count - 1)
             if clearFlags[cur] {
-                completion(TextAvoidanceResult(slotIndex: cur, insetBottom: insetForSlot(cur), ghostFade: false))
+                completion(TextAvoidanceResult(slotIndex: cur, insetBottom: floor(slotInsets[cur]), ghostFade: false))
                 return
             }
 
-            // Pick nearest clear slot with 1.2s cooldown anti-jitter.
-            let candidates = (0..<slotRows.count).filter { clearFlags[$0] }
+            // Pick nearest clear slot (minimal vertical jump) with anti-jitter cooldown.
+            let candidates = (0..<slotInsets.count).filter { clearFlags[$0] }
             if let best = candidates.min(by: { abs($0 - cur) < abs($1 - cur) }) {
-                if now.timeIntervalSince(self.lastSlotSwitchAt) >= 1.2 {
+                if forceNow || now.timeIntervalSince(self.lastSlotSwitchAt) >= 0.9 {
                     self.lastSlot = best
                     self.lastSlotSwitchAt = now
-                    completion(TextAvoidanceResult(slotIndex: best, insetBottom: insetForSlot(best), ghostFade: false))
+                    completion(TextAvoidanceResult(slotIndex: best, insetBottom: floor(slotInsets[best]), ghostFade: false))
                 } else {
-                    completion(TextAvoidanceResult(slotIndex: cur, insetBottom: insetForSlot(cur), ghostFade: false))
+                    completion(TextAvoidanceResult(slotIndex: cur, insetBottom: floor(slotInsets[cur]), ghostFade: false))
                 }
                 return
             }
 
-            // All 4 right-margin slots have text -> ghost fade to 18% + temporary click-through!
-            completion(TextAvoidanceResult(slotIndex: cur, insetBottom: insetForSlot(cur), ghostFade: true))
+            // All vertical slots at this horizontal column collide with text -> ghost fade 18% + click-through!
+            completion(TextAvoidanceResult(slotIndex: cur, insetBottom: floor(slotInsets[cur]), ghostFade: true))
         }
     }
 
@@ -347,8 +384,10 @@ final class WindowTracker {
 
     var sessionsProvider: (() -> ([StateEvent], StateEvent?))?
     var petSizeProvider: (() -> CGSize)?
+    var preferredRightInsetProvider: (() -> CGFloat)?
     var preferredBottomInsetProvider: (() -> CGFloat)?
     var allowPreviewAnchor: Bool = false
+    var occlusionSyncEnabled: Bool = true
     var textAvoidanceEnabled: Bool = true {
         didSet {
             if !textAvoidanceEnabled {
@@ -357,6 +396,8 @@ final class WindowTracker {
                     lastTextDecision = nil
                     onTextAvoidanceChanged?(nil)
                 }
+            } else {
+                triggerImmediateTextScan()
             }
         }
     }
@@ -381,9 +422,9 @@ final class WindowTracker {
         itermTimer = it
 
         textTimer?.invalidate()
-        let tt = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+        let tt = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.runTextAvoidanceScanIfEligible()
+                self?.runTextAvoidanceScanIfEligible(forceNow: false)
             }
         }
         RunLoop.main.add(tt, forMode: .common)
@@ -405,6 +446,10 @@ final class WindowTracker {
     func triggerImmediateRefresh() {
         refreshITermTabsIfRunning()
         tickGeometry(forceEmit: true)
+    }
+
+    func triggerImmediateTextScan() {
+        runTextAvoidanceScanIfEligible(forceNow: true)
     }
 
     func retryITermAutomation() {
@@ -463,12 +508,12 @@ final class WindowTracker {
         }
     }
 
-    private func runTextAvoidanceScanIfEligible() {
+    private func runTextAvoidanceScanIfEligible(forceNow: Bool = false) {
         guard textAvoidanceEnabled,
               itermStatus == .connected,
               let target = lastEmittedTarget,
               target.isITerm,
-              !target.isOccludedAtDefaultCorner else {
+              (!occlusionSyncEnabled || !target.isOccludedAtDefaultCorner) else {
             return
         }
         // Only scan when iTerm2 is frontmost (so `front window` matches target reliably).
@@ -476,12 +521,15 @@ final class WindowTracker {
         guard frontPID == target.ownerPID else { return }
 
         let petSize = petSizeProvider?() ?? CGSize(width: 148, height: 122)
+        let prefRight = preferredRightInsetProvider?() ?? 24
         let prefBottom = preferredBottomInsetProvider?() ?? 78
         textScanner.scan(
             expectedSessionUUID: target.matchedITermUUID,
             paneSize: target.anchorFrame.size,
             petSize: petSize,
-            preferredBottomInset: prefBottom
+            preferredRightInset: prefRight,
+            preferredBottomInset: prefBottom,
+            forceNow: forceNow
         ) { [weak self] decision in
             Task { @MainActor in
                 guard let self = self, self.textAvoidanceEnabled else { return }
@@ -581,7 +629,7 @@ final class WindowTracker {
 
         for (idx, win) in windows.enumerated() {
             guard isKnownTerminalOwner(win.ownerName) else { continue }
-            let needsReorder = (myWindowIndex != idx)
+            let needsReorder = occlusionSyncEnabled && (myWindowIndex != idx)
             let isITerm = win.ownerName.lowercased().contains("iterm")
 
             if let (matched, matchedUUID, paneRect) = matchSessionAndPane(for: win, liveSessions: allLive, fallback: fallback) {
@@ -645,7 +693,7 @@ final class WindowTracker {
                         return (exact, s.uuid, paneRect)
                     }
                 }
-                // 3. Transitional fallback if an already-open agy tab hasn't emitted yet since upgrade.
+                // 3. Title-based agy fallback so already-open agy tabs never drop their anchor.
                 if matchesAgyWindowTitle(win.windowName) {
                     if let anyAgy = liveSessions.first(where: { $0.source == "agy" && ($0.terminalSessionID?.isEmpty ?? true) }) {
                         return (anyAgy, tab.activeSessionID, win.appKitFrame)
@@ -653,12 +701,17 @@ final class WindowTracker {
                     if let fb = fallback, fb.source == "agy", (fb.terminalSessionID?.isEmpty ?? true) {
                         return (fb, tab.activeSessionID, win.appKitFrame)
                     }
+                    let synth = synthesizeAgyEvent(fromTitle: win.windowName, sessionUUID: tab.activeSessionID)
+                    return (synth, tab.activeSessionID, win.appKitFrame)
                 }
                 return nil
             }
 
-            if matchesAgyWindowTitle(win.windowName), let ev = liveSessions.first(where: { $0.source == "agy" }) ?? fallback {
-                return (ev, ev.terminalSessionID, win.appKitFrame)
+            if matchesAgyWindowTitle(win.windowName) {
+                if let ev = liveSessions.first(where: { $0.source == "agy" }) ?? fallback {
+                    return (ev, ev.terminalSessionID, win.appKitFrame)
+                }
+                return (synthesizeAgyEvent(fromTitle: win.windowName, sessionUUID: nil), nil, win.appKitFrame)
             }
             if itermStatus == .denied || itermStatus == .unavailable {
                 if let termMatch = liveSessions.first(where: { terminalProgramMatches(owner: win.ownerName, program: $0.terminalProgram) }) {
@@ -720,6 +773,39 @@ final class WindowTracker {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         return Self.agyTitlePrefixes.contains { trimmed.hasPrefix($0) }
+    }
+
+    private func synthesizeAgyEvent(fromTitle title: String, sessionUUID: String?) -> StateEvent {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let st: String
+        if trimmed.hasPrefix("⚡") {
+            st = BuddyState.subagentsRunning.rawValue
+        } else if trimmed.hasPrefix("✦") {
+            st = BuddyState.working.rawValue
+        } else if trimmed.hasPrefix("◈") {
+            st = BuddyState.waitingApproval.rawValue
+        } else if trimmed.hasPrefix("✕") {
+            st = BuddyState.error.rawValue
+        } else {
+            st = BuddyState.idle.rawValue
+        }
+        return StateEvent(
+            version: 1,
+            source: "agy",
+            state: st,
+            subagentCount: nil,
+            label: nil,
+            model: nil,
+            branch: nil,
+            contextPercent: nil,
+            sessionID: nil,
+            terminalProgram: "iTerm.app",
+            terminalSessionID: sessionUUID,
+            terminalTTY: nil,
+            hostPID: nil,
+            updatedAt: Date(),
+            rawEvent: "window_title"
+        )
     }
 
     private func isKnownTerminalOwner(_ owner: String) -> Bool {

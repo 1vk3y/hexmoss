@@ -18,8 +18,10 @@ swiftc -O \
   -framework AppKit \
   -framework Foundation \
   -framework CoreGraphics \
+  -framework Carbon \
   "$SCRIPT_DIR/Sources/Models.swift" \
   "$SCRIPT_DIR/Sources/ConfigStore.swift" \
+  "$SCRIPT_DIR/Sources/HotKeyManager.swift" \
   "$SCRIPT_DIR/Sources/StateWatcher.swift" \
   "$SCRIPT_DIR/Sources/WindowTracker.swift" \
   "$SCRIPT_DIR/Sources/PixelCanvasView.swift" \

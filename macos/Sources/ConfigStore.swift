@@ -85,10 +85,11 @@ final class ConfigStore {
     let configURL: URL
     private var dirSource: DispatchSourceFileSystemObject?
     private var pollTimer: Timer?
-    private var lastModDate: Date?
+    private var lastRawData: Data?
 
     private(set) var current: NyxoConfig = NyxoConfig()
-    var onChange: ((NyxoConfig) -> Void)?
+    /// Called whenever config changes; `fromExternal` is true when edited by CLI / outside Nyxo.app.
+    var onChange: ((NyxoConfig, Bool) -> Void)?
 
     init(configURL: URL = ConfigStore.defaultConfigURL()) {
         self.configURL = configURL
@@ -118,7 +119,7 @@ final class ConfigStore {
         attachDirSource()
 
         pollTimer?.invalidate()
-        let timer = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.reload(forceEmit: false)
             }
@@ -152,21 +153,18 @@ final class ConfigStore {
             if rename(tmp.path, configURL.path) != 0 {
                 _ = try FileManager.default.replaceItemAt(configURL, withItemAt: tmp)
             }
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: configURL.path),
-               let mod = attrs[.modificationDate] as? Date {
-                lastModDate = mod
-            }
+            lastRawData = data
             let changed = (cfg != current)
             current = cfg
             if notify && changed {
-                onChange?(cfg)
+                onChange?(cfg, false)
             }
         } catch {
             try? FileManager.default.removeItem(at: tmp)
             let changed = (cfg != current)
             current = cfg
             if notify && changed {
-                onChange?(cfg)
+                onChange?(cfg, false)
             }
         }
     }
@@ -196,22 +194,22 @@ final class ConfigStore {
     }
 
     private func reload(forceEmit: Bool) {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: configURL.path),
-              let mod = attrs[.modificationDate] as? Date else {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: configURL.path) else {
             return
         }
         let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
-        guard size <= 32 * 1024 else { return }
-        if !forceEmit, lastModDate == mod { return }
-        lastModDate = mod
+        guard size > 0, size <= 32 * 1024 else { return }
 
-        guard let data = try? Data(contentsOf: configURL),
-              let decoded = try? JSONDecoder().decode(NyxoConfig.self, from: data) else {
+        guard let data = try? Data(contentsOf: configURL) else { return }
+        if !forceEmit, data == lastRawData { return }
+        lastRawData = data
+
+        guard let decoded = try? JSONDecoder().decode(NyxoConfig.self, from: data) else {
             return
         }
         if forceEmit || decoded != current {
             current = decoded
-            onChange?(decoded)
+            onChange?(decoded, true)
         }
     }
 }

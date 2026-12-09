@@ -48,6 +48,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var animTimer: Timer?
     private var isDragging: Bool = false
     private var lastOrderedRelativeTo: CGWindowID = 0
+    private var optionGrabTimer: Timer?
+    private var isOptionHeld: Bool = false
+
+    private var isPreviewActive: Bool {
+        demoMode || manualOverrideState != nil || previewStageOverride != nil || isPlayingEvolution
+    }
 
     // Evolution & Achievement celebration state
     private let launchedAt = Date()
@@ -64,11 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminateOtherInstances()
         themes = ThemeStore.loadAll()
 
-        configStore.onChange = { [weak self] cfg in
-            self?.applyConfig(cfg, initial: false)
+        configStore.onChange = { [weak self] cfg, fromExternal in
+            self?.applyConfig(cfg, initial: false, fromExternal: fromExternal)
         }
         configStore.start()
-        applyConfig(configStore.current, initial: true)
+        applyConfig(configStore.current, initial: true, fromExternal: false)
 
         if currentTheme() == nil, let first = themes.first {
             activeThemeName = first.name
@@ -79,10 +85,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupWorkspaceObserver()
         setupStateWatcher()
         setupWindowTracker()
+        setupGlobalHotKeyAndOptionGrab()
         reconcileAll(forceOrder: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        GlobalHotKeyManager.shared.unregister()
+        optionGrabTimer?.invalidate()
         configStore.stop()
         watcher.stop()
         tracker.stop()
@@ -90,6 +99,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         demoTimer?.invalidate()
         evoAnimTimer?.invalidate()
         toastClearTimer?.invalidate()
+    }
+
+    private func setupGlobalHotKeyAndOptionGrab() {
+        GlobalHotKeyManager.shared.registerControlOptionN { [weak self] in
+            self?.popMenuAtMouseLocation()
+        }
+        optionGrabTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollOptionKeyForGrab()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        optionGrabTimer = timer
+    }
+
+    private func popMenuAtMouseLocation() {
+        let menu = buildMenu()
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    private func pollOptionKeyForGrab() {
+        guard panel != nil, panel.isVisible else {
+            isOptionHeld = false
+            return
+        }
+        let needsGrabSupport = clickThrough || (activeTextDodge?.ghostFade == true)
+        guard needsGrabSupport else {
+            isOptionHeld = false
+            return
+        }
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        let optNow = flags.contains(.maskAlternate)
+        if optNow != isOptionHeld {
+            isOptionHeld = optNow
+            reconcileAll(forceOrder: false)
+        }
     }
 
     private func terminateOtherInstances() {
@@ -108,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func applyConfig(_ cfg: NyxoConfig, initial: Bool) {
+    private func applyConfig(_ cfg: NyxoConfig, initial: Bool, fromExternal: Bool) {
         let normalizedSpecies = normalizeSpeciesSlug(cfg.activeSpecies)
         let resolvedSpecies: String
         if themes.contains(where: { $0.name == normalizedSpecies }) {
@@ -126,6 +172,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let terminalOnlyChanged = (terminalOnly != cfg.terminalOnly)
         let occlusionChanged = (occlusionSync != cfg.occlusionSync)
         let dodgeChanged = (textAvoidance != cfg.avoidText)
+        let clickThroughChanged = (clickThrough != cfg.clickThrough)
+        let insetsChanged = (abs(Double(anchorInsetRight) - cfg.anchorInsetRight) > 0.5 ||
+                             abs(Double(anchorInsetBottom) - cfg.anchorInsetBottom) > 0.5)
         let floatingChanged = (floatingOriginX != cfg.floatingX || floatingOriginY != cfg.floatingY)
 
         activeThemeName = resolvedSpecies
@@ -143,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         floatingOriginX = cfg.floatingX
         floatingOriginY = cfg.floatingY
 
+        tracker.occlusionSyncEnabled = occlusionSync
         tracker.textAvoidanceEnabled = textAvoidance
         if !textAvoidance {
             activeTextDodge = nil
@@ -150,6 +200,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView?.alwaysShowPill = alwaysShowPill
 
         guard !initial, panel != nil else { return }
+
+        if fromExternal {
+            if occlusionChanged {
+                showToast(occlusionSync ? "✓ 层级：同层自然遮挡" : "✓ 层级：悬浮置顶", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+            } else if placementChanged {
+                showToast(placementMode == .attached ? "✓ 模式：窗口贴附" : "✓ 模式：全局悬浮", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+            } else if terminalOnlyChanged {
+                showToast(terminalOnly ? "✓ 仅 Agent 终端显示" : "✓ 全窗口保持显示", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+            } else if dodgeChanged {
+                showToast(textAvoidance ? "✓ 智能避让文字：开启" : "✓ 智能避让文字：关闭", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+            } else if clickThroughChanged {
+                showToast(clickThrough ? "✓ 点击穿透：开启 (按住⌥可抓取)" : "✓ 点击穿透：关闭", accent: NSColor(hex: "#FFD166")!, duration: 2.5)
+            } else if scaleChanged {
+                showToast("✓ 尺寸：\(scale.configKey)", accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
+            }
+        }
 
         if themeChanged {
             previewStageOverride = nil
@@ -168,10 +234,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if floatingChanged && (placementMode == .floating || (!terminalOnly && currentAnchor == nil)) {
                 panel.restoreFloatingOriginOrDefault(savedX: floatingOriginX, savedY: floatingOriginY)
             }
-            reconcileAll(forceOrder: placementChanged || occlusionChanged || terminalOnlyChanged, animateSlotGlide: dodgeChanged)
+            reconcileAll(forceOrder: placementChanged || occlusionChanged || terminalOnlyChanged, animateSlotGlide: dodgeChanged || insetsChanged)
             if speedChanged {
                 rescheduleAnimationTimer(visible: panel.isVisible)
             }
+        }
+
+        if (dodgeChanged || insetsChanged || scaleChanged) && textAvoidance {
+            tracker.triggerImmediateTextScan()
         }
     }
 
@@ -299,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if occlusionSync {
                 panel.order(.above, relativeTo: Int(anchor.windowID))
             }
+            tracker.triggerImmediateTextScan()
         } else {
             floatingOriginX = Double(origin.x)
             floatingOriginY = Double(origin.y)
@@ -340,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.allLiveSessions = sessions
             self.fallbackEvent = fallback
             self.tracker.triggerImmediateRefresh()
+            self.tracker.triggerImmediateTextScan()
             self.reconcileAll(forceOrder: false)
         }
         watcher.onProfileUpdate = { [weak self] prof in
@@ -405,7 +477,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isPlayingEvolution = false
             canvasView.flashSilhouette = false
             canvasView.activeStage = resolvedStageNumber()
-            reconcileAll(forceOrder: false)
+            tracker.allowPreviewAnchor = isPreviewActive
+            tracker.triggerImmediateRefresh()
+            reconcileAll(forceOrder: true)
             return
         }
         // Alternating white-silhouette pulse accelerating into the evolved form.
@@ -439,11 +513,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.petSizeProvider = { [weak self] in
             self?.panel.frame.size ?? CGSize(width: 168, height: 122)
         }
+        tracker.preferredRightInsetProvider = { [weak self] in
+            self?.anchorInsetRight ?? 24
+        }
         tracker.preferredBottomInsetProvider = { [weak self] in
             self?.anchorInsetBottom ?? 78
         }
+        tracker.occlusionSyncEnabled = occlusionSync
         tracker.textAvoidanceEnabled = textAvoidance
-        tracker.allowPreviewAnchor = demoMode || manualOverrideState != nil || previewStageOverride != nil
+        tracker.allowPreviewAnchor = isPreviewActive
         tracker.onTargetChanged = { [weak self] target in
             guard let self = self else { return }
             let winChanged = (self.currentAnchor?.windowID != target?.windowID)
@@ -560,13 +638,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if placementMode == .floating {
             panel.applyPlacementMode(.floating, forceFloating: true)
-            panel.ignoresMouseEvents = clickThrough
+            panel.ignoresMouseEvents = clickThrough && !isOptionHeld
             if !panel.isVisible {
                 panel.restoreFloatingOriginOrDefault(savedX: floatingOriginX, savedY: floatingOriginY)
                 panel.alphaValue = 1.0
                 panel.orderFrontRegardless()
             } else {
                 panel.alphaValue = 1.0
+                panel.orderFrontRegardless()
             }
             lastOrderedRelativeTo = 0
             rescheduleAnimationTimer(visible: true)
@@ -593,8 +672,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let effectiveBottomInset = dodge?.insetBottom ?? anchorInsetBottom
             let ghostFade = (dodge?.ghostFade == true) && !displayedState.isUrgent && !isPlayingEvolution
 
-            // Ghost-fade mode temporarily enables click-through so underlying text stays selectable.
-            panel.ignoresMouseEvents = clickThrough || ghostFade
+            // Ghost-fade or click-through temporarily lifts while holding Option so user can right-click/drag.
+            panel.ignoresMouseEvents = (clickThrough || ghostFade) && !isOptionHeld
 
             if !isDragging {
                 let targetOrigin = panel.anchoredOrigin(
@@ -615,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            let desiredAlpha: CGFloat = ghostFade ? 0.18 : 1.0
+            let desiredAlpha: CGFloat = ghostFade ? (isOptionHeld ? 0.85 : 0.18) : 1.0
             if abs(panel.alphaValue - desiredAlpha) > 0.02 {
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.20
@@ -633,22 +712,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 lastOrderedRelativeTo = anchor.windowID
             }
             rescheduleAnimationTimer(visible: true)
-        } else if !terminalOnly {
-            // Non-terminal fallback when terminal_only=false: stay floating on screen.
+        } else if !terminalOnly || isPreviewActive {
+            // Non-terminal fallback (terminal_only=false) or active Atlas/Evolution/Demo preview.
             panel.applyPlacementMode(.floating, forceFloating: true)
-            panel.ignoresMouseEvents = clickThrough
+            panel.ignoresMouseEvents = clickThrough && !isOptionHeld
             if !panel.isVisible || lastOrderedRelativeTo != 0 {
                 panel.restoreFloatingOriginOrDefault(savedX: floatingOriginX, savedY: floatingOriginY)
                 panel.alphaValue = 1.0
                 panel.orderFrontRegardless()
             } else {
                 panel.alphaValue = 1.0
+                panel.orderFrontRegardless()
             }
             lastOrderedRelativeTo = 0
             rescheduleAnimationTimer(visible: true)
         } else if urgentOverlayEvent != nil {
             panel.applyPlacementMode(.floating, forceFloating: true)
-            panel.ignoresMouseEvents = clickThrough
+            panel.ignoresMouseEvents = clickThrough && !isOptionHeld
             if !panel.isVisible {
                 panel.setFrameOrigin(panel.position(at: .bottomRight))
                 panel.alphaValue = 1.0
@@ -742,10 +822,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 2. Live anchor status
         let statusLine: String
-        if let anchor = currentAnchor, activeEvent != nil || demoMode || manualOverrideState != nil || previewStageOverride != nil {
+        if let anchor = currentAnchor, activeEvent != nil || isPreviewActive {
             var line = "\(currentCaption()) · 贴附 \(anchor.ownerName)"
             if activeTextDodge?.ghostFade == true {
-                line += " (避让淡出)"
+                line += " (满屏避让淡出)"
+            } else if let slot = activeTextDodge?.slotIndex, slot > 0 {
+                line += " (智能避让·槽位 \(slot + 1))"
             }
             statusLine = line
         } else if placementMode == .attached && terminalOnly {
@@ -975,6 +1057,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        let shortcutHint = NSMenuItem(title: "快捷入口：⌃⌥N 任意处呼出菜单 · 按住 ⌥ 可抓取穿透态", action: nil, keyEquivalent: "")
+        shortcutHint.isEnabled = false
+        menu.addItem(shortcutHint)
+
         let hideItem = NSMenuItem(title: manuallyHidden ? "显示 Nyxo / Show" : "暂时隐藏 / Hide", action: #selector(toggleHidden), keyEquivalent: "h")
         hideItem.target = self
         menu.addItem(hideItem)
@@ -1002,9 +1088,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cur = resolvedStageNumber()
         let next = (cur < th.stages.count) ? (cur + 1) : 1
         let stObj = th.stageObj(for: next)
+        manuallyHidden = false
         previewStageOverride = next
         tracker.allowPreviewAnchor = true
         startEvolutionFlash(from: cur, to: next, toast: "★ 预览进化：\(stObj.fullLabel)")
+        tracker.triggerImmediateRefresh()
+        reconcileAll(forceOrder: true)
     }
 
     @objc private func selectAtlasForm(_ sender: NSMenuItem) {
@@ -1014,17 +1103,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let species = String(parts[0])
         let unlocked = (parts[2] == "1")
 
+        manuallyHidden = false
         activeThemeName = species
         configStore.update { $0.activeSpecies = species }
         if unlocked {
             previewStageOverride = nil
             watcher.patchProfilePreferences(activeSpecies: species, speciesKey: species, displayStageOverride: stageNum)
-            tracker.allowPreviewAnchor = demoMode || manualOverrideState != nil
+            tracker.allowPreviewAnchor = isPreviewActive
         } else {
             previewStageOverride = stageNum
             tracker.allowPreviewAnchor = true
         }
         frameIndex = 0
+        tracker.triggerImmediateRefresh()
         resizePanelForThemeOrScale()
     }
 
@@ -1116,11 +1207,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleDemoMode() {
+        manuallyHidden = false
         demoMode.toggle()
         manualOverrideState = nil
         demoTimer?.invalidate()
         demoTimer = nil
-        tracker.allowPreviewAnchor = demoMode || previewStageOverride != nil
+        tracker.allowPreviewAnchor = isPreviewActive
         if demoMode {
             demoIndex = 0
             let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in
@@ -1150,11 +1242,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func selectPreviewState(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let st = BuddyState(rawValue: raw) else { return }
+        manuallyHidden = false
         demoMode = false
         demoTimer?.invalidate()
         demoTimer = nil
         manualOverrideState = st
-        tracker.allowPreviewAnchor = true
+        tracker.allowPreviewAnchor = isPreviewActive
         tracker.triggerImmediateRefresh()
         reconcileAll(forceOrder: true)
     }
