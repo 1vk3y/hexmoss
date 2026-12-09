@@ -55,12 +55,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var frameIndex: Int = 0
     private var animTimer: Timer?
     private var isDragging: Bool = false
+    private var isContextMenuOpen: Bool = false
     private var lastOrderedRelativeTo: CGWindowID = 0
     private var optionGrabTimer: Timer?
     private var isOptionHeld: Bool = false
 
     private var isPreviewActive: Bool {
-        demoMode || manualOverrideState != nil || previewStageOverride != nil || isPlayingEvolution
+        demoMode || manualOverrideState != nil || previewStageOverride != nil || isPlayingEvolution || isPlayingTradeOrb
+    }
+
+    private var isFrontmostAppAllowedForTerminalOnly: Bool {
+        guard terminalOnly else { return true }
+        guard let front = NSWorkspace.shared.frontmostApplication else { return true }
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        if front.processIdentifier == myPID {
+            return true
+        }
+        if let anchor = currentAnchor {
+            return front.processIdentifier == anchor.ownerPID
+        }
+        return WindowTracker.isKnownTerminalOwnerName(front.localizedName ?? "")
     }
 
     private func effectiveLocomotion() -> LocomotionKind {
@@ -76,20 +90,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             && currentAnchor != nil
             && !isShowingEgg
             && !isPlayingEvolution
+            && !isPlayingTradeOrb
             && !manuallyHidden
             && speed != .off
     }
 
-    // Evolution & Achievement celebration state
+    // Evolution, Trade Orb & Achievement celebration state
     private let launchedAt = Date()
     private var lastCelebratedEvolutionAt: Date?
     private var lastCelebratedAchievementAt: Date?
     private var lastCelebratedHatchAt: Date?
+    private var lastCelebratedTradeAt: Date?
     private var evoAnimTimer: Timer?
     private var evoAnimStep: Int = 0
     private var evoFromStage: Int = 1
     private var evoToStage: Int = 2
     private var isPlayingEvolution: Bool = false
+    private var evoIsDemoPreview: Bool = false
+    private var isPlayingTradeOrb: Bool = false
+    private var tradeOrbTimer: Timer?
+    private var tradeOrbStart: Date = Date()
+    private var tradeOrbTargetSpecies: String?
+    private var tradeOrbTargetChroma: Int = 0
+    private var tradeOrbSwappedMidpoint: Bool = false
+    private var tradeOrbIsDemo: Bool = false
+    private var chromaPreviewHueShift: Int?
     private var toastClearTimer: Timer?
 
     // Retro-cyber pixel-art confirmation HUD (Hatch & Evolution ceremonies)
@@ -131,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         animTimer?.invalidate()
         demoTimer?.invalidate()
         evoAnimTimer?.invalidate()
+        tradeOrbTimer?.invalidate()
         toastClearTimer?.invalidate()
         ceremonyPanel?.dismiss()
     }
@@ -151,7 +177,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func popMenuAtMouseLocation() {
         let menu = buildMenu()
+        beginContextMenuCommandPause()
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        endContextMenuCommandPause()
+    }
+
+    private func beginContextMenuCommandPause() {
+        isContextMenuOpen = true
+        canvasView?.showCommandQuestionMark = true
+        canvasView?.questionMarkPhase = 0
+        canvasView?.tiltDegrees = 0
+        canvasView?.bobOffsetY = 0
+        canvasView?.habitatFX = .none
+        canvasView?.displayIfNeeded()
+    }
+
+    private func endContextMenuCommandPause() {
+        isContextMenuOpen = false
+        canvasView?.showCommandQuestionMark = false
+        lastHabitatTickAt = Date()
+        if placementMode == .attached, let anchor = currentAnchor, panel != nil, panel.isVisible, habitat.isInitialized {
+            habitat.reset(
+                toLocalOrigin: NSPoint(x: panel.frame.minX - anchor.anchorFrame.minX, y: panel.frame.minY - anchor.anchorFrame.minY),
+                paneSize: anchor.anchorFrame.size,
+                petSize: panel.frame.size,
+                holdSeconds: 1.2
+            )
+        }
     }
 
     private func pollOptionKeyForGrab() {
@@ -389,8 +441,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             displayStageOverride: 0,
             creatorHandle: nil,
             creatorTag: nil,
+            chroma: nil,
+            chromaHueShift: nil,
+            originalTrainer: nil,
+            tradeCount: nil,
+            mutationTag: nil,
             evolvedAt: nil
         )
+    }
+
+    private func resolvedChromaHueShift() -> Int {
+        if isShowingEgg {
+            return 0
+        }
+        if isPlayingTradeOrb {
+            return tradeOrbSwappedMidpoint ? tradeOrbTargetChroma : currentSpeciesProgress().effectiveChromaShift
+        }
+        if let preview = chromaPreviewHueShift {
+            return preview
+        }
+        return currentSpeciesProgress().effectiveChromaShift
     }
 
     private func resolvedStageNumber() -> Int {
@@ -497,6 +567,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         canvasView.contextMenuProvider = { [weak self] in
             self?.buildMenu() ?? NSMenu()
+        }
+        canvasView.onContextMenuWillOpen = { [weak self] in
+            self?.beginContextMenuCommandPause()
+        }
+        canvasView.onContextMenuDidClose = { [weak self] in
+            self?.endContextMenuCommandPause()
         }
         panel.contentView = canvasView
         panel.ignoresMouseEvents = clickThrough
@@ -619,8 +695,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lastCelebratedEvolutionAt = prof.lastEvolution?.at
             lastCelebratedAchievementAt = prof.lastAchievement?.at
             lastCelebratedHatchAt = prof.lastHatch?.at
+            lastCelebratedTradeAt = prof.lastTrade?.at
         } else {
-            if let hatch = prof.lastHatch, let ts = hatch.at,
+            if let tr = prof.lastTrade, let ts = tr.at,
+               ts > launchedAt, ts != lastCelebratedTradeAt {
+                lastCelebratedTradeAt = ts
+                let slug = (tr.species ?? activeThemeName).lowercased()
+                if !themes.contains(where: { $0.name == slug }) {
+                    themes = ThemeStore.loadAll()
+                }
+                let isChroma = (tr.chroma == true) && ((tr.chromaHueShift ?? 0) != 0)
+                let hue = isChroma ? ((tr.chromaHueShift ?? 0) % 360 + 360) % 360 : 0
+                let label = tr.stageName ?? slug
+                let peer = tr.title ?? "@peer"
+                let toast = isChroma
+                    ? t("✦ 棱彩通信交换！来自 \(peer) → \(label)", "✦ Chroma Trade from \(peer) → \(label)")
+                    : t("⚡ 通信交换完成！来自 \(peer) → \(label)", "⚡ Trade Complete from \(peer) → \(label)")
+                startTradeOrbAnimation(targetSpecies: slug, targetChroma: hue, toast: toast, isChroma: isChroma, isDemo: false)
+            } else if let hatch = prof.lastHatch, let ts = hatch.at,
                ts > launchedAt, ts != lastCelebratedHatchAt {
                 lastCelebratedHatchAt = ts
                 if let spName = hatch.species, !spName.isEmpty {
@@ -661,11 +753,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             canvasView?.theme = displayedTheme()
             frameIndex = 0
         }
-        if !isPlayingEvolution {
+        if !isPlayingEvolution && !isPlayingTradeOrb {
             canvasView?.theme = displayedTheme()
             canvasView?.activeStage = resolvedStageNumber()
+            canvasView?.chromaHueShift = resolvedChromaHueShift()
         }
         reconcileAll(forceOrder: false)
+    }
+
+    private func startTradeOrbAnimation(targetSpecies: String, targetChroma: Int, toast: String, isChroma: Bool, isDemo: Bool) {
+        tradeOrbTimer?.invalidate()
+        ceremonyPanel?.dismiss()
+        stopHabitatTimerAndResetVisuals()
+        manuallyHidden = false
+        isPlayingTradeOrb = true
+        tradeOrbIsDemo = isDemo
+        tradeOrbTargetSpecies = targetSpecies
+        tradeOrbTargetChroma = targetChroma
+        tradeOrbSwappedMidpoint = false
+        tradeOrbStart = Date()
+        canvasView.tradeOrbChromaAccent = isChroma
+        canvasView.tradeOrbProgress = 0.01
+        tracker.allowPreviewAnchor = true
+        showToast(
+            toast,
+            accent: isChroma ? NSColor(hex: "#E879F9")! : NSColor(hex: "#4CE0C5")!,
+            duration: 4.8
+        )
+        reconcileAll(forceOrder: true)
+
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.stepTradeOrbAnimation()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tradeOrbTimer = timer
+    }
+
+    private func stepTradeOrbAnimation() {
+        let duration: TimeInterval = 2.6
+        let elapsed = Date().timeIntervalSince(tradeOrbStart)
+        let p = CGFloat(min(1.0, max(0.0, elapsed / duration)))
+
+        if p >= 0.52 && !tradeOrbSwappedMidpoint {
+            tradeOrbSwappedMidpoint = true
+            if let slug = tradeOrbTargetSpecies {
+                if !tradeOrbIsDemo {
+                    activeThemeName = slug
+                }
+                if let nextTheme = speciesThemes.first(where: { $0.name == slug }) {
+                    canvasView.theme = nextTheme
+                    canvasView.activeStage = tradeOrbIsDemo ? 1 : currentSpeciesProgress().effectiveDisplayStage
+                }
+            }
+            canvasView.chromaHueShift = tradeOrbTargetChroma
+        }
+
+        canvasView.tradeOrbProgress = p
+
+        if p >= 1.0 {
+            tradeOrbTimer?.invalidate()
+            tradeOrbTimer = nil
+            isPlayingTradeOrb = false
+            canvasView.tradeOrbProgress = 0
+            if tradeOrbIsDemo {
+                // Restore original species after demo orb preview finishes cleanly.
+                canvasView.theme = displayedTheme()
+                canvasView.activeStage = resolvedStageNumber()
+            }
+            canvasView.chromaHueShift = resolvedChromaHueShift()
+            tracker.allowPreviewAnchor = isPreviewActive
+            tracker.triggerImmediateRefresh()
+            reconcileAll(forceOrder: true)
+        }
     }
 
     private func startEvolutionFlash(from: Int, to: Int, toast: String) {
@@ -692,6 +853,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             evoAnimTimer?.invalidate()
             evoAnimTimer = nil
             isPlayingEvolution = false
+            if evoIsDemoPreview {
+                evoIsDemoPreview = false
+                previewStageOverride = nil
+            }
             canvasView.flashSilhouette = false
             canvasView.activeStage = resolvedStageNumber()
             tracker.allowPreviewAnchor = isPreviewActive
@@ -853,9 +1018,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             frameIndex = 0
         }
 
-        if !isPlayingEvolution {
+        if !isPlayingEvolution && !isPlayingTradeOrb {
             canvasView.theme = displayedTheme()
             canvasView.activeStage = resolvedStageNumber()
+            canvasView.chromaHueShift = resolvedChromaHueShift()
         }
         let plate = resolvedNameplate()
         canvasView.nameplateNumber = plate.number
@@ -871,7 +1037,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let isActiveCelebration = isPlayingEvolution || isPlayingTradeOrb
         if placementMode == .floating {
+            if terminalOnly && !isActiveCelebration && !isFrontmostAppAllowedForTerminalOnly {
+                if !(popOutUrgent && anyLiveUrgentSession() != nil) {
+                    hidePanel()
+                    rebuildStatusMenu()
+                    return
+                }
+            }
             stopHabitatTimerAndResetVisuals()
             panel.applyPlacementMode(.floating, forceFloating: true)
             panel.ignoresMouseEvents = clickThrough && !isOptionHeld
@@ -891,6 +1065,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Attached Mode
         if let anchor = currentAnchor {
+            // Strictly honor `terminal_only`: when another non-terminal app becomes frontmost,
+            // hide immediately (unless user explicitly enabled urgent pop-out or a celebration is playing).
+            if terminalOnly && !isActiveCelebration && !isFrontmostAppAllowedForTerminalOnly {
+                if !(popOutUrgent && displayedState.isUrgent) {
+                    hidePanel()
+                    rebuildStatusMenu()
+                    return
+                }
+            }
+
             let minW = panel.frame.width + 160
             let minH = panel.frame.height + 90
             let fitsInsideAnchor = anchor.anchorFrame.width >= minW && anchor.anchorFrame.height >= minH
@@ -933,7 +1117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Ghost-fade or click-through temporarily lifts while holding Option so user can right-click/drag.
                 panel.ignoresMouseEvents = (clickThrough || ghostFade) && !isOptionHeld
 
-                if !isDragging {
+                if !isDragging && !isContextMenuOpen {
                     let targetOrigin = panel.anchoredOrigin(
                         inside: anchor.anchorFrame,
                         insetRight: effectiveRightInset,
@@ -971,7 +1155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 lastOrderedRelativeTo = anchor.windowID
             }
             rescheduleAnimationTimer(visible: true)
-        } else if !terminalOnly || isPreviewActive {
+        } else if !terminalOnly || isActiveCelebration || (isPreviewActive && isFrontmostAppAllowedForTerminalOnly) {
             stopHabitatTimerAndResetVisuals()
             // Non-terminal fallback (terminal_only=false) or active Atlas/Evolution/Demo preview.
             panel.applyPlacementMode(.floating, forceFloating: true)
@@ -1035,7 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func syncCeremonyHUD() {
         guard ceremonyPanel != nil, panel != nil else { return }
-        guard panel.isVisible, !manuallyHidden, !isPlayingEvolution else {
+        guard panel.isVisible, !manuallyHidden, !isPlayingEvolution, !isPlayingTradeOrb else {
             ceremonyPanel.dismiss()
             return
         }
@@ -1089,6 +1273,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func stepHabitatTick() {
         guard isHabitatTerrainActive, let anchor = currentAnchor, panel.isVisible, !isDragging else {
+            return
+        }
+        // Freeze position completely while right-click / ⌃⌥N command menu is open,
+        // politely bobbing the head "?" bubble so the menu stays rock-steady.
+        if isContextMenuOpen {
+            lastHabitatTickAt = Date()
+            canvasView.questionMarkPhase += 0.16
             return
         }
         // When user holds Option and hovers near the creature to grab/right-click it,
@@ -1172,6 +1363,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               !anim.frames.isEmpty else { return }
         frameIndex = (frameIndex + 1) % anim.frames.count
         canvasView.frameIndex = frameIndex
+        if canvasView.chromaHueShift != 0 {
+            canvasView.chromaPrismPhase += 0.35
+        }
+        if isContextMenuOpen {
+            canvasView.questionMarkPhase += 0.45
+        }
     }
 
     private func activateTargetTerminal() {
@@ -1202,13 +1399,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let displayHeaderName = customNick.map { "\($0) · \(stageTitle)" } ?? stageTitle
         let dexPrefix = stageObj?.dexTag ?? ""
         let elemLabel = ElementCatalog.label(theme?.element ?? "")
+        let chromaSuffix = sp.isChroma ? " · ✦\(t("棱彩", "Chroma"))" : ""
         let growthHeader = NSMenuItem(
-            title: "★ \(dexPrefix) Lv.\(sp.level) \(displayHeaderName) [\(elemLabel)] · [\(bar)] \(pct)%",
+            title: "★ \(dexPrefix) Lv.\(sp.level) \(displayHeaderName) [\(elemLabel)\(chromaSuffix)] · [\(bar)] \(pct)%",
             action: nil,
             keyEquivalent: ""
         )
         growthHeader.isEnabled = false
         menu.addItem(growthHeader)
+
+        if let ot = sp.originalTrainer, !ot.isEmpty {
+            let otRow = NSMenuItem(title: "  ⇄ \(t("原始训练家", "Original Trainer")): \(ot)", action: nil, keyEquivalent: "")
+            otRow.isEnabled = false
+            menu.addItem(otRow)
+        }
 
         if let badge = theme?.creatorBadge {
             let cRow = NSMenuItem(title: "  ✦ \(t("创作者", "Creator")): \(badge)", action: nil, keyEquivalent: "")
@@ -1294,8 +1498,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let tools = growthProfile?.totalTools ?? 0
         let subs = growthProfile?.totalSubagentRuns ?? 0
         let streak = growthProfile?.streakDays ?? 0
+        let trades = growthProfile?.totalTrades ?? 0
+        let tradePart = trades > 0 ? t(" · 交换 \(trades)", " · Trades \(trades)") : ""
         let statsRow = NSMenuItem(
-            title: t("轮次 \(turns) · 工具 \(tools) · 协作 \(subs) · 连击 \(streak) 天", "Turns \(turns) · Tools \(tools) · Swarm \(subs) · \(streak)d Streak"),
+            title: t("轮次 \(turns) · 工具 \(tools) · 协作 \(subs) · 连击 \(streak) 天\(tradePart)", "Turns \(turns) · Tools \(tools) · Swarm \(subs) · \(streak)d Streak\(tradePart)"),
             action: nil,
             keyEquivalent: ""
         )
@@ -1310,6 +1516,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let evoDemoItem = NSMenuItem(title: t("✨ 演示像素进化确认交互", "✨ Preview Pixel Ceremony UI"), action: #selector(triggerDemoPixelCeremony), keyEquivalent: "")
         evoDemoItem.target = self
         atlasMenu.addItem(evoDemoItem)
+
+        let tradeOrbDemoItem = NSMenuItem(title: t("⚡ 演示通信光球交换演出", "⚡ Preview Trade Orb Transfer"), action: #selector(triggerDemoTradeOrb), keyEquivalent: "")
+        tradeOrbDemoItem.target = self
+        atlasMenu.addItem(tradeOrbDemoItem)
+
+        let chromaPreviewItem = NSMenuItem(title: t("✦ 预览棱彩异变配色 (Chroma)", "✦ Preview Chroma Variant"), action: #selector(toggleChromaPreview), keyEquivalent: "")
+        chromaPreviewItem.target = self
+        chromaPreviewItem.state = (chromaPreviewHueShift != nil) ? .on : .off
+        atlasMenu.addItem(chromaPreviewItem)
 
         let reloadPacksItem = NSMenuItem(title: t("↻ 刷新工坊图鉴包 (~/.config/nyxo/packs)", "↻ Reload Workshop Packs (~/.config/nyxo/packs)"), action: #selector(reloadCustomPacksFromMenu), keyEquivalent: "")
         reloadPacksItem.target = self
@@ -1339,8 +1554,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? t("已解锁", "Unlocked")
                     : t("Lv.\(st.minLevel)解锁 · 预览", "Lv.\(st.minLevel) · Preview")
                 let creatorSuffix = th.creatorBadge.map { " · \($0)" } ?? ""
+                let chromaTag = (prog?.isChroma == true) ? " · ✦" : ""
                 let mi = NSMenuItem(
-                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)\(creatorSuffix)]",
+                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)\(chromaTag)\(creatorSuffix)]",
                     action: #selector(selectAtlasForm(_:)),
                     keyEquivalent: ""
                 )
@@ -1639,7 +1855,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.4.0-m4)", "Quit Nyxo (v0.4.0-m4)"), action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.5.0-m5)", "Quit Nyxo (v0.5.0-m5)"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -1679,6 +1895,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             syncCeremonyHUD()
         }
+    }
+
+    @objc private func triggerDemoTradeOrb() {
+        let curName = currentTheme()?.name ?? activeThemeName
+        let altTheme = speciesThemes.first(where: { $0.name != curName }) ?? currentTheme()
+        let targetSlug = altTheme?.name ?? curName
+        let targetLabel = altTheme?.stageObj(for: 1).shortName(for: uiLocale) ?? targetSlug
+        startTradeOrbAnimation(
+            targetSpecies: targetSlug,
+            targetChroma: 165,
+            toast: t("⚡ 演示通信光球交换 → ✦ 棱彩 \(targetLabel)", "⚡ Demo Trade Orb → ✦ Chroma \(targetLabel)"),
+            isChroma: true,
+            isDemo: true
+        )
+    }
+
+    @objc private func toggleChromaPreview() {
+        if chromaPreviewHueShift != nil {
+            chromaPreviewHueShift = nil
+            showToast(t("✓ 已恢复原始配色", "✓ Restored Original Palette"), accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
+        } else {
+            chromaPreviewHueShift = 165
+            showToast(t("✦ 预览棱彩异变配色 (+165°)", "✦ Previewing Chroma Shift (+165°)"), accent: NSColor(hex: "#E879F9")!, duration: 2.2)
+        }
+        tracker.allowPreviewAnchor = isPreviewActive
+        reconcileAll(forceOrder: false)
     }
 
     @objc private func confirmEvolutionFromMenu() {
@@ -1752,6 +1994,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let next = (cur < th.stages.count) ? (cur + 1) : 1
         let stObj = th.stageObj(for: next)
         manuallyHidden = false
+        evoIsDemoPreview = true
         previewStageOverride = next
         tracker.allowPreviewAnchor = true
         startEvolutionFlash(from: cur, to: next, toast: "★ 预览进化：\(stObj.fullLabel)")
@@ -2068,6 +2311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         demoTimer = nil
         manualOverrideState = nil
         previewStageOverride = nil
+        chromaPreviewHueShift = nil
         tracker.allowPreviewAnchor = false
         tracker.triggerImmediateRefresh()
         reconcileAll(forceOrder: true)

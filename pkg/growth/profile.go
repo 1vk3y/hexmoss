@@ -82,6 +82,12 @@ type SpeciesProgress struct {
 	CreatorHandle         string    `json:"creator_handle,omitempty"`
 	CreatorTag            string    `json:"creator_tag,omitempty"`
 	GenomeHash            string    `json:"genome_hash,omitempty"`
+	Chroma                bool      `json:"chroma,omitempty"`
+	ChromaHueShift        int       `json:"chroma_hue_shift,omitempty"`
+	OriginalTrainer       string    `json:"original_trainer,omitempty"`
+	TradedAt              time.Time `json:"traded_at,omitempty"`
+	TradeCount            int       `json:"trade_count,omitempty"`
+	MutationTag           string    `json:"mutation_tag,omitempty"`
 	EvolvedAt             time.Time `json:"evolved_at,omitempty"`
 }
 
@@ -129,16 +135,20 @@ func (sp *SpeciesProgress) unlockStage(stage int) {
 // NoticeEvent records the latest evolution or achievement unlock for gentle,
 // non-intrusive visual celebration in terminal & macOS companions.
 type NoticeEvent struct {
-	Kind      string    `json:"kind"` // "evolution" | "achievement"
-	Species   string    `json:"species,omitempty"`
-	FromStage int       `json:"from_stage,omitempty"`
-	ToStage   int       `json:"to_stage,omitempty"`
-	StageName string    `json:"stage_name,omitempty"`
-	Level     int       `json:"level,omitempty"`
-	ID        string    `json:"id,omitempty"`
-	Title     string    `json:"title,omitempty"`
-	RewardXP  int       `json:"reward_xp,omitempty"`
-	At        time.Time `json:"at"`
+	Kind            string    `json:"kind"` // "evolution" | "evolution_ready" | "achievement" | "hatch" | "trade"
+	Species         string    `json:"species,omitempty"`
+	FromStage       int       `json:"from_stage,omitempty"`
+	ToStage         int       `json:"to_stage,omitempty"`
+	StageName       string    `json:"stage_name,omitempty"`
+	Level           int       `json:"level,omitempty"`
+	ID              string    `json:"id,omitempty"`
+	Title           string    `json:"title,omitempty"`
+	RewardXP        int       `json:"reward_xp,omitempty"`
+	OriginalTrainer string    `json:"original_trainer,omitempty"`
+	Chroma          bool      `json:"chroma,omitempty"`
+	ChromaHueShift  int       `json:"chroma_hue_shift,omitempty"`
+	MutationTag     string    `json:"mutation_tag,omitempty"`
+	At              time.Time `json:"at"`
 }
 
 // SessionEdge tracks per-session state transitions to prevent heartbeat XP farming.
@@ -164,6 +174,7 @@ type Profile struct {
 	Nutrients            Nutrients                   `json:"nutrients,omitempty"`
 	ActiveEgg            *ActiveEgg                  `json:"active_egg,omitempty"`
 	TotalHatched         int                         `json:"total_hatched,omitempty"`
+	TotalTrades          int                         `json:"total_trades,omitempty"`
 	Achievements         map[string]time.Time        `json:"achievements"`
 	TotalTurns           int                         `json:"total_turns"`
 	TotalTools           int                         `json:"total_tools"`
@@ -177,6 +188,7 @@ type Profile struct {
 	LastEvolution        *NoticeEvent                `json:"last_evolution,omitempty"`
 	LastAchievement      *NoticeEvent                `json:"last_achievement,omitempty"`
 	LastHatch            *NoticeEvent                `json:"last_hatch,omitempty"`
+	LastTrade            *NoticeEvent                `json:"last_trade,omitempty"`
 	UpdatedAt            time.Time                   `json:"updated_at"`
 	SessionEdges         map[string]*SessionEdge     `json:"session_edges,omitempty"`
 }
@@ -239,7 +251,7 @@ func (p *Profile) OwnedSpeciesCount() int {
 		if sp == nil {
 			continue
 		}
-		if sp.TotalXP > 0 || !sp.AdoptedAt.IsZero() || sp.HatchedFrom != "" || sp.Species == p.ActiveSpecies {
+		if sp.TotalXP > 0 || !sp.AdoptedAt.IsZero() || sp.HatchedFrom != "" || sp.TradeCount > 0 || !sp.TradedAt.IsZero() || sp.Species == p.ActiveSpecies {
 			count++
 		}
 	}
@@ -761,6 +773,44 @@ func ConfirmEvolution(p *Profile, species string, theme *sprite.Theme, now time.
 	}
 	p.UpdatedAt = now.UTC()
 	return fromStage, toStage, stageName, nil
+}
+
+// EvaluateTradeAchievements checks and awards trade-related and collection
+// achievements (first_trade, chroma_spark, trio_collector) after a signed trade.
+func EvaluateTradeAchievements(p *Profile, sp *SpeciesProgress, theme *sprite.Theme, now time.Time) []AchievementDef {
+	if p == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if p.Achievements == nil {
+		p.Achievements = make(map[string]time.Time)
+	}
+	var unlocked []AchievementDef
+	for _, ach := range AllAchievements() {
+		if ach.ID != "first_trade" && ach.ID != "chroma_spark" && ach.ID != "trio_collector" {
+			continue
+		}
+		if _, already := p.Achievements[ach.ID]; already {
+			continue
+		}
+		if achievementSatisfied(ach.ID, p, false, now) {
+			p.Achievements[ach.ID] = now.UTC()
+			unlocked = append(unlocked, ach)
+			p.LastAchievement = &NoticeEvent{
+				Kind:     "achievement",
+				ID:       ach.ID,
+				Title:    ach.Title,
+				RewardXP: ach.RewardXP,
+				At:       now.UTC(),
+			}
+			if ach.RewardXP > 0 && sp != nil {
+				ApplyXP(p, sp, ach.RewardXP, theme, now)
+			}
+		}
+	}
+	return unlocked
 }
 
 func stageDisplayLabel(theme *sprite.Theme, stage int) string {

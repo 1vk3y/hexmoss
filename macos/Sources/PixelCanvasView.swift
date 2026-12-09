@@ -4,7 +4,7 @@ import CoreGraphics
 @MainActor
 final class PixelCanvasView: NSView {
     static let sidePadding: CGFloat = 14
-    static let topPadding: CGFloat = 12
+    static let topPadding: CGFloat = 18
     static let bottomPillReserve: CGFloat = 30
 
     var theme: CompiledTheme? {
@@ -79,6 +79,42 @@ final class PixelCanvasView: NSView {
     var habitatFX: HabitatFX = .none {
         didSet { if oldValue != habitatFX { needsDisplay = true } }
     }
+    var chromaHueShift: Int = 0 {
+        didSet {
+            if oldValue != chromaHueShift {
+                cachedChromaKey = ""
+                cachedChromaPalette = [:]
+                needsDisplay = true
+            }
+        }
+    }
+    var chromaPrismPhase: Double = 0 {
+        didSet {
+            if chromaHueShift != 0 { needsDisplay = true }
+        }
+    }
+    /// 0 = inactive; (0...1) drives the 4-phase Cyber-Orb communication transfer FX.
+    var tradeOrbProgress: CGFloat = 0 {
+        didSet {
+            if abs(oldValue - tradeOrbProgress) > 0.002 || (oldValue > 0 && tradeOrbProgress == 0) {
+                needsDisplay = true
+            }
+        }
+    }
+    var tradeOrbChromaAccent: Bool = false
+    var showCommandQuestionMark: Bool = false {
+        didSet {
+            if oldValue != showCommandQuestionMark { needsDisplay = true }
+        }
+    }
+    var questionMarkPhase: Double = 0 {
+        didSet {
+            if showCommandQuestionMark { needsDisplay = true }
+        }
+    }
+
+    private var cachedChromaKey: String = ""
+    private var cachedChromaPalette: [UInt8: CGColor] = [:]
 
     var onDragStarted: (() -> Void)?
     var onDragMoved: ((NSPoint) -> Void)?
@@ -89,6 +125,8 @@ final class PixelCanvasView: NSView {
     var onPrimaryClick: (() -> Void)?
     var onUrgentClick: (() -> Void)?
     var contextMenuProvider: (() -> NSMenu)?
+    var onContextMenuWillOpen: (() -> Void)?
+    var onContextMenuDidClose: (() -> Void)?
 
     private var isHovered: Bool = false {
         didSet {
@@ -248,7 +286,10 @@ final class PixelCanvasView: NSView {
             super.rightMouseDown(with: event)
             return
         }
+        onContextMenuWillOpen?()
+        displayIfNeeded()
         NSMenu.popUpContextMenu(menu, with: event, for: self)
+        onContextMenuDidClose?()
     }
 
     private func clampOrigin(_ origin: NSPoint, size: NSSize) -> NSPoint {
@@ -286,7 +327,7 @@ final class PixelCanvasView: NSView {
         let anim = stageObj.animation(for: effectiveState)
         guard !anim.frames.isEmpty else { return }
         let frame = anim.frames[frameIndex % anim.frames.count]
-        let palette = stageObj.palette
+        let palette = resolvedPalette(for: theme, stageObj: stageObj)
 
         let effScale = renderPixelScale
         let spriteW = CGFloat(theme.pixelWidth) * effScale
@@ -295,79 +336,128 @@ final class PixelCanvasView: NSView {
         let originY = Self.topPadding - bobOffsetY
 
         // Ambient root tendrils drawn cleanly behind rooted plants
-        if case let .rootsAndBloom(vitality, blooming, phase) = habitatFX {
+        if tradeOrbProgress <= 0, case let .rootsAndBloom(vitality, blooming, phase) = habitatFX {
             drawRootedHabitatFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, vitality: vitality, blooming: blooming, phase: phase)
         }
 
-        ctx.saveGState()
-        ctx.setShouldAntialias(false)
-
-        // Apply crisp center-pivoted horizontal flip, tilt rotation, and growth/landing scale
-        let centerX = originX + spriteW * 0.5
-        let centerY = originY + spriteH * 0.5
-        let needsTransform = flipHorizontal || abs(tiltDegrees) > 0.1 || abs(scaleMultiplier - 1.0) > 0.005
-        if needsTransform {
-            ctx.translateBy(x: centerX, y: centerY)
-            if abs(tiltDegrees) > 0.1 {
-                ctx.rotate(by: tiltDegrees * .pi / 180.0)
+        // Compute dynamic scale & silhouette tint during Cyber-Orb trade animation
+        var orbSpriteScale: CGFloat = 1.0
+        var orbHideSprite: Bool = false
+        var orbFlashSprite: Bool = false
+        if tradeOrbProgress > 0 {
+            let p = tradeOrbProgress
+            if p < 0.34 {
+                let k = p / 0.34
+                orbSpriteScale = max(0.08, 1.0 - k * 0.88)
+                orbFlashSprite = k > 0.22
+            } else if p < 0.72 {
+                orbHideSprite = true
+            } else {
+                let k = min(1.0, (p - 0.72) / 0.28)
+                // Smooth overshoot bounce revealing the newly received partner
+                let easeOut = 1.0 - pow(1.0 - k, 3.0)
+                orbSpriteScale = 0.14 + 0.86 * easeOut
+                orbFlashSprite = k < 0.30
             }
-            let sx: CGFloat = (flipHorizontal ? -1.0 : 1.0) * scaleMultiplier
-            let sy: CGFloat = scaleMultiplier
-            ctx.scaleBy(x: sx, y: sy)
-            ctx.translateBy(x: -centerX, y: -centerY)
         }
 
-        if flashSilhouette {
-            ctx.setShadow(
-                offset: .zero,
-                blur: 10.0,
-                color: NSColor(srgbRed: 1.0, green: 0.94, blue: 0.65, alpha: 0.95).cgColor
+        if !orbHideSprite {
+            ctx.saveGState()
+            ctx.setShouldAntialias(false)
+
+            // Apply crisp center-pivoted horizontal flip, tilt rotation, and growth/landing/orb scale
+            let centerX = originX + spriteW * 0.5
+            let centerY = originY + spriteH * 0.5
+            let finalScale = scaleMultiplier * orbSpriteScale
+            let needsTransform = flipHorizontal || abs(tiltDegrees) > 0.1 || abs(finalScale - 1.0) > 0.005
+            if needsTransform {
+                ctx.translateBy(x: centerX, y: centerY)
+                if abs(tiltDegrees) > 0.1 {
+                    ctx.rotate(by: tiltDegrees * .pi / 180.0)
+                }
+                let sx: CGFloat = (flipHorizontal ? -1.0 : 1.0) * finalScale
+                let sy: CGFloat = finalScale
+                ctx.scaleBy(x: sx, y: sy)
+                ctx.translateBy(x: -centerX, y: -centerY)
+            }
+
+            let isFlashing = flashSilhouette || orbFlashSprite
+            if isFlashing {
+                let glowColor = orbFlashSprite
+                    ? (tradeOrbChromaAccent
+                        ? NSColor(srgbRed: 0.91, green: 0.47, blue: 0.98, alpha: 0.95).cgColor
+                        : NSColor(srgbRed: 0.30, green: 0.92, blue: 0.88, alpha: 0.95).cgColor)
+                    : NSColor(srgbRed: 1.0, green: 0.94, blue: 0.65, alpha: 0.95).cgColor
+                ctx.setShadow(offset: .zero, blur: 10.0, color: glowColor)
+            } else {
+                ctx.setShadow(
+                    offset: CGSize(width: 0, height: 2),
+                    blur: 5.5,
+                    color: NSColor.black.withAlphaComponent(0.45).cgColor
+                )
+            }
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+
+            let flashColor = orbFlashSprite
+                ? NSColor(srgbRed: 0.82, green: 0.99, blue: 1.0, alpha: 1.0).cgColor
+                : NSColor(srgbRed: 1.0, green: 0.97, blue: 0.85, alpha: 1.0).cgColor
+
+            for (rIdx, row) in frame.rows.enumerated() {
+                let y = originY + CGFloat(rIdx) * effScale
+                var cIdx = 0
+                while cIdx < row.count {
+                    let key = row[cIdx]
+                    guard let color = palette[key] else {
+                        cIdx += 1
+                        continue
+                    }
+                    var runEnd = cIdx + 1
+                    while runEnd < row.count && row[runEnd] == key {
+                        runEnd += 1
+                    }
+                    let x = originX + CGFloat(cIdx) * effScale
+                    let runW = CGFloat(runEnd - cIdx) * effScale
+                    ctx.setFillColor(isFlashing ? flashColor : color)
+                    ctx.fill(CGRect(x: x, y: y, width: runW, height: effScale))
+                    cIdx = runEnd
+                }
+            }
+
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
+
+        // Cyber-Orb communication transfer VFX (overrides habitat FX while active)
+        if tradeOrbProgress > 0 {
+            drawTradeOrbFX(
+                in: ctx,
+                originX: originX,
+                originY: originY,
+                spriteW: spriteW,
+                spriteH: spriteH,
+                progress: tradeOrbProgress,
+                chromaAccent: tradeOrbChromaAccent
             )
         } else {
-            ctx.setShadow(
-                offset: CGSize(width: 0, height: 2),
-                blur: 5.5,
-                color: NSColor.black.withAlphaComponent(0.45).cgColor
-            )
-        }
-        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-
-        let flashColor = NSColor(srgbRed: 1.0, green: 0.97, blue: 0.85, alpha: 1.0).cgColor
-
-        for (rIdx, row) in frame.rows.enumerated() {
-            let y = originY + CGFloat(rIdx) * effScale
-            var cIdx = 0
-            while cIdx < row.count {
-                let key = row[cIdx]
-                guard let color = palette[key] else {
-                    cIdx += 1
-                    continue
-                }
-                var runEnd = cIdx + 1
-                while runEnd < row.count && row[runEnd] == key {
-                    runEnd += 1
-                }
-                let x = originX + CGFloat(cIdx) * effScale
-                let runW = CGFloat(runEnd - cIdx) * effScale
-                ctx.setFillColor(flashSilhouette ? flashColor : color)
-                ctx.fill(CGRect(x: x, y: y, width: runW, height: effScale))
-                cIdx = runEnd
+            // Foreground pixel-art ambient habitat FX (bubbles / glitch scan / ledge grip sparks)
+            switch habitatFX {
+            case .bubbles(let phase):
+                drawWaterBubblesFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: phase)
+            case .glitchScan(let intensity, let phase):
+                drawGlitchScanFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, intensity: intensity, phase: phase)
+            case .ledgeGrip(let phase):
+                drawLedgeGripFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: phase)
+            case .rootsAndBloom, .none:
+                break
+            }
+            if chromaHueShift != 0 {
+                drawChromaPrismFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: chromaPrismPhase)
             }
         }
 
-        ctx.endTransparencyLayer()
-        ctx.restoreGState()
-
-        // Foreground pixel-art ambient habitat FX (bubbles / glitch scan / ledge grip sparks)
-        switch habitatFX {
-        case .bubbles(let phase):
-            drawWaterBubblesFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: phase)
-        case .glitchScan(let intensity, let phase):
-            drawGlitchScanFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, intensity: intensity, phase: phase)
-        case .ledgeGrip(let phase):
-            drawLedgeGripFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: phase)
-        case .rootsAndBloom, .none:
-            break
+        // Cute pixel-art "?" command-waiting speech bubble when right-click menu is open
+        if showCommandQuestionMark {
+            drawCommandQuestionBubble(in: ctx, originX: originX, originY: originY, spriteW: spriteW, phase: questionMarkPhase)
         }
 
         let hasToast = !(toastText ?? "").isEmpty
@@ -455,6 +545,199 @@ final class PixelCanvasView: NSView {
                 }
             }
         }
+        ctx.restoreGState()
+    }
+
+    private func resolvedPalette(for theme: CompiledTheme, stageObj: CompiledStage) -> [UInt8: CGColor] {
+        let deg = ((chromaHueShift % 360) + 360) % 360
+        if deg == 0 {
+            return stageObj.palette
+        }
+        let key = "\(theme.name):\(stageObj.stage):\(deg)"
+        if key == cachedChromaKey && !cachedChromaPalette.isEmpty {
+            return cachedChromaPalette
+        }
+        var shifted: [UInt8: CGColor] = [:]
+        shifted.reserveCapacity(stageObj.palette.count)
+        for (k, col) in stageObj.palette {
+            shifted[k] = col.chromaShifted(degrees: deg)
+        }
+        cachedChromaKey = key
+        cachedChromaPalette = shifted
+        return shifted
+    }
+
+    private func drawChromaPrismFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        let prismColors: [NSColor] = [
+            NSColor(srgbRed: 0.30, green: 0.94, blue: 0.88, alpha: 0.92),
+            NSColor(srgbRed: 0.92, green: 0.48, blue: 0.98, alpha: 0.92),
+            NSColor(srgbRed: 1.00, green: 0.86, blue: 0.40, alpha: 0.92),
+        ]
+        for i in 0..<3 {
+            let cyc = (phase * 0.42 + Double(i) * 0.33).truncatingRemainder(dividingBy: 1.0)
+            let twinkle = CGFloat(sin(cyc * .pi))
+            if twinkle < 0.15 { continue }
+            let angle = phase * 1.1 + Double(i) * 2.1
+            let sx = floor(originX + spriteW * (0.18 + CGFloat(i) * 0.32) + CGFloat(cos(angle)) * 7.0)
+            let sy = floor(originY + spriteH * 0.65 - CGFloat(cyc) * spriteH * 0.72)
+            let col = prismColors[i % prismColors.count].withAlphaComponent(twinkle * 0.90).cgColor
+            ctx.setFillColor(col)
+            // Crisp 4-point pixel diamond star (+)
+            ctx.fill(CGRect(x: sx, y: sy - 2, width: 2, height: 6))
+            ctx.fill(CGRect(x: sx - 2, y: sy, width: 6, height: 2))
+            ctx.setFillColor(NSColor(white: 1.0, alpha: twinkle).cgColor)
+            ctx.fill(CGRect(x: sx, y: sy, width: 2, height: 2))
+        }
+        ctx.restoreGState()
+    }
+
+    /// Stepped pixel-art Cyber-Orb transfer animation (100% original cyberpunk link FX):
+    ///   0.00..0.34 -> Condense outgoing creature into glowing neon pixel data-orb
+    ///   0.34..0.52 -> Rocket orb upward along vertical quantum link beam
+    ///   0.52..0.72 -> Incoming partner orb descends down the quantum beam
+    ///   0.72..1.00 -> Radial pixel starburst shockwave revealing received partner!
+    private func drawTradeOrbFX(
+        in ctx: CGContext,
+        originX: CGFloat,
+        originY: CGFloat,
+        spriteW: CGFloat,
+        spriteH: CGFloat,
+        progress p: CGFloat,
+        chromaAccent: Bool
+    ) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+
+        let cx = floor(originX + spriteW * 0.5)
+        let cy = floor(originY + spriteH * 0.5)
+        let cyan = NSColor(srgbRed: 0.30, green: 0.94, blue: 0.88, alpha: 1.0)
+        let magenta = NSColor(srgbRed: 0.92, green: 0.45, blue: 0.98, alpha: 1.0)
+        let gold = NSColor(srgbRed: 1.00, green: 0.86, blue: 0.40, alpha: 1.0)
+        let primary = (p >= 0.52 && chromaAccent) ? magenta : cyan
+        let secondary = (p >= 0.52 && chromaAccent) ? gold : magenta
+
+        func drawPixelOrb(centerX: CGFloat, centerY: CGFloat, radius: CGFloat, alpha: CGFloat) {
+            let r = max(4, floor(radius))
+            let px: CGFloat = 3
+            ctx.setShadow(offset: .zero, blur: 10, color: primary.withAlphaComponent(alpha * 0.9).cgColor)
+            // Stepped octagon pixel orb shell
+            ctx.setFillColor(primary.withAlphaComponent(alpha).cgColor)
+            ctx.fill(CGRect(x: centerX - r, y: centerY - r * 0.55, width: r * 2, height: r * 1.1))
+            ctx.fill(CGRect(x: centerX - r * 0.55, y: centerY - r, width: r * 1.1, height: r * 2))
+            // Inner energy core
+            let inner = max(3, floor(r * 0.62))
+            ctx.setFillColor(secondary.withAlphaComponent(alpha * 0.95).cgColor)
+            ctx.fill(CGRect(x: centerX - inner, y: centerY - inner * 0.6, width: inner * 2, height: inner * 1.2))
+            ctx.fill(CGRect(x: centerX - inner * 0.6, y: centerY - inner, width: inner * 1.2, height: inner * 2))
+            // Bright white quantum pixel heart
+            ctx.setFillColor(NSColor(white: 1.0, alpha: alpha).cgColor)
+            ctx.fill(CGRect(x: centerX - px, y: centerY - px, width: px * 2, height: px * 2))
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        }
+
+        if p < 0.34 {
+            let k = p / 0.34
+            // Contracting cyber scan ring
+            let ringR = max(8, (1.0 - k) * spriteW * 0.52 + 8)
+            ctx.setFillColor(cyan.withAlphaComponent(0.85 * k).cgColor)
+            ctx.fill(CGRect(x: cx - ringR, y: cy - 1.5, width: ringR * 2, height: 3))
+            ctx.fill(CGRect(x: cx - 1.5, y: cy - ringR * 0.75, width: 3, height: ringR * 1.5))
+            drawPixelOrb(centerX: cx, centerY: cy, radius: 5 + 11 * k, alpha: min(1.0, k * 1.4))
+        } else if p < 0.52 {
+            let k = (p - 0.34) / 0.18
+            let easeIn = k * k
+            let orbY = cy - easeIn * (cy + 14)
+            // Vertical quantum beam trail
+            let beamW: CGFloat = max(4, 14 * (1.0 - k * 0.6))
+            ctx.setFillColor(cyan.withAlphaComponent(0.55 * (1.0 - k * 0.4)).cgColor)
+            ctx.fill(CGRect(x: cx - beamW * 0.5, y: max(0, orbY), width: beamW, height: max(4, cy - orbY + 10)))
+            ctx.setFillColor(NSColor(white: 1.0, alpha: 0.85 * (1.0 - k * 0.5)).cgColor)
+            ctx.fill(CGRect(x: cx - 2, y: max(0, orbY), width: 4, height: max(4, cy - orbY + 6)))
+            drawPixelOrb(centerX: cx, centerY: orbY, radius: 14 - 4 * k, alpha: 1.0 - k * 0.25)
+        } else if p < 0.72 {
+            let k = (p - 0.52) / 0.20
+            let easeOut = 1.0 - pow(1.0 - k, 2.0)
+            let orbY = -10 + easeOut * (cy + 10)
+            let beamW: CGFloat = 6 + 8 * k
+            ctx.setFillColor(primary.withAlphaComponent(0.55).cgColor)
+            ctx.fill(CGRect(x: cx - beamW * 0.5, y: 0, width: beamW, height: max(4, orbY + 4)))
+            ctx.setFillColor(NSColor(white: 1.0, alpha: 0.85).cgColor)
+            ctx.fill(CGRect(x: cx - 2, y: 0, width: 4, height: max(4, orbY + 2)))
+            drawPixelOrb(centerX: cx, centerY: orbY, radius: 10 + 7 * k, alpha: 1.0)
+        } else {
+            let k = min(1.0, (p - 0.72) / 0.28)
+            let fade = 1.0 - k
+            // Expanding pixel shockwave particles (8 radial sparks)
+            let burstR = 10 + k * max(spriteW, spriteH) * 0.68
+            for i in 0..<8 {
+                let angle = Double(i) * (.pi / 4.0) + Double(k) * 0.45
+                let sx = floor(cx + CGFloat(cos(angle)) * burstR)
+                let sy = floor(cy + CGFloat(sin(angle)) * burstR * 0.82)
+                let sz: CGFloat = (i % 2 == 0) ? 4 : 3
+                let col = (i % 2 == 0) ? primary : secondary
+                ctx.setFillColor(col.withAlphaComponent(fade).cgColor)
+                ctx.fill(CGRect(x: sx - sz * 0.5, y: sy - sz * 0.5, width: sz, height: sz))
+            }
+            if k < 0.45 {
+                let orbFade = 1.0 - (k / 0.45)
+                drawPixelOrb(centerX: cx, centerY: cy, radius: 16 + 10 * k, alpha: orbFade)
+            }
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawCommandQuestionBubble(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+
+        // Crisp 2pt pixel grid (9x10 logical pixels = 18x20pt) floating above the creature's head
+        let px: CGFloat = 2.0
+        let bob = CGFloat(sin(phase) * 1.5)
+        let bx = floor(originX + spriteW * 0.5 - 4.5 * px)
+        let by = max(1.0, floor(originY - 9.0 * px + bob))
+
+        let grid: [String] = [
+            ".BBBBBBB.",
+            "BFFFFFFFB",
+            "BFFQQQFFB",
+            "BFQFFFQFB",
+            "BFFFFQFFB",
+            "BFFFQFFFB",
+            "BFFFFFFFB",
+            "BFFFQFFFB",
+            ".BBB.BBB.",
+            "...B.B...",
+        ]
+
+        let border = NSColor(srgbRed: 0.30, green: 0.88, blue: 0.77, alpha: 0.98).cgColor
+        let fill = NSColor(srgbRed: 0.06, green: 0.09, blue: 0.15, alpha: 0.96).cgColor
+        let qGold = NSColor(srgbRed: 1.00, green: 0.85, blue: 0.38, alpha: 1.0).cgColor
+
+        ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 4.0, color: NSColor.black.withAlphaComponent(0.55).cgColor)
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+
+        for (rIdx, row) in grid.enumerated() {
+            for (cIdx, ch) in row.enumerated() {
+                let col: CGColor?
+                switch ch {
+                case "B": col = border
+                case "F": col = fill
+                case "Q": col = qGold
+                default: col = nil
+                }
+                guard let c = col else { continue }
+                ctx.setFillColor(c)
+                ctx.fill(CGRect(x: bx + CGFloat(cIdx) * px, y: by + CGFloat(rIdx) * px, width: px, height: px))
+            }
+        }
+        // Subtle pointer tip pixel
+        ctx.setFillColor(border)
+        ctx.fill(CGRect(x: bx + 4.0 * px, y: by + 10.0 * px, width: px, height: px))
+
+        ctx.endTransparencyLayer()
         ctx.restoreGState()
     }
 

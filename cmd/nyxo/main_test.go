@@ -269,3 +269,90 @@ func TestForgeConfigAndEvolveCLI(t *testing.T) {
 		t.Fatalf("evolve cmd failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }
+
+func TestTradeCLIDemoAndThreeStepSignedFlow(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "alice-cfg", "forge.json"))
+
+	profA := filepath.Join(dir, "alice-profile.json")
+	profB := filepath.Join(dir, "bob-profile.json")
+	tradesA := filepath.Join(dir, "trades-a")
+	tradesB := filepath.Join(dir, "trades-b")
+	packsA := filepath.Join(dir, "packs-a")
+	packsB := filepath.Join(dir, "packs-b")
+
+	// 1. Solo dry-run demo with --chroma
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"trade", "demo", "--chroma", "--profile-file", profA, "--packs-dir", packsA, "--trades-dir", tradesA}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("trade demo failed (code=%d): err=%q out=%q", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), "棱彩异变觉醒") {
+		t.Fatalf("expected chroma demo output, got %q", out.String())
+	}
+
+	// 2. Full 3-step CLI offer -> accept -> complete -> finish
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"trade", "offer", "--species", "astra", "--handle", "@alice", "--profile-file", profA, "--trades-dir", tradesA}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("trade offer failed: %s", errBuf.String())
+	}
+	var offerCode string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "NXO1.") {
+			offerCode = strings.TrimSpace(line)
+			break
+		}
+	}
+	if offerCode == "" {
+		t.Fatalf("missing NXO1 code in output: %q", out.String())
+	}
+
+	// Switch identity to Bob
+	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "bob-cfg", "forge.json"))
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"trade", "accept", offerCode, "--species", "pyro", "--handle", "@bob", "--profile-file", profB, "--trades-dir", tradesB}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("trade accept failed: %s", errBuf.String())
+	}
+	var acceptCode string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "NXA1.") {
+			acceptCode = strings.TrimSpace(line)
+			break
+		}
+	}
+	if acceptCode == "" {
+		t.Fatalf("missing NXA1 code in output: %q", out.String())
+	}
+
+	// Back to Alice: complete
+	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "alice-cfg", "forge.json"))
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"trade", "complete", acceptCode, "--profile-file", profA, "--trades-dir", tradesA, "--packs-dir", packsA}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("trade complete failed: %s", errBuf.String())
+	}
+	var finCode string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "NXF1.") {
+			finCode = strings.TrimSpace(line)
+			break
+		}
+	}
+	if finCode == "" {
+		t.Fatalf("missing NXF1 code in output: %q", out.String())
+	}
+
+	// Back to Bob: finish
+	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "bob-cfg", "forge.json"))
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"trade", "finish", finCode, "--profile-file", profB, "--trades-dir", tradesB, "--packs-dir", packsB}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("trade finish failed: %s", errBuf.String())
+	}
+	loadedB, err := growth.LoadProfile(profB)
+	if err != nil || loadedB.ActiveSpecies != "astra" || loadedB.TotalTrades != 1 {
+		t.Fatalf("unexpected Bob profile after finish: err=%v active=%q trades=%d", err, loadedB.ActiveSpecies, loadedB.TotalTrades)
+	}
+}

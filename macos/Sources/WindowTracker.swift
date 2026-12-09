@@ -895,7 +895,7 @@ final class WindowTracker {
         )
     }
 
-    private func isKnownTerminalOwner(_ owner: String) -> Bool {
+    static func isKnownTerminalOwnerName(_ owner: String) -> Bool {
         let o = owner.lowercased()
         return o.contains("iterm")
             || o == "terminal"
@@ -911,6 +911,10 @@ final class WindowTracker {
             || o.contains("intellij")
             || o.contains("rustrover")
             || o.contains("zed")
+    }
+
+    private func isKnownTerminalOwner(_ owner: String) -> Bool {
+        Self.isKnownTerminalOwnerName(owner)
     }
 
     private func terminalProgramMatches(owner: String, program: String?) -> Bool {

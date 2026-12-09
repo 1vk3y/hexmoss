@@ -168,12 +168,19 @@ func renderBrandHeader(r *lipgloss.Renderer, subtitle string) string {
 }
 
 func renderSpriteLines(th *sprite.Theme, stage int, st sprite.BuddyState, scheme sprite.ColorScheme, useColor bool) []string {
+	return renderSpriteLinesChroma(th, stage, st, scheme, useColor, 0)
+}
+
+func renderSpriteLinesChroma(th *sprite.Theme, stage int, st sprite.BuddyState, scheme sprite.ColorScheme, useColor bool, chromaHueShift int) []string {
 	if th == nil {
 		return nil
 	}
 	anim, _, pal := th.ResolveAnimationForStage(stage, st)
 	if len(anim.Frames) == 0 {
 		return nil
+	}
+	if chromaHueShift%360 != 0 && len(pal) > 0 {
+		pal = sprite.ChromaPalette(pal, chromaHueShift)
 	}
 	fr := anim.Frames[0]
 	if th.IsPixel() && len(fr.Pixels) > 0 {

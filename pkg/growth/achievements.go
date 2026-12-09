@@ -127,6 +127,20 @@ func AllAchievements() []AchievementDef {
 			Description: "Adopt or train 3 distinct species in your Atlas.",
 			RewardXP:    60,
 		},
+		{
+			ID:          "first_trade",
+			Name:        "Quantum Handshake",
+			Title:       "量子握手",
+			Description: "Complete your first cryptographically signed creature trade.",
+			RewardXP:    40,
+		},
+		{
+			ID:          "chroma_spark",
+			Name:        "Chroma Resonance",
+			Title:       "棱彩异变",
+			Description: "Awaken a rare Chroma hue mutation during a signed trade.",
+			RewardXP:    80,
+		},
 	}
 }
 
@@ -177,6 +191,15 @@ func achievementSatisfied(id string, p *Profile, turnCompleted bool, now time.Ti
 		return p.Nutrients.AllAtLeast(20)
 	case "trio_collector":
 		return p.OwnedSpeciesCount() >= 3
+	case "first_trade":
+		return p.TotalTrades >= 1
+	case "chroma_spark":
+		for _, sp := range p.Species {
+			if sp != nil && sp.Chroma {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}

@@ -94,10 +94,17 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout)
 
 	// Left: TrueColor pixel portrait card
-	portraitLines := renderSpriteLines(th, sp.EffectiveDisplayStage(), sprite.StateIdle, scheme, useColor)
+	chromaHue := 0
+	if sp.Chroma {
+		chromaHue = sp.ChromaHueShift
+	}
+	portraitLines := renderSpriteLinesChroma(th, sp.EffectiveDisplayStage(), sprite.StateIdle, scheme, useColor, chromaHue)
 	displayLabel := stageTitle
 	if sp.Nickname != "" {
 		displayLabel = sp.Nickname
+	}
+	if sp.Chroma {
+		displayLabel = "✦ " + displayLabel
 	}
 	portraitCaption := r.NewStyle().Foreground(ev.FG).Bold(true).Align(lipgloss.Center).Width(24).
 		Render(strings.TrimSpace(dexTag + " " + displayLabel))
@@ -134,6 +141,14 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 			cBadge += " · " + th.Creator.Tag
 		}
 		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#FFE066")).Background(lipgloss.Color("#282112")).Padding(0, 1).Render(cBadge)
+	}
+	if sp.Chroma {
+		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#E879F9")).Bold(true).Padding(0, 1).
+			Render(fmt.Sprintf("✦ 棱彩 Chroma +%d°", sp.ChromaHueShift))
+	}
+	if sp.OriginalTrainer != "" {
+		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#7BF7DE")).Background(lipgloss.Color("#162A35")).Padding(0, 1).
+			Render("⇄ OT: "+sp.OriginalTrainer)
 	}
 
 	var lvLine string
@@ -361,7 +376,11 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 
 		// Sprite preview of current unlocked stage
 		spriteStage := sp.EffectiveDisplayStage()
-		sprLines := renderSpriteLines(th, spriteStage, sprite.StateIdle, scheme, useColor)
+		spHue := 0
+		if sp.Chroma {
+			spHue = sp.ChromaHueShift
+		}
+		sprLines := renderSpriteLinesChroma(th, spriteStage, sprite.StateIdle, scheme, useColor, spHue)
 		leftSprite := r.NewStyle().Padding(0, 1).Render(strings.Join(sprLines, "\n"))
 
 		// Header row inside species card
@@ -371,6 +390,14 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 		if isActive {
 			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(ev.FG).Bold(true).Padding(0, 1).
 				Render("● 当前伴侣")
+		}
+		if sp.Chroma {
+			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#E879F9")).Bold(true).Padding(0, 1).
+				Render("✦ 棱彩")
+		}
+		if sp.OriginalTrainer != "" {
+			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#7BF7DE")).Background(lipgloss.Color("#162A35")).Padding(0, 1).
+				Render("⇄ OT: "+sp.OriginalTrainer)
 		}
 		if sp.HatchedFrom != "" {
 			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Background(lipgloss.Color("#2E2710")).Padding(0, 1).

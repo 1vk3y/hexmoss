@@ -499,6 +499,11 @@ struct SpeciesProgress: Decodable, Equatable {
     let displayStageOverride: Int?
     let creatorHandle: String?
     let creatorTag: String?
+    let chroma: Bool?
+    let chromaHueShift: Int?
+    let originalTrainer: String?
+    let tradeCount: Int?
+    let mutationTag: String?
     let evolvedAt: Date?
 
     enum CodingKeys: String, CodingKey {
@@ -514,7 +519,21 @@ struct SpeciesProgress: Decodable, Equatable {
         case displayStageOverride = "display_stage_override"
         case creatorHandle = "creator_handle"
         case creatorTag = "creator_tag"
+        case chroma
+        case chromaHueShift = "chroma_hue_shift"
+        case originalTrainer = "original_trainer"
+        case tradeCount = "trade_count"
+        case mutationTag = "mutation_tag"
         case evolvedAt = "evolved_at"
+    }
+
+    var isChroma: Bool {
+        chroma == true && effectiveChromaShift != 0
+    }
+
+    var effectiveChromaShift: Int {
+        guard chroma == true, let raw = chromaHueShift else { return 0 }
+        return ((raw % 360) + 360) % 360
     }
 
     var sanitizedNickname: String? {
@@ -552,6 +571,10 @@ struct NoticeEvent: Decodable, Equatable {
     let id: String?
     let title: String?
     let rewardXP: Int?
+    let originalTrainer: String?
+    let chroma: Bool?
+    let chromaHueShift: Int?
+    let mutationTag: String?
     let at: Date?
 
     enum CodingKeys: String, CodingKey {
@@ -564,6 +587,10 @@ struct NoticeEvent: Decodable, Equatable {
         case id
         case title
         case rewardXP = "reward_xp"
+        case originalTrainer = "original_trainer"
+        case chroma
+        case chromaHueShift = "chroma_hue_shift"
+        case mutationTag = "mutation_tag"
         case at
     }
 }
@@ -641,6 +668,7 @@ struct GrowthProfile: Decodable, Equatable {
     let nutrients: NutrientsModel?
     let activeEgg: ActiveEggModel?
     let totalHatched: Int?
+    let totalTrades: Int?
     let achievements: [String: Date]?
     let totalTurns: Int?
     let totalTools: Int?
@@ -653,6 +681,7 @@ struct GrowthProfile: Decodable, Equatable {
     let lastEvolution: NoticeEvent?
     let lastAchievement: NoticeEvent?
     let lastHatch: NoticeEvent?
+    let lastTrade: NoticeEvent?
 
     enum CodingKeys: String, CodingKey {
         case version
@@ -661,6 +690,7 @@ struct GrowthProfile: Decodable, Equatable {
         case nutrients
         case activeEgg = "active_egg"
         case totalHatched = "total_hatched"
+        case totalTrades = "total_trades"
         case achievements
         case totalTurns = "total_turns"
         case totalTools = "total_tools"
@@ -673,6 +703,7 @@ struct GrowthProfile: Decodable, Equatable {
         case lastEvolution = "last_evolution"
         case lastAchievement = "last_achievement"
         case lastHatch = "last_hatch"
+        case lastTrade = "last_trade"
     }
 
     static func xpForNextLevel(_ level: Int) -> Int {
@@ -707,6 +738,11 @@ struct GrowthProfile: Decodable, Equatable {
             displayStageOverride: 0,
             creatorHandle: nil,
             creatorTag: nil,
+            chroma: nil,
+            chromaHueShift: nil,
+            originalTrainer: nil,
+            tradeCount: nil,
+            mutationTag: nil,
             evolvedAt: nil
         )
     }
@@ -737,6 +773,8 @@ enum AchievementCatalog {
         AchievementMeta(id: "egg_keeper", title: "孵蛋守护者", name: "Egg Keeper", rewardXP: 30),
         AchievementMeta(id: "balanced_diet", title: "五维均衡", name: "Balanced Diet", rewardXP: 45),
         AchievementMeta(id: "trio_collector", title: "三栖伙伴", name: "Trio Collector", rewardXP: 60),
+        AchievementMeta(id: "first_trade", title: "量子握手", name: "Quantum Handshake", rewardXP: 40),
+        AchievementMeta(id: "chroma_spark", title: "棱彩异变", name: "Chroma Resonance", rewardXP: 80),
     ]
 }
 
@@ -1093,6 +1131,62 @@ extension NSColor {
         let g = CGFloat((value >> 8) & 0xFF) / 255.0
         let b = CGFloat(value & 0xFF) / 255.0
         self.init(srgbRed: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
+extension CGColor {
+    /// Deterministic Chroma hue shift matching Go `pkg/sprite/chroma.go`:
+    /// preserves dark pixel outlines (luma < 45), near-white specular eye glints
+    /// (luma > 235 && rgbChroma < 0.15), and neutral grays while rotating vivid
+    /// chromatic hues with a gentle +0.08 cyber-prism vibrancy boost.
+    func chromaShifted(degrees: Int) -> CGColor {
+        let deg = ((degrees % 360) + 360) % 360
+        if deg == 0 { return self }
+        guard let ns = NSColor(cgColor: self)?.usingColorSpace(.sRGB) else { return self }
+        let r = Double(ns.redComponent)
+        let g = Double(ns.greenComponent)
+        let b = Double(ns.blueComponent)
+        let a = ns.alphaComponent
+        let luma = (2126.0 * (r * 255.0) + 7152.0 * (g * 255.0) + 722.0 * (b * 255.0)) / 10000.0
+        if luma < 45.0 { return self }
+
+        let maxV = max(r, max(g, b))
+        let minV = min(r, min(g, b))
+        let rgbChroma = maxV - minV
+        if luma > 235.0 && rgbChroma < 0.15 { return self }
+        if rgbChroma < 0.06 { return self }
+
+        let l = (maxV + minV) / 2.0
+        var s = (l > 0.5) ? (rgbChroma / max(1e-6, 2.0 - maxV - minV)) : (rgbChroma / max(1e-6, maxV + minV))
+        var h: Double
+        if maxV == r {
+            h = (g - b) / rgbChroma + (g < b ? 6.0 : 0.0)
+        } else if maxV == g {
+            h = (b - r) / rgbChroma + 2.0
+        } else {
+            h = (r - g) / rgbChroma + 4.0
+        }
+        h = (h / 6.0 + Double(deg) / 360.0).truncatingRemainder(dividingBy: 1.0)
+        if h < 0 { h += 1.0 }
+        if s >= 0.12 && s < 0.90 {
+            s = min(0.92, s + 0.08)
+        }
+
+        let q = (l < 0.5) ? (l * (1.0 + s)) : (l + s - l * s)
+        let p = 2.0 * l - q
+        func hue2rgb(_ tIn: Double) -> Double {
+            var t = tIn
+            if t < 0 { t += 1.0 }
+            if t > 1 { t -= 1.0 }
+            if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+            if t < 1.0 / 2.0 { return q }
+            if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+            return p
+        }
+        let nr = CGFloat(min(1.0, max(0.0, hue2rgb(h + 1.0 / 3.0))))
+        let ng = CGFloat(min(1.0, max(0.0, hue2rgb(h))))
+        let nb = CGFloat(min(1.0, max(0.0, hue2rgb(h - 1.0 / 3.0))))
+        return NSColor(srgbRed: nr, green: ng, blue: nb, alpha: a).cgColor
     }
 }
 
