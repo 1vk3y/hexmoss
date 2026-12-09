@@ -92,6 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isPlayingEvolution: Bool = false
     private var toastClearTimer: Timer?
 
+    // Retro-cyber pixel-art confirmation HUD (Hatch & Evolution ceremonies)
+    private var ceremonyPanel: PixelCeremonyPanel!
+    private var activeCeremonyKind: CeremonyKind?
+    private var ceremonyStage: CeremonyDisplayStage = .compactBadge
+    private var dismissedCeremonyKeys: Set<String> = []
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         terminateOtherInstances()
         themes = ThemeStore.loadAll()
@@ -126,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         demoTimer?.invalidate()
         evoAnimTimer?.invalidate()
         toastClearTimer?.invalidate()
+        ceremonyPanel?.dismiss()
     }
 
     private func setupGlobalHotKeyAndOptionGrab() {
@@ -461,8 +468,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.onDragStarted = { [weak self] in
             self?.isDragging = true
         }
-        canvasView.onDragMoved = { [weak self] _ in
-            self?.isDragging = true
+        canvasView.onDragMoved = { [weak self] origin in
+            guard let self = self else { return }
+            self.isDragging = true
+            if self.ceremonyPanel?.isVisible == true {
+                self.ceremonyPanel.reposition(anchoredTo: NSRect(origin: origin, size: self.panel.frame.size))
+            }
         }
         canvasView.onDragEnded = { [weak self] origin in
             guard let self = self else { return }
@@ -490,6 +501,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.contentView = canvasView
         panel.ignoresMouseEvents = clickThrough
         panel.applyPlacementMode(placementMode, forceFloating: !occlusionSync)
+
+        ceremonyPanel = PixelCeremonyPanel()
+        ceremonyPanel.ceremonyView.onOpenConfirm = { [weak self] in
+            guard let self = self else { return }
+            self.ceremonyStage = .confirmCard
+            self.syncCeremonyHUD()
+        }
+        ceremonyPanel.ceremonyView.onConfirm = { [weak self] in
+            guard let self = self, let kind = self.activeCeremonyKind else { return }
+            self.ceremonyPanel.dismiss()
+            self.activeCeremonyKind = nil
+            self.ceremonyStage = .compactBadge
+            switch kind {
+            case .hatch:
+                self.hatchEggFromMenu()
+            case .evolve:
+                self.confirmEvolutionFromMenu()
+            case .demoEvolve:
+                self.triggerDemoEvolutionFlash()
+            }
+        }
+        ceremonyPanel.ceremonyView.onDismiss = { [weak self] in
+            guard let self = self else { return }
+            if let kind = self.activeCeremonyKind {
+                if case .demoEvolve = kind {
+                    self.activeCeremonyKind = nil
+                } else {
+                    self.dismissedCeremonyKeys.insert(kind.trackingKey)
+                }
+            }
+            self.ceremonyStage = .compactBadge
+            self.ceremonyPanel.dismiss()
+        }
     }
 
     private func persistDraggedOrigin(_ origin: NSPoint) {
@@ -626,6 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startEvolutionFlash(from: Int, to: Int, toast: String) {
         evoAnimTimer?.invalidate()
+        ceremonyPanel?.dismiss()
         isPlayingEvolution = true
         evoFromStage = from
         evoToStage = to
@@ -955,16 +1000,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hidePanel()
         }
 
+        syncCeremonyHUD()
         rebuildStatusMenu()
     }
 
     private func hidePanel() {
         stopHabitatTimerAndResetVisuals()
+        ceremonyPanel?.dismiss()
         if panel.isVisible {
             panel.orderOut(nil)
         }
         lastOrderedRelativeTo = 0
         rescheduleAnimationTimer(visible: false)
+    }
+
+    private func resolvePendingCeremonyKind() -> CeremonyKind? {
+        if case .demoEvolve = activeCeremonyKind {
+            return activeCeremonyKind
+        }
+        if isShowingEgg, let egg = growthProfile?.activeEgg, egg.isReady() {
+            let eggTitle = eggThemes.first(where: { $0.name == egg.eggID.lowercased() })?.stageObj(for: 1).shortName(for: uiLocale)
+                ?? eggThemes.first(where: { $0.name == egg.eggID.lowercased() })?.displayName
+                ?? egg.eggID
+            return .hatch(eggID: egg.eggID, eggTitle: eggTitle)
+        }
+        let sp = currentSpeciesProgress()
+        if previewStageOverride == nil, sp.hasPendingEvolution, let nextStage = sp.pendingEvolutionStage, let th = currentTheme() {
+            let curName = th.stageObj(for: resolvedStageNumber()).shortName(for: uiLocale)
+            let nextName = th.stageObj(for: nextStage).shortName(for: uiLocale)
+            return .evolve(species: sp.species, fromName: curName, toName: nextName, toStage: nextStage)
+        }
+        return nil
+    }
+
+    private func syncCeremonyHUD() {
+        guard ceremonyPanel != nil, panel != nil else { return }
+        guard panel.isVisible, !manuallyHidden, !isPlayingEvolution else {
+            ceremonyPanel.dismiss()
+            return
+        }
+        guard let kind = resolvePendingCeremonyKind() else {
+            activeCeremonyKind = nil
+            ceremonyStage = .compactBadge
+            ceremonyPanel.dismiss()
+            return
+        }
+        if activeCeremonyKind?.trackingKey != kind.trackingKey {
+            activeCeremonyKind = kind
+            if case .demoEvolve = kind {
+                ceremonyStage = .confirmCard
+            } else {
+                ceremonyStage = .compactBadge
+            }
+        } else {
+            activeCeremonyKind = kind
+        }
+
+        if dismissedCeremonyKeys.contains(kind.trackingKey) && ceremonyStage == .compactBadge {
+            ceremonyPanel.dismiss()
+            return
+        }
+        ceremonyPanel.present(kind: kind, stage: ceremonyStage, locale: uiLocale, anchoredTo: panel.frame)
     }
 
     private func ensureHabitatTimerRunning() {
@@ -1029,6 +1125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         if panel.frame.origin != screenOrigin {
             panel.setFrameOrigin(screenOrigin)
+            if ceremonyPanel?.isVisible == true {
+                ceremonyPanel.reposition(anchoredTo: panel.frame)
+            }
         }
         panel.alphaValue = (pose.ghostFade && isOptionHeld) ? 0.85 : pose.alpha
         panel.ignoresMouseEvents = (clickThrough || pose.ghostFade) && !isOptionHeld && !isDragging
@@ -1208,7 +1307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lockItem.state = sp.isLocked ? .on : .off
         atlasMenu.addItem(lockItem)
 
-        let evoDemoItem = NSMenuItem(title: t("✨ 演示进化闪光演出", "✨ Preview Evolution Flash"), action: #selector(triggerDemoEvolutionFlash), keyEquivalent: "")
+        let evoDemoItem = NSMenuItem(title: t("✨ 演示像素进化确认交互", "✨ Preview Pixel Ceremony UI"), action: #selector(triggerDemoPixelCeremony), keyEquivalent: "")
         evoDemoItem.target = self
         atlasMenu.addItem(evoDemoItem)
 
@@ -1559,34 +1658,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleReadyCeremonyClick() {
-        if isShowingEgg, let egg = growthProfile?.activeEgg, egg.isReady() {
-            let eggTitle = eggThemes.first(where: { $0.name == egg.eggID.lowercased() })?.displayName ?? egg.eggID
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = t("✨ \(eggTitle) 已准备好破壳！", "✨ \(eggTitle) is Ready to Hatch!")
-            alert.informativeText = t("点击「立即破壳」举行诞生仪式，揭晓你的新伙伴。", "Click Hatch Now to reveal your new companion.")
-            alert.addButton(withTitle: t("立即破壳", "Hatch Now"))
-            alert.addButton(withTitle: t("稍后", "Later"))
-            if alert.runModal() == .alertFirstButtonReturn {
-                hatchEggFromMenu()
-            }
-            return
-        }
-        let sp = currentSpeciesProgress()
-        if sp.hasPendingEvolution, let nextStage = sp.pendingEvolutionStage, let th = currentTheme() {
-            let curName = th.stageObj(for: resolvedStageNumber()).shortName(for: uiLocale)
-            let nextName = th.stageObj(for: nextStage).shortName(for: uiLocale)
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = t("✨ 进化仪式就绪：\(curName) → \(nextName)", "✨ Evolution Ready: \(curName) → \(nextName)")
-            alert.informativeText = t("点击「确认进化」立刻触发进化闪光演出，或稍后再进化。", "Click Evolve Now to trigger the evolution ceremony.")
-            alert.addButton(withTitle: t("确认进化", "Evolve Now"))
-            alert.addButton(withTitle: t("稍后", "Later"))
-            if alert.runModal() == .alertFirstButtonReturn {
-                confirmEvolutionFromMenu()
-            }
+        guard let kind = resolvePendingCeremonyKind() else { return }
+        dismissedCeremonyKeys.remove(kind.trackingKey)
+        activeCeremonyKind = kind
+        ceremonyStage = .confirmCard
+        syncCeremonyHUD()
+    }
+
+    @objc private func triggerDemoPixelCeremony() {
+        guard let th = currentTheme() else { return }
+        let curStage = resolvedStageNumber()
+        let nextStage = min(th.stages.count, curStage + 1)
+        let fromName = th.stageObj(for: curStage).shortName(for: uiLocale)
+        let toName = th.stageObj(for: nextStage == curStage ? 1 : nextStage).shortName(for: uiLocale)
+        manuallyHidden = false
+        activeCeremonyKind = .demoEvolve(fromName: fromName, toName: toName)
+        ceremonyStage = .confirmCard
+        if !panel.isVisible {
+            reconcileAll(forceOrder: true)
+        } else {
+            syncCeremonyHUD()
         }
     }
 

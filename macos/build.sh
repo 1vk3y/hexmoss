@@ -33,6 +33,7 @@ swiftc -O \
   "$SCRIPT_DIR/Sources/TextTerrainEngine.swift" \
   "$SCRIPT_DIR/Sources/WindowTracker.swift" \
   "$SCRIPT_DIR/Sources/PixelCanvasView.swift" \
+  "$SCRIPT_DIR/Sources/PixelCeremonyPanel.swift" \
   "$SCRIPT_DIR/Sources/OverlayWindow.swift" \
   "$SCRIPT_DIR/Sources/main.swift" \
   -o "$MACOS_DIR/Nyxo"
