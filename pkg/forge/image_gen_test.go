@@ -1,0 +1,255 @@
+package forge
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/1vk3y/nyxo/pkg/sprite"
+)
+
+// makeSynthetic4FrameSheetPNG generates a crisp 1x4 horizontal chibi sprite-sheet
+// PNG on a pure white (#FFFFFF) background so tests exercise the REAL end-to-end
+// image-API -> 4-frame alpha slicer -> saliency quantizer -> sandbox -> Ed25519 pipeline!
+func makeSynthetic4FrameSheetPNG(t *testing.T) []byte {
+	t.Helper()
+	w, h := 256, 64
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	white := color.RGBA{255, 255, 255, 255}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, white)
+		}
+	}
+
+	outline := color.RGBA{20, 26, 52, 255}
+	body := color.RGBA{72, 165, 240, 255}
+	belly := color.RGBA{225, 248, 250, 255}
+	accent := color.RGBA{250, 200, 50, 255}
+	eyeWhite := color.RGBA{255, 255, 255, 255}
+
+	for f := 0; f < 4; f++ {
+		cx := 32 + f*64
+		cy := 34
+		if f == 2 {
+			cy = 30 // slight excited jump on frame 3
+		}
+		// Draw crisp chibi circle body with dark outline + eyes + accent
+		for dy := -16; dy <= 16; dy++ {
+			for dx := -14; dx <= 14; dx++ {
+				distSq := dx*dx + dy*dy
+				if distSq <= 14*14 {
+					col := body
+					if distSq >= 12*12 {
+						col = outline
+					} else if dy > 3 && dx > -7 && dx < 7 {
+						col = belly
+					}
+					img.SetRGBA(cx+dx, cy+dy, col)
+				}
+			}
+		}
+		// Crisp eyes with white catchlights (frame 1 = closed smile!)
+		if f == 1 {
+			for dx := -7; dx <= -3; dx++ {
+				img.SetRGBA(cx+dx, cy-3, outline)
+			}
+			for dx := 3; dx <= 7; dx++ {
+				img.SetRGBA(cx+dx, cy-3, outline)
+			}
+		} else {
+			for _, ex := range []int{-5, 5} {
+				for dy := -5; dy <= -2; dy++ {
+					for dx := -2; dx <= 2; dx++ {
+						img.SetRGBA(cx+ex+dx, cy+dy, outline)
+					}
+				}
+				img.SetRGBA(cx+ex-1, cy-4, eyeWhite)
+			}
+		}
+		// Golden sparkle crest
+		for dy := -18; dy <= -15; dy++ {
+			for dx := -2; dx <= 2; dx++ {
+				img.SetRGBA(cx+dx, cy+dy, accent)
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestForgeWithImagePipelineGeminiAndSaveSheet(t *testing.T) {
+	sheetBytes := makeSynthetic4FrameSheetPNG(t)
+	sheetB64 := base64.StdEncoding.EncodeToString(sheetBytes)
+
+	var seenPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		resp := map[string]interface{}{
+			"candidates": []map[string]interface{}{
+				{
+					"content": map[string]interface{}{
+						"parts": []map[string]interface{}{
+							{
+								"inlineData": map[string]string{
+									"mimeType": "image/png",
+									"data":     sheetB64,
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_GEMINI_IMG_KEY", "fake-gemini-key")
+	tmp := t.TempDir()
+	id, err := EnsureCreatorIdentity(filepath.Join(tmp, "creator.key"))
+	if err != nil {
+		t.Fatalf("EnsureCreatorIdentity: %v", err)
+	}
+
+	saveSheet := filepath.Join(tmp, "raw_sheet.png")
+	cfg := ForgeConfig{
+		Provider:       ProviderGemini,
+		DefaultMode:    "image",
+		ImageProvider:  ProviderGemini,
+		ImageBaseURL:   srv.URL,
+		ImageModel:     "gemini-2.5-flash-image",
+		ImageAPIKeyEnv: "TEST_GEMINI_IMG_KEY",
+		CreatorHandle:  "@testmaker",
+		CreatorTag:     "PixelLab",
+	}
+
+	res, err := ForgeWithImagePipeline(context.Background(), ImageForgeOptions{
+		Prompt:        "一只赛博霓虹机械独角仙",
+		Slug:          "cyber_beetle",
+		DisplayName:   "机甲独角仙 (CyberBeetle)",
+		Element:       "cyber",
+		Locomotion:    "walker",
+		PixelWidth:    32,
+		PixelHeight:   32,
+		StripFrames:   4,
+		SaveSheetPath: saveSheet,
+		Config:        cfg,
+		Identity:      id,
+		HTTPClient:    srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("ForgeWithImagePipeline(gemini): %v", err)
+	}
+	if !strings.Contains(seenPath, "/models/gemini-2.5-flash-image:generateContent") {
+		t.Fatalf("unexpected gemini path: %q", seenPath)
+	}
+	if res.Theme == nil || res.Theme.Name != "cyber_beetle" || res.Theme.Width != 32 || res.Theme.Height != 16 {
+		t.Fatalf("unexpected forged theme: %+v", res.Theme)
+	}
+	if err := sprite.ValidateTheme(res.Theme); err != nil {
+		t.Fatalf("forged theme failed sandbox ValidateTheme: %v", err)
+	}
+	if ok, err := VerifyThemeSignature(res.Theme); err != nil || !ok {
+		t.Fatalf("VerifyThemeSignature failed: ok=%v err=%v", ok, err)
+	}
+	if res.Theme.Creator == nil || !strings.HasPrefix(res.Theme.Creator.ForgedWith, "image:gemini/") {
+		t.Fatalf("unexpected ForgedWith metadata: %+v", res.Theme.Creator)
+	}
+	if _, err := os.Stat(saveSheet); err != nil {
+		t.Fatalf("expected raw sheet saved at %s: %v", saveSheet, err)
+	}
+}
+
+func TestGenerateSpriteSheetBytesOpenAIAndOpenRouterAndImagen(t *testing.T) {
+	sheetBytes := makeSynthetic4FrameSheetPNG(t)
+	sheetB64 := base64.StdEncoding.EncodeToString(sheetBytes)
+
+	// 1. OpenAI images/generations returning b64_json
+	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/images/generations") {
+			t.Errorf("unexpected openai path: %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"data": []map[string]string{{"b64_json": sheetB64}},
+		})
+	}))
+	defer oaSrv.Close()
+
+	t.Setenv("TEST_OAI_IMG_KEY", "fake-oai-key")
+	gotOA, extOA, err := GenerateSpriteSheetBytes(context.Background(), ForgeConfig{
+		ImageProvider:  ProviderOpenAI,
+		ImageBaseURL:   oaSrv.URL,
+		ImageModel:     "gpt-image-1",
+		ImageAPIKeyEnv: "TEST_OAI_IMG_KEY",
+	}, "pixel cyber crane", oaSrv.Client())
+	if err != nil || !bytes.Equal(gotOA, sheetBytes) || extOA != ".png" {
+		t.Fatalf("OpenAI image gen failed: len=%d ext=%q err=%v", len(gotOA), extOA, err)
+	}
+
+	// 2. OpenRouter chat/completions returning data URI in message.images
+	orSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{
+					"message": map[string]interface{}{
+						"images": []map[string]interface{}{
+							{"image_url": map[string]string{"url": "data:image/png;base64," + sheetB64}},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer orSrv.Close()
+
+	t.Setenv("TEST_OR_IMG_KEY", "fake-or-key")
+	gotOR, extOR, err := GenerateSpriteSheetBytes(context.Background(), ForgeConfig{
+		ImageProvider:  ProviderOpenRouter,
+		ImageBaseURL:   orSrv.URL,
+		ImageModel:     "google/gemini-2.5-flash-image",
+		ImageAPIKeyEnv: "TEST_OR_IMG_KEY",
+	}, "pixel jellyfish", orSrv.Client())
+	if err != nil || !bytes.Equal(gotOR, sheetBytes) || extOR != ".png" {
+		t.Fatalf("OpenRouter image gen failed: len=%d ext=%q err=%v", len(gotOR), extOR, err)
+	}
+
+	// 3. Gemini Imagen :predict endpoint
+	imSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, ":predict") {
+			t.Errorf("expected :predict path, got %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"predictions": []map[string]string{
+				{"bytesBase64Encoded": sheetB64, "mimeType": "image/png"},
+			},
+		})
+	}))
+	defer imSrv.Close()
+
+	t.Setenv("TEST_IMAGEN_KEY", "fake-imagen-key")
+	gotIM, extIM, err := GenerateSpriteSheetBytes(context.Background(), ForgeConfig{
+		ImageProvider:  ProviderGemini,
+		ImageBaseURL:   imSrv.URL,
+		ImageModel:     "imagen-3.0-generate-002",
+		ImageAPIKeyEnv: "TEST_IMAGEN_KEY",
+	}, "pixel dragon", imSrv.Client())
+	if err != nil || !bytes.Equal(gotIM, sheetBytes) || extIM != ".png" {
+		t.Fatalf("Gemini Imagen predict failed: len=%d ext=%q err=%v", len(gotIM), extIM, err)
+	}
+}

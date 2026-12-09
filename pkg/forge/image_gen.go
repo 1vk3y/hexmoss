@@ -1,0 +1,709 @@
+package forge
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	maxImageAPIResponseBytes = 24 * 1024 * 1024 // 24 MiB safety cap for base64 image payloads
+	maxRawImageDownloadBytes = 16 * 1024 * 1024 // 16 MiB cap for fetched PNG/JPEG bytes
+)
+
+// ImageForgeOptions configures the BYOK Image-API -> 4-frame PNG slicer pipeline.
+type ImageForgeOptions struct {
+	Prompt        string
+	Slug          string
+	DisplayName   string
+	Description   string
+	Element       string
+	Locomotion    string
+	Kind          string
+	Starter       bool
+	PixelWidth    int
+	PixelHeight   int
+	MaxColors     int
+	StripFrames   int // defaults to 4 (4-frame horizontal animated Chibi sprite sheet)
+	Stages        int // 1..3 evolution stages
+	SaveSheetPath string
+	Config        ForgeConfig
+	Identity      *CreatorIdentity
+	HTTPClient    *http.Client
+	OnProgress    func(string)
+}
+
+// BuildChibiSpriteSheetPrompt wraps any short Chinese/English creature concept
+// in Nyxo's proven 16-bit Chibi 1x4 horizontal sprite-sheet prompt specification
+// so generated sheets slice cleanly into vivid 32x32 animations.
+func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, totalStages, stripFrames int) string {
+	concept := strings.TrimSpace(userPrompt)
+	if concept == "" {
+		concept = "cute cyberpunk pixel companion creature"
+	}
+	if stripFrames != 1 && stripFrames != 4 {
+		stripFrames = 4
+	}
+	elem := strings.ToLower(strings.TrimSpace(element))
+	if elem == "" {
+		elem = "cosmic"
+	}
+	loco := strings.ToLower(strings.TrimSpace(locomotion))
+	if loco == "" {
+		loco = "walker"
+	}
+
+	stageNote := ""
+	if totalStages > 1 {
+		switch stage {
+		case 1:
+			stageNote = "Evolution Stage 1 of 3 (adorable baby / hatchling form of this species, smaller and rounder, same core color DNA)."
+		case 2:
+			stageNote = "Evolution Stage 2 of 3 (juvenile / sleek evolved form of the EXACT SAME biological species, keeping the same palette & signature motif, clearly grown up)."
+		case 3:
+			stageNote = "Evolution Stage 3 of 3 (majestic final evolved form of the EXACT SAME biological species, keeping the same palette & signature motif, grand yet still charming chibi proportions)."
+		}
+	}
+
+	locoHint := ""
+	switch loco {
+	case "flier":
+		locoHint = "Floating / hovering aerial silhouette with cute wings or buoyant posture."
+	case "swimmer":
+		locoHint = "Graceful aquatic / water-dwelling creature (no terrestrial dirt/clay pot)."
+	case "phaser":
+		locoHint = "Ethereal cyber-phantom / psychic floating silhouette with neon spark accents."
+	case "rooted":
+		locoHint = "Charming stationary botanical / plant companion silhouette."
+	default:
+		locoHint = "Grounded charming creature standing firmly on cute paws/feet/legs."
+	}
+
+	if stripFrames == 1 {
+		return fmt.Sprintf(`Generate a single clean 16-bit chibi pixel-art character sprite centered on a solid flat pure white (#FFFFFF) background.
+Subject: %s
+Element theme: %s. Habitat: %s %s
+Visual requirements:
+- Super-cute Chibi 1:1 head-to-body ratio, crisp chunky 16-bit pixel art (~32x32 pixel grid look).
+- BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlights.
+- Crisp 1px dark outline (NO blurry anti-aliasing, NO white glow halo, NO floor shadow, NO ground line, NO text, NO borders).
+- 100%% original creature design (do NOT copy any copyrighted game/anime characters).`,
+			concept, elem, locoHint, stageNote)
+	}
+
+	return fmt.Sprintf(`Generate a single clean 16-bit chibi pixel-art sprite sheet image (wide 16:9 horizontal strip containing EXACTLY 4 separate animation frames arranged left-to-right in a single horizontal row, evenly spaced with generous empty white space between them).
+Subject: %s
+Element theme: %s. Habitat: %s %s
+
+Visual design rules:
+- Proportions: super-cute Chibi 1:1 head-to-body ratio, crisp chunky 16-bit pixel art (GBA / DS monster-tamer RPG chibi style, ~32x32 pixel grid aesthetic per frame).
+- Face: BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlight sparkles.
+- Outline: crisp 1px dark outline (NO blurry anti-aliasing, NO fuzzy glow halo).
+- 100%% original creature design (do NOT copy any copyrighted characters).
+
+The 4 horizontal frames (left to right, EXACT same character size and color palette across all 4 frames, NO floor shadows, NO ground bars, NO boxes/gridlines/text):
+1. Calm idle front-3/4 pose with bright sparkling open eyes.
+2. Peaceful happy closed-eye smile (^ ^), relaxed cozy posture.
+3. Excited joyful action / hop / flourish pose with happy smile and 2 tiny bright sparkle pixels nearby.
+4. Friendly greeting wave / cheerful salute pose with bright sparkling eyes.
+
+CRITICAL technical constraints:
+- Solid flat pure white (#FFFFFF) background ONLY. Zero checkerboard, zero shadows underneath feet, zero text, zero borders, zero grid lines.
+- Keep all 4 poses cleanly separated with generous white gaps between each frame so an automated horizontal alpha slicer can extract 4 exact frames.`,
+		concept, elem, locoHint, stageNote)
+}
+
+// ForgeWithImagePipeline calls the user's configured BYOK image-generation model
+// to synthesize 1x4 Chibi pixel sprite sheet(s), then pipes them directly through
+// Nyxo's deterministic PNG auto-slicer, saliency-preserving quantizer, sandbox
+// validator, and Ed25519 creator signature stamper.
+func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*ForgeResult, error) {
+	prompt := strings.TrimSpace(opts.Prompt)
+	if prompt == "" {
+		return nil, fmt.Errorf("prompt cannot be empty")
+	}
+	cfg := opts.Config
+	cfg.Normalize()
+
+	pxW, pxH := opts.PixelWidth, opts.PixelHeight
+	if pxW <= 0 || pxH <= 0 {
+		pxW, pxH = 32, 32
+	}
+	if pxW > 32 {
+		pxW = 32
+	}
+	if pxH > 32 {
+		pxH = 32
+	}
+	if pxH%2 != 0 {
+		pxH++
+	}
+
+	stripFrames := opts.StripFrames
+	if stripFrames != 1 && stripFrames != 4 {
+		stripFrames = 4
+	}
+	stages := opts.Stages
+	if stages < 1 {
+		stages = 1
+	}
+	if stages > 3 {
+		stages = 3
+	}
+	maxColors := opts.MaxColors
+	if maxColors <= 0 || maxColors > 26 {
+		maxColors = 16
+	}
+
+	elem := strings.ToLower(strings.TrimSpace(opts.Element))
+	if elem == "" {
+		elem = inferElementFromPrompt(prompt)
+	}
+	loco := strings.ToLower(strings.TrimSpace(opts.Locomotion))
+	if loco == "" {
+		loco = inferLocomotionFromPrompt(prompt)
+	}
+	slug := normalizeSlug(opts.Slug)
+	if slug == "" {
+		slug = deriveSlugFromPrompt(prompt, elem)
+	}
+	displayName := strings.TrimSpace(opts.DisplayName)
+	if displayName == "" {
+		displayName = deriveDisplayNameFromPrompt(prompt, slug)
+	}
+	desc := strings.TrimSpace(opts.Description)
+	if desc == "" {
+		desc = prompt
+		if len([]rune(desc)) > 90 {
+			desc = string([]rune(desc)[:89]) + "…"
+		}
+	}
+
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 120 * time.Second}
+	}
+
+	imgProv := cfg.EffectiveImageProvider()
+	imgModel := cfg.EffectiveImageModel()
+
+	tmpDir, err := os.MkdirTemp("", "nyxo-forge-img-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp sheet dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	stageInputs := make([]PNGImportStageInput, 0, stages)
+	stageTitles := []string{displayName, displayName + "·进阶", displayName + "·究极"}
+	stageNames := []string{displayName, displayName + " II", displayName + " III"}
+	stageMinLevels := []int{1, 10, 25}
+
+	for s := 1; s <= stages; s++ {
+		if opts.OnProgress != nil {
+			opts.OnProgress(fmt.Sprintf("调用 %s / %s 生成 Stage %d/%d %d 帧像素精灵表...", imgProv, imgModel, s, stages, stripFrames))
+		}
+		sheetPrompt := BuildChibiSpriteSheetPrompt(prompt, elem, loco, s, stages, stripFrames)
+		imgBytes, ext, gerr := GenerateSpriteSheetBytes(ctx, cfg, sheetPrompt, client)
+		if gerr != nil {
+			return nil, fmt.Errorf("generate stage %d sprite sheet: %w", s, gerr)
+		}
+		if ext == "" {
+			ext = ".png"
+		}
+		tmpFile := filepath.Join(tmpDir, fmt.Sprintf("%s_stage%d%s", slug, s, ext))
+		if err := os.WriteFile(tmpFile, imgBytes, 0600); err != nil {
+			return nil, fmt.Errorf("write temp sheet: %w", err)
+		}
+
+		if strings.TrimSpace(opts.SaveSheetPath) != "" {
+			saveDst := strings.TrimSpace(opts.SaveSheetPath)
+			if stages > 1 {
+				baseExt := filepath.Ext(saveDst)
+				if baseExt == "" {
+					baseExt = ext
+				}
+				saveDst = strings.TrimSuffix(saveDst, filepath.Ext(saveDst)) + fmt.Sprintf("_s%d%s", s, baseExt)
+			}
+			if dir := filepath.Dir(saveDst); dir != "" && dir != "." {
+				_ = os.MkdirAll(dir, 0755)
+			}
+			_ = os.WriteFile(saveDst, imgBytes, 0644)
+		}
+
+		stageInputs = append(stageInputs, PNGImportStageInput{
+			Stage:      s,
+			ImagePath:  tmpFile,
+			Name:       stageNames[s-1],
+			Title:      stageTitles[s-1],
+			MinLevel:   stageMinLevels[s-1],
+			Locomotion: loco,
+		})
+	}
+
+	if opts.OnProgress != nil {
+		opts.OnProgress(fmt.Sprintf("自动切片 %d 帧 → 对齐头脚基准 → 眼神保真量化 (%dx%d px)...", stripFrames, pxW, pxH))
+	}
+
+	th, err := ImportFromPNG(PNGImportOptions{
+		Slug:          slug,
+		DisplayName:   displayName,
+		Description:   desc,
+		Element:       elem,
+		Locomotion:    loco,
+		Kind:          opts.Kind,
+		Starter:       opts.Starter,
+		PixelWidth:    pxW,
+		PixelHeight:   pxH,
+		MaxColors:     maxColors,
+		BGMode:        "auto",
+		StripFrames:   stripFrames,
+		Stages:        stageInputs,
+		Identity:      opts.Identity,
+		CreatorHandle: cfg.CreatorHandle,
+		CreatorTag:    cfg.CreatorTag,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("slice & quantize generated sprite sheet: %w", err)
+	}
+
+	// Stamp accurate image-pipeline provenance & refresh Ed25519 signature.
+	if opts.Identity != nil {
+		forgedWith := fmt.Sprintf("image:%s/%s", imgProv, imgModel)
+		if err := StampTheme(th, opts.Identity, cfg.CreatorHandle, cfg.CreatorTag, forgedWith, time.Now()); err != nil {
+			return nil, fmt.Errorf("sign forged image pack: %w", err)
+		}
+	}
+
+	return &ForgeResult{
+		Theme:    th,
+		Attempts: 1,
+	}, nil
+}
+
+// GenerateSpriteSheetBytes invokes the configured BYOK image generation API
+// (Gemini generateContent / Imagen :predict / OpenAI images/generations / OpenRouter)
+// and returns raw decoded PNG/JPEG image bytes + extension.
+func GenerateSpriteSheetBytes(ctx context.Context, cfg ForgeConfig, prompt string, client *http.Client) ([]byte, string, error) {
+	cfg.Normalize()
+	if client == nil {
+		client = &http.Client{Timeout: 120 * time.Second}
+	}
+	apiKey, _, err := cfg.ResolveImageAPIKey()
+	if err != nil {
+		return nil, "", err
+	}
+	prov := cfg.EffectiveImageProvider()
+	baseURL := cfg.EffectiveImageBaseURL()
+	model := cfg.EffectiveImageModel()
+
+	switch prov {
+	case ProviderGemini:
+		if strings.HasPrefix(strings.ToLower(model), "imagen-") {
+			return callGeminiImagenPredict(ctx, client, baseURL, model, apiKey, prompt)
+		}
+		return callGeminiImageGenerateContent(ctx, client, baseURL, model, apiKey, prompt)
+	case ProviderOpenRouter:
+		return callOpenRouterImageAPI(ctx, client, baseURL, model, apiKey, prompt)
+	default:
+		return callOpenAIImageGenerations(ctx, client, baseURL, model, apiKey, prompt)
+	}
+}
+
+func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, baseURL, model, apiKey, prompt string) ([]byte, string, error) {
+	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", strings.TrimRight(baseURL, "/"), model, apiKey)
+	payload := map[string]interface{}{
+		"contents": []map[string]interface{}{
+			{
+				"role": "user",
+				"parts": []map[string]string{
+					{"text": prompt},
+				},
+			},
+		},
+		"generationConfig": map[string]interface{}{
+			"responseModalities": []string{"IMAGE"},
+		},
+	}
+	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, nil, payload)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var parsed struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					InlineData *struct {
+						MimeType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
+					InlineDataSnake *struct {
+						MimeType string `json:"mime_type"`
+						Data     string `json:"data"`
+					} `json:"inline_data"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return nil, "", fmt.Errorf("parse gemini image response: %w", err)
+	}
+	for _, cand := range parsed.Candidates {
+		for _, part := range cand.Content.Parts {
+			if part.InlineData != nil && strings.TrimSpace(part.InlineData.Data) != "" {
+				raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(part.InlineData.Data))
+				if derr != nil {
+					return nil, "", fmt.Errorf("decode gemini inlineData: %w", derr)
+				}
+				return raw, extForMime(part.InlineData.MimeType), nil
+			}
+			if part.InlineDataSnake != nil && strings.TrimSpace(part.InlineDataSnake.Data) != "" {
+				raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(part.InlineDataSnake.Data))
+				if derr != nil {
+					return nil, "", fmt.Errorf("decode gemini inline_data: %w", derr)
+				}
+				return raw, extForMime(part.InlineDataSnake.MimeType), nil
+			}
+		}
+	}
+	return nil, "", fmt.Errorf("gemini image response contained no inline image payload (try model gemini-2.5-flash-image or imagen-3.0-generate-002)")
+}
+
+func callGeminiImagenPredict(ctx context.Context, client *http.Client, baseURL, model, apiKey, prompt string) ([]byte, string, error) {
+	endpoint := fmt.Sprintf("%s/models/%s:predict?key=%s", strings.TrimRight(baseURL, "/"), model, apiKey)
+	payload := map[string]interface{}{
+		"instances": []map[string]string{
+			{"prompt": prompt},
+		},
+		"parameters": map[string]interface{}{
+			"sampleCount": 1,
+			"aspectRatio": "16:9",
+		},
+	}
+	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, nil, payload)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var parsed struct {
+		Predictions []struct {
+			BytesBase64Encoded string `json:"bytesBase64Encoded"`
+			MimeType           string `json:"mimeType"`
+		} `json:"predictions"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return nil, "", fmt.Errorf("parse imagen response: %w", err)
+	}
+	if len(parsed.Predictions) == 0 || strings.TrimSpace(parsed.Predictions[0].BytesBase64Encoded) == "" {
+		return nil, "", fmt.Errorf("imagen response returned empty predictions")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(parsed.Predictions[0].BytesBase64Encoded))
+	if err != nil {
+		return nil, "", fmt.Errorf("decode imagen base64: %w", err)
+	}
+	return raw, extForMime(parsed.Predictions[0].MimeType), nil
+}
+
+func callOpenAIImageGenerations(ctx context.Context, client *http.Client, baseURL, model, apiKey, prompt string) ([]byte, string, error) {
+	endpoint := strings.TrimRight(baseURL, "/") + "/images/generations"
+	size := "1536x1024"
+	if strings.Contains(strings.ToLower(model), "dall-e-3") {
+		size = "1792x1024"
+	} else if strings.Contains(strings.ToLower(model), "dall-e-2") {
+		size = "1024x1024"
+	}
+	payload := map[string]interface{}{
+		"model":  model,
+		"prompt": prompt,
+		"n":      1,
+		"size":   size,
+	}
+	if !strings.HasPrefix(strings.ToLower(model), "gpt-image-") {
+		payload["response_format"] = "b64_json"
+	}
+	headers := map[string]string{}
+	if apiKey != "" {
+		headers["Authorization"] = "Bearer " + apiKey
+	}
+	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var parsed struct {
+		Data []struct {
+			B64JSON string `json:"b64_json"`
+			URL     string `json:"url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return nil, "", fmt.Errorf("parse openai image response: %w", err)
+	}
+	if len(parsed.Data) == 0 {
+		return nil, "", fmt.Errorf("openai image response returned empty data array")
+	}
+	if b64 := strings.TrimSpace(parsed.Data[0].B64JSON); b64 != "" {
+		raw, derr := base64.StdEncoding.DecodeString(b64)
+		if derr != nil {
+			return nil, "", fmt.Errorf("decode openai b64_json: %w", derr)
+		}
+		return raw, detectImageExt(raw), nil
+	}
+	if imgURL := strings.TrimSpace(parsed.Data[0].URL); imgURL != "" {
+		return fetchImageURLOrDataURI(ctx, client, imgURL)
+	}
+	return nil, "", fmt.Errorf("openai image response contained neither b64_json nor url")
+}
+
+func callOpenRouterImageAPI(ctx context.Context, client *http.Client, baseURL, model, apiKey, prompt string) ([]byte, string, error) {
+	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
+	payload := map[string]interface{}{
+		"model":      model,
+		"modalities": []string{"image", "text"},
+		"messages": []map[string]string{
+			{"role": "user", "content": prompt},
+		},
+	}
+	headers := map[string]string{
+		"Authorization": "Bearer " + apiKey,
+		"HTTP-Referer":  "https://github.com/1vk3y/nyxo",
+		"X-Title":       "Nyxo Forge",
+	}
+	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Images []struct {
+					ImageURL struct {
+						URL string `json:"url"`
+					} `json:"image_url"`
+					URL string `json:"url"`
+				} `json:"images"`
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return nil, "", fmt.Errorf("parse openrouter image response: %w", err)
+	}
+	for _, ch := range parsed.Choices {
+		for _, img := range ch.Message.Images {
+			u := strings.TrimSpace(img.ImageURL.URL)
+			if u == "" {
+				u = strings.TrimSpace(img.URL)
+			}
+			if u != "" {
+				return fetchImageURLOrDataURI(ctx, client, u)
+			}
+		}
+		// Fallback: structured content parts containing image_url
+		var parts []struct {
+			Type     string `json:"type"`
+			ImageURL *struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+		}
+		if json.Unmarshal(ch.Message.Content, &parts) == nil {
+			for _, part := range parts {
+				if part.ImageURL != nil && strings.TrimSpace(part.ImageURL.URL) != "" {
+					return fetchImageURLOrDataURI(ctx, client, part.ImageURL.URL)
+				}
+			}
+		}
+	}
+	return nil, "", fmt.Errorf("openrouter response contained no generated image")
+}
+
+func postJSONAndRead(ctx context.Context, client *http.Client, endpoint string, headers map[string]string, payload interface{}) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxImageAPIResponseBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > 320 {
+			snippet = snippet[:320] + "…"
+		}
+		return nil, fmt.Errorf("image API HTTP %d: %s", resp.StatusCode, snippet)
+	}
+	return body, nil
+}
+
+func fetchImageURLOrDataURI(ctx context.Context, client *http.Client, rawURL string) ([]byte, string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if strings.HasPrefix(trimmed, "data:") {
+		comma := strings.IndexByte(trimmed, ',')
+		if comma < 0 {
+			return nil, "", fmt.Errorf("malformed data URI in image response")
+		}
+		meta := trimmed[5:comma]
+		b64 := strings.TrimSpace(trimmed[comma+1:])
+		decoded, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return nil, "", fmt.Errorf("decode image data URI: %w", err)
+		}
+		mime := strings.SplitN(meta, ";", 2)[0]
+		ext := extForMime(mime)
+		if ext == "" {
+			ext = detectImageExt(decoded)
+		}
+		return decoded, ext, nil
+	}
+
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+		return nil, "", fmt.Errorf("unsupported image URL scheme")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimmed, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("download generated image HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRawImageDownloadBytes))
+	if err != nil {
+		return nil, "", err
+	}
+	ext := extForMime(resp.Header.Get("Content-Type"))
+	if ext == "" {
+		ext = detectImageExt(data)
+	}
+	return data, ext, nil
+}
+
+func extForMime(mime string) string {
+	m := strings.ToLower(strings.TrimSpace(mime))
+	switch {
+	case strings.Contains(m, "jpeg"), strings.Contains(m, "jpg"):
+		return ".jpg"
+	case strings.Contains(m, "png"):
+		return ".png"
+	default:
+		return ""
+	}
+}
+
+func detectImageExt(data []byte) string {
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return ".jpg"
+	}
+	return ".png"
+}
+
+func inferElementFromPrompt(prompt string) string {
+	p := strings.ToLower(prompt)
+	switch {
+	case strings.Contains(p, "火"), strings.Contains(p, "焰"), strings.Contains(p, "炎"), strings.Contains(p, "flame"), strings.Contains(p, "fire"), strings.Contains(p, "phoenix"):
+		return "flame"
+	case strings.Contains(p, "水"), strings.Contains(p, "海"), strings.Contains(p, "鱼"), strings.Contains(p, "鲸"), strings.Contains(p, "蝾螈"), strings.Contains(p, "水母"), strings.Contains(p, "aqua"), strings.Contains(p, "water"), strings.Contains(p, "axolotl"), strings.Contains(p, "jellyfish"):
+		return "aqua"
+	case strings.Contains(p, "草"), strings.Contains(p, "叶"), strings.Contains(p, "花"), strings.Contains(p, "森"), strings.Contains(p, "莲"), strings.Contains(p, "仙人掌"), strings.Contains(p, "grass"), strings.Contains(p, "leaf"), strings.Contains(p, "plant"):
+		return "grass"
+	case strings.Contains(p, "电"), strings.Contains(p, "雷"), strings.Contains(p, "volt"), strings.Contains(p, "spark"), strings.Contains(p, "thunder"):
+		return "volt"
+	case strings.Contains(p, "机"), strings.Contains(p, "赛博"), strings.Contains(p, "芯片"), strings.Contains(p, "cyber"), strings.Contains(p, "mecha"), strings.Contains(p, "robot"):
+		return "cyber"
+	case strings.Contains(p, "幽"), strings.Contains(p, "暗"), strings.Contains(p, "影"), strings.Contains(p, "鬼"), strings.Contains(p, "shadow"), strings.Contains(p, "ghost"), strings.Contains(p, "phantom"):
+		return "shadow"
+	case strings.Contains(p, "光"), strings.Contains(p, "圣"), strings.Contains(p, "light"), strings.Contains(p, "angel"), strings.Contains(p, "prism"):
+		return "light"
+	default:
+		return "cosmic"
+	}
+}
+
+func inferLocomotionFromPrompt(prompt string) string {
+	p := strings.ToLower(prompt)
+	switch {
+	case strings.Contains(p, "鸟"), strings.Contains(p, "鹤"), strings.Contains(p, "蝶"), strings.Contains(p, "蜂"), strings.Contains(p, "翼"), strings.Contains(p, "飞"), strings.Contains(p, "鹰"), strings.Contains(p, "bird"), strings.Contains(p, "crane"), strings.Contains(p, "butterfly"), strings.Contains(p, "fly"), strings.Contains(p, "wing"):
+		return "flier"
+	case strings.Contains(p, "鱼"), strings.Contains(p, "鲸"), strings.Contains(p, "海"), strings.Contains(p, "水母"), strings.Contains(p, "蝾螈"), strings.Contains(p, "莲"), strings.Contains(p, "swim"), strings.Contains(p, "fish"), strings.Contains(p, "axolotl"), strings.Contains(p, "jellyfish"):
+		return "swimmer"
+	case strings.Contains(p, "幽灵"), strings.Contains(p, "鬼"), strings.Contains(p, "瞬移"), strings.Contains(p, "数据"), strings.Contains(p, "ghost"), strings.Contains(p, "phantom"), strings.Contains(p, "glitch"):
+		return "phaser"
+	case strings.Contains(p, "盆栽"), strings.Contains(p, "仙人掌"), strings.Contains(p, "捕蝇草"), strings.Contains(p, "扎根"), strings.Contains(p, "cactus"), strings.Contains(p, "bonsai"), strings.Contains(p, "rooted"):
+		return "rooted"
+	default:
+		return "walker"
+	}
+}
+
+func deriveSlugFromPrompt(prompt, elem string) string {
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range strings.ToLower(prompt) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+		} else if !lastUnderscore && b.Len() > 0 {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+		if b.Len() >= 20 {
+			break
+		}
+	}
+	s := strings.Trim(b.String(), "_")
+	if len(s) >= 3 {
+		return normalizeSlug(s)
+	}
+	// Pure non-ASCII prompt (e.g. Chinese): build deterministic readable slug
+	var sum uint32 = 2166136261
+	for _, b := range []byte(prompt) {
+		sum ^= uint32(b)
+		sum *= 16777619
+	}
+	prefix := elem
+	if prefix == "" {
+		prefix = "nyxo"
+	}
+	return normalizeSlug(fmt.Sprintf("%s_%04x", prefix, sum&0xFFFF))
+}
+
+func deriveDisplayNameFromPrompt(prompt, slug string) string {
+	trimmed := strings.TrimSpace(prompt)
+	runes := []rune(trimmed)
+	if len(runes) == 0 {
+		return slug
+	}
+	if len(runes) <= 12 {
+		return trimmed
+	}
+	return string(runes[:12])
+}

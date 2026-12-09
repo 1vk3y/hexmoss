@@ -486,11 +486,11 @@ final class PixelCanvasView: NSView {
                     : NSColor(srgbRed: 1.0, green: 0.94, blue: 0.65, alpha: 0.95).cgColor
                 ctx.setShadow(offset: .zero, blur: 10.0, color: glowColor)
             } else if pokeReaction == .tantrum && !showCommandQuestionMark {
-                // Fiery red-orange angry flush around the puffed-up body during a Feisty tantrum!
+                // Subtle warm coral edge rim (toned down cleanly — no harsh oversized red halo)
                 ctx.setShadow(
-                    offset: .zero,
-                    blur: 9.0,
-                    color: NSColor(srgbRed: 1.00, green: 0.24, blue: 0.26, alpha: 0.90).cgColor
+                    offset: CGSize(width: 0, height: 1),
+                    blur: 4.5,
+                    color: NSColor(srgbRed: 0.98, green: 0.36, blue: 0.38, alpha: 0.45).cgColor
                 )
             } else {
                 ctx.setShadow(
@@ -898,31 +898,29 @@ final class PixelCanvasView: NSView {
         ctx.setShouldAntialias(false)
 
         let cx = originX + spriteW * 0.5
-        let cy = originY + spriteH * 0.50
-        let rx = spriteW * 0.44
-        let ry = spriteH * 0.42
-        let pulse = CGFloat(0.80 + 0.30 * abs(sin(phase * 24.0)))
+        let cy = originY + spriteH * 0.48
+        let rx = spriteW * 0.46
+        let ry = spriteH * 0.44
+        let pulse = CGFloat(0.75 + 0.25 * abs(sin(phase * 14.0)))
 
-        let spikeOuter = NSColor(srgbRed: 1.00, green: 0.28, blue: 0.32, alpha: 0.96).cgColor
-        let spikeCore = NSColor(srgbRed: 1.00, green: 0.88, blue: 0.32, alpha: 0.98).cgColor
-        let spikeTip = NSColor(srgbRed: 0.99, green: 0.99, blue: 1.00, alpha: 1.00).cgColor
+        let spikeOuter = NSColor(srgbRed: 1.00, green: 0.42, blue: 0.44, alpha: 0.78).cgColor
+        let spikeTip = NSColor(srgbRed: 1.00, green: 0.88, blue: 0.42, alpha: 0.85).cgColor
 
-        // 12 bold jagged pixel fur/fury spikes bursting outward around ears, cheeks, sides & tail
-        let spikeCount = 12
-        for i in 0..<spikeCount {
-            let angle = (Double(i) / Double(spikeCount)) * Double.pi * 2.0 + sin(phase * 18.0) * 0.12
-            if sin(angle) > 0.68 { continue }
+        // 6 petite, crisp pixel bristle ticks near ears & cheeks (expressive without visual clutter)
+        let angles: [Double] = [-2.55, -2.05, -1.09, -0.59, -3.02, -0.12]
+        for (idx, baseAngle) in angles.enumerated() {
+            let angle = baseAngle + sin(phase * 10.0 + Double(idx)) * 0.06
             let cosA = CGFloat(cos(angle))
             let sinA = CGFloat(sin(angle))
-            let spikeLen: CGFloat = (i % 2 == 0 ? 15.0 : 10.0) * pulse
-            for step in 0..<4 {
-                let frac = CGFloat(step) / 3.0
-                let distX = rx + 2.0 + spikeLen * frac
+            let spikeLen: CGFloat = (idx < 4 ? 7.0 : 5.5) * pulse
+            for step in 0..<2 {
+                let frac = CGFloat(step)
+                let distX = rx + 1.5 + spikeLen * frac
                 let distY = ry + 1.0 + spikeLen * frac
-                let pxSize: CGFloat = (step == 0) ? 5.0 : ((step == 1) ? 4.0 : ((step == 2) ? 3.0 : 2.0))
+                let pxSize: CGFloat = (step == 0) ? 3.0 : 2.0
                 let sx = floor(cx + cosA * distX - pxSize * 0.5)
                 let sy = floor(cy + sinA * distY - pxSize * 0.5)
-                ctx.setFillColor(step <= 1 ? spikeOuter : (step == 2 ? spikeCore : spikeTip))
+                ctx.setFillColor(step == 0 ? spikeOuter : spikeTip)
                 ctx.fill(CGRect(x: sx, y: sy, width: pxSize, height: pxSize))
             }
         }

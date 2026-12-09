@@ -47,21 +47,21 @@ func runForgeCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func printForgeUsage(w io.Writer) {
-	fmt.Fprintf(w, `nyxo forge — 霓索创意工坊 (PNG 图像转包 · BYOK AI 造兽 · 创作者蛋池)
+	fmt.Fprintf(w, `nyxo forge — 霓索创意工坊 (PNG 4帧切图 · BYOK 生图直连流水线 · 创作者蛋池)
 
 Usage:
-  nyxo forge config [flags]                 查看/配置 BYOK AI 插槽与创作者专属标签
-  nyxo forge --from-png <img.png> [flags]   从任意 PNG/JPEG（或横向帧条）转换 24x24 / 32x32 像素物种包
-  nyxo forge "<创意描述>" [flags]           调用自有 AI API-KEY + 自动校验修复 Harness 一键造兽
+  nyxo forge config [flags]                 查看/配置 BYOK 生图/文本插槽与创作者专属标签
+  nyxo forge --from-png <img.png> [flags]   从任意 PNG/JPEG（或横向 4 帧精灵表）转换 24x24 / 32x32 物种包
+  nyxo forge "<创意描述>" [flags]           调用自有生图 API 生成 1x4 精灵表并自动切片铸造（--mode image|text）
   nyxo forge validate <pack.json>           运行沙箱、对比度与 Ed25519 基因签名校验
   nyxo forge register <pack.json> [--equip] 登记物种包至个人图鉴 (~/.config/nyxo/packs)
   nyxo forge pool-export [flags]            导出标准社区蛋池索引 (pool-index.json)
   nyxo forge pool-sync <url-or-file>        同步社区共享蛋池物种包（自动校验 SHA-256 与沙箱）
 
 Examples:
-  nyxo forge config --provider openai --model gpt-4o-mini --handle @1vk3y --tag CyberLab
-  nyxo forge --from-png crane.png --name cyber_crane --title "霓虹纸鹤" --element cyber --locomotion flier --size 32x32 --register --equip
-  nyxo forge "一只折纸风格的赛博机械千纸鹤" --element cyber --locomotion flier --size 24x24 --register
+  nyxo forge config --image-provider gemini --image-model gemini-2.5-flash-image --handle @1vk3y --tag CyberLab
+  nyxo forge "一只背着发光星云壳的水晶寄居蟹" --mode image --element aqua --locomotion swimmer --register --equip
+  nyxo forge --from-png crane_sheet.png --frames 4 --name cyber_crane --title "霓虹纸鹤" --element cyber --locomotion flier --size 32x32 --register --equip
   nyxo forge validate ./cyber_crane.json
   nyxo forge pool-export --out ./pool-index.json
 `)
@@ -72,29 +72,41 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var (
-		cfgPath      string
-		keyPath      string
-		provider     string
-		model        string
-		baseURL      string
-		apiKeyEnv    string
-		handle       string
-		tag          string
-		defaultSize  string
-		saveKeychain bool
+		cfgPath        string
+		keyPath        string
+		provider       string
+		model          string
+		baseURL        string
+		apiKeyEnv      string
+		defaultMode    string
+		imageProvider  string
+		imageModel     string
+		imageBaseURL   string
+		imageAPIKeyEnv string
+		handle         string
+		tag            string
+		defaultSize    string
+		saveKeychain   bool
+		asJSON         bool
 	)
 	fs.StringVar(&cfgPath, "config", forge.DefaultForgeConfigPath(), "Forge config JSON path")
 	fs.StringVar(&keyPath, "key", forge.DefaultIdentityKeyPath(), "Creator Ed25519 key path")
-	fs.StringVar(&provider, "provider", "", "BYOK provider: openai | anthropic | gemini | openrouter | deepseek | ollama | custom")
-	fs.StringVar(&model, "model", "", "Model ID (e.g. gpt-4o-mini, claude-sonnet-4-20250514, gemini-2.5-flash)")
-	fs.StringVar(&baseURL, "base-url", "", "Custom API base URL override")
-	fs.StringVar(&apiKeyEnv, "api-key-env", "", "Environment variable name holding your API key")
+	fs.StringVar(&provider, "provider", "", "BYOK text provider: openai | anthropic | gemini | openrouter | deepseek | ollama | custom")
+	fs.StringVar(&model, "model", "", "Text model ID (e.g. gpt-4o-mini, claude-sonnet-4-20250514, gemini-2.5-flash)")
+	fs.StringVar(&baseURL, "base-url", "", "Custom text API base URL override")
+	fs.StringVar(&apiKeyEnv, "api-key-env", "", "Environment variable name holding your text API key")
+	fs.StringVar(&defaultMode, "mode", "", "Default prompt forge mode: auto | image | text")
+	fs.StringVar(&imageProvider, "image-provider", "", "BYOK image-sheet provider: gemini | openai | openrouter | custom")
+	fs.StringVar(&imageModel, "image-model", "", "Image model ID (e.g. gemini-2.5-flash-image, imagen-3.0-generate-002, gpt-image-1)")
+	fs.StringVar(&imageBaseURL, "image-base-url", "", "Custom image API base URL override (e.g. Flux/ComfyUI OpenAI gateway)")
+	fs.StringVar(&imageAPIKeyEnv, "image-api-key-env", "", "Optional separate env var holding your image API key")
 	fs.StringVar(&handle, "handle", "", "Creator handle (e.g. @1vk3y)")
 	fs.StringVar(&tag, "tag", "", "Personal creator badge/tagline (<= 24 chars)")
-	fs.StringVar(&defaultSize, "size", "", "Default canvas size: 24x24 | 32x32 | 22x16")
+	fs.StringVar(&defaultSize, "size", "", "Default canvas size: 32x32 | 24x24 | 22x16")
 	fs.BoolVar(&saveKeychain, "save-keychain", false, "Prompt for API key and store securely in macOS Keychain")
+	fs.BoolVar(&asJSON, "json", false, "Output forge config status as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
@@ -124,6 +136,26 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		cfg.APIKeyEnv = apiKeyEnv
 		mutated = true
 	}
+	if strings.TrimSpace(defaultMode) != "" {
+		cfg.DefaultMode = defaultMode
+		mutated = true
+	}
+	if strings.TrimSpace(imageProvider) != "" {
+		cfg.ImageProvider = imageProvider
+		mutated = true
+	}
+	if strings.TrimSpace(imageModel) != "" {
+		cfg.ImageModel = imageModel
+		mutated = true
+	}
+	if strings.TrimSpace(imageBaseURL) != "" {
+		cfg.ImageBaseURL = imageBaseURL
+		mutated = true
+	}
+	if strings.TrimSpace(imageAPIKeyEnv) != "" {
+		cfg.ImageAPIKeyEnv = imageAPIKeyEnv
+		mutated = true
+	}
 	if strings.TrimSpace(handle) != "" {
 		cfg.CreatorHandle = handle
 		mutated = true
@@ -140,7 +172,11 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	cfg.Normalize()
 
 	if saveKeychain {
-		fmt.Fprintf(stdout, "请输入 %s API Key（将安全存入 macOS 钥匙串，不写入任何明文文件）：", cfg.Provider)
+		kcTarget := cfg.Provider
+		if strings.TrimSpace(imageProvider) != "" {
+			kcTarget = "image:" + cfg.EffectiveImageProvider()
+		}
+		fmt.Fprintf(stdout, "请输入 %s API Key（将安全存入 macOS 钥匙串，不写入任何明文文件）：", kcTarget)
 		reader := bufio.NewReader(os.Stdin)
 		secret, rerr := reader.ReadString('\n')
 		if rerr != nil && len(secret) == 0 {
@@ -152,13 +188,13 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: empty API key\n")
 			return 2
 		}
-		if err := forge.SaveKeychainSecret(cfg.Provider, secret); err != nil {
+		if err := forge.SaveKeychainSecret(kcTarget, secret); err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
 		cfg.UseKeychain = true
 		mutated = true
-		fmt.Fprintf(stdout, "✓ 已写入 macOS Keychain (%s / %s)\n", forge.KeychainServiceName, cfg.Provider)
+		fmt.Fprintf(stdout, "✓ 已写入 macOS Keychain (%s / %s)\n", forge.KeychainServiceName, kcTarget)
 	}
 
 	id, err := forge.EnsureCreatorIdentity(keyPath)
@@ -174,6 +210,35 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if asJSON {
+		_, keySrc, kerr := cfg.ResolveAPIKey()
+		_, imgKeySrc, ikerr := cfg.ResolveImageAPIKey()
+		outObj := map[string]interface{}{
+			"config_path":         cfgPath,
+			"provider":            cfg.Provider,
+			"model":               cfg.EffectiveModel(),
+			"base_url":            cfg.EffectiveBaseURL(),
+			"api_key_env":         cfg.EffectiveAPIKeyEnv(),
+			"api_key_ready":       kerr == nil,
+			"api_key_source":      keySrc,
+			"default_mode":        cfg.DefaultMode,
+			"image_provider":      cfg.EffectiveImageProvider(),
+			"image_model":         cfg.EffectiveImageModel(),
+			"image_base_url":      cfg.EffectiveImageBaseURL(),
+			"image_api_key_env":   cfg.EffectiveImageAPIKeyEnv(),
+			"image_api_key_ready": ikerr == nil,
+			"image_key_source":    imgKeySrc,
+			"default_size":        cfg.DefaultSize,
+			"creator_handle":      cfg.CreatorHandle,
+			"creator_tag":         cfg.CreatorTag,
+			"pubkey_short":        id.PubKeyShort,
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(outObj)
+		return 0
+	}
+
 	r := newUIRenderer(stdout)
 	fmt.Fprintln(stdout, renderBrandHeader(r, "创意工坊配置 / Forge BYOK & Creator ID"))
 	fmt.Fprintln(stdout)
@@ -181,6 +246,10 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	keyStatus := "未检测到 (请设置环境变量 " + cfg.EffectiveAPIKeyEnv() + " 或 --save-keychain)"
 	if _, src, kerr := cfg.ResolveAPIKey(); kerr == nil {
 		keyStatus = "✓ 已就绪 (" + src + ")"
+	}
+	imgKeyStatus := "未检测到 (请设置环境变量 " + cfg.EffectiveImageAPIKeyEnv() + " 或 --image-provider ... --save-keychain)"
+	if _, src, ikerr := cfg.ResolveImageAPIKey(); ikerr == nil {
+		imgKeyStatus = "✓ 已就绪 (" + src + ")"
 	}
 	handleShow := cfg.CreatorHandle
 	if handleShow == "" {
@@ -197,9 +266,11 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 
 	lines := []string{
 		dim.Render("配置文件 Config    ") + val.Render(cfgPath),
-		dim.Render("AI 服务 Provider   ") + accent.Render(cfg.Provider) + dim.Render("  ·  ") + val.Render(cfg.EffectiveModel()),
-		dim.Render("接口地址 Base URL  ") + val.Render(cfg.EffectiveBaseURL()),
-		dim.Render("密钥状态 API Key   ") + val.Render(keyStatus),
+		dim.Render("造兽模式 Mode      ") + accent.Render(cfg.DefaultMode) + dim.Render("  (推荐 image: 生图 4 帧直连切图)"),
+		dim.Render("生图管线 Image API ") + accent.Render(cfg.EffectiveImageProvider()) + dim.Render("  ·  ") + val.Render(cfg.EffectiveImageModel()),
+		dim.Render("生图密钥 Image Key ") + val.Render(imgKeyStatus),
+		dim.Render("文本模型 Text API  ") + accent.Render(cfg.Provider) + dim.Render("  ·  ") + val.Render(cfg.EffectiveModel()),
+		dim.Render("文本密钥 Text Key  ") + val.Render(keyStatus),
 		dim.Render("默认画幅 Canvas    ") + val.Render(cfg.DefaultSize+" px (支持最高 32x32)"),
 		"",
 		dim.Render("创作者署名 Handle  ") + accent.Render(handleShow),
@@ -220,27 +291,32 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var (
-		cfgPath      string
-		keyPath      string
-		packsDir     string
-		fromPNG      string
-		stage2PNG    string
-		stage3PNG    string
-		stripFrames  int
-		bgMode       string
-		slug         string
-		displayName  string
-		description  string
-		element      string
-		locomotion   string
-		sizeStr      string
-		stages       int
-		maxColors    int
-		outPath      string
-		registerFlag bool
-		equipFlag    bool
-		starterFlag  bool
-		kindFlag     string
+		cfgPath       string
+		keyPath       string
+		packsDir      string
+		fromPNG       string
+		stage2PNG     string
+		stage3PNG     string
+		stripFrames   int
+		bgMode        string
+		modeFlag      string
+		imageProvider string
+		imageModel    string
+		imageBaseURL  string
+		saveSheetPath string
+		slug          string
+		displayName   string
+		description   string
+		element       string
+		locomotion    string
+		sizeStr       string
+		stages        int
+		maxColors     int
+		outPath       string
+		registerFlag  bool
+		equipFlag     bool
+		starterFlag   bool
+		kindFlag      string
 	)
 	fs.StringVar(&cfgPath, "config", forge.DefaultForgeConfigPath(), "Forge config JSON path")
 	fs.StringVar(&keyPath, "key", forge.DefaultIdentityKeyPath(), "Creator Ed25519 key path")
@@ -248,17 +324,22 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&fromPNG, "from-png", "", "Import stage 1 sprite from a local PNG/JPEG image")
 	fs.StringVar(&stage2PNG, "stage2", "", "Optional stage 2 PNG/JPEG image (used with --from-png)")
 	fs.StringVar(&stage3PNG, "stage3", "", "Optional stage 3 PNG/JPEG image (used with --from-png)")
-	fs.IntVar(&stripFrames, "strip-frames", 1, "Horizontal sprite-sheet frame count per PNG (1 = static image; 4 = 4-frame animated strip)")
-	fs.IntVar(&stripFrames, "frames", 1, "Alias for --strip-frames")
+	fs.IntVar(&stripFrames, "strip-frames", 0, "Horizontal sprite-sheet frame count per PNG (1 = static; 4 = 4-frame strip; default 1 for --from-png, 4 for --mode image)")
+	fs.IntVar(&stripFrames, "frames", 0, "Alias for --strip-frames")
 	fs.StringVar(&bgMode, "bg", "auto", "Background removal for --from-png: auto | transparent | #RRGGBB")
+	fs.StringVar(&modeFlag, "mode", "", "AI prompt forge mode: auto | image (1x4 Chibi sheet -> PNG slicer) | text (LLM JSON grid)")
+	fs.StringVar(&imageProvider, "image-provider", "", "Override BYOK image provider: gemini | openai | openrouter | custom")
+	fs.StringVar(&imageModel, "image-model", "", "Override BYOK image model ID")
+	fs.StringVar(&imageBaseURL, "image-base-url", "", "Override BYOK image API base URL")
+	fs.StringVar(&saveSheetPath, "save-sheet", "", "Optional path to save the raw generated 1x4 PNG sprite sheet")
 	fs.StringVar(&slug, "name", "", "Species slug (lowercase a-z, 0-9, _, -)")
 	fs.StringVar(&displayName, "title", "", "Display name (e.g. '霓虹纸鹤 (CyberCrane)')")
 	fs.StringVar(&description, "desc", "", "Short creature description")
 	fs.StringVar(&element, "element", "", "Element: cosmic | flame | grass | volt | shadow | cyber | aqua | light")
 	fs.StringVar(&locomotion, "locomotion", "", "Habitat locomotion: walker | flier | swimmer | phaser | rooted")
-	fs.StringVar(&sizeStr, "size", "", "Target pixel canvas: 22x16 | 24x24 | 32x32")
+	fs.StringVar(&sizeStr, "size", "", "Target pixel canvas: 32x32 | 24x24 | 22x16")
 	fs.IntVar(&stages, "stages", 1, "Number of evolution stages to forge with AI (1..3)")
-	fs.IntVar(&maxColors, "max-colors", 16, "Max quantized body colors for --from-png (<= 26; saliency-preserved)")
+	fs.IntVar(&maxColors, "max-colors", 16, "Max quantized body colors for --from-png / --mode image (<= 26; saliency-preserved)")
 	fs.StringVar(&outPath, "out", "", "Output pack JSON file path (default: ./<slug>.json)")
 	fs.BoolVar(&registerFlag, "register", false, "Register forged species into personal Atlas (~/.config/nyxo/packs)")
 	fs.BoolVar(&equipFlag, "equip", false, "Register AND immediately switch active partner to forged species")
@@ -292,6 +373,9 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 	var attempts int
 
 	if strings.TrimSpace(fromPNG) != "" {
+		if stripFrames <= 0 {
+			stripFrames = 1
+		}
 		inSlug := slug
 		if inSlug == "" {
 			base := filepath.Base(fromPNG)
@@ -341,23 +425,63 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 			printForgeUsage(stderr)
 			return 2
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		if strings.TrimSpace(imageProvider) != "" {
+			cfg.ImageProvider = imageProvider
+		}
+		if strings.TrimSpace(imageModel) != "" {
+			cfg.ImageModel = imageModel
+		}
+		if strings.TrimSpace(imageBaseURL) != "" {
+			cfg.ImageBaseURL = imageBaseURL
+		}
+		cfg.Normalize()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
 
-		res, ferr := forge.ForgeWithLLM(ctx, forge.ForgePromptOptions{
-			Prompt:      prompt,
-			Slug:        slug,
-			Element:     element,
-			Locomotion:  locomotion,
-			PixelWidth:  pxW,
-			PixelHeight: pxH,
-			Stages:      stages,
-			Config:      cfg,
-			Identity:    id,
-			OnProgress: func(msg string) {
-				fmt.Fprintf(stdout, "  ▸ %s\n", msg)
-			},
-		})
+		var res *forge.ForgeResult
+		var ferr error
+		if cfg.ShouldUseImagePipeline(modeFlag) {
+			if stripFrames <= 0 {
+				stripFrames = 4
+			}
+			res, ferr = forge.ForgeWithImagePipeline(ctx, forge.ImageForgeOptions{
+				Prompt:        prompt,
+				Slug:          slug,
+				DisplayName:   displayName,
+				Description:   description,
+				Element:       element,
+				Locomotion:    locomotion,
+				Kind:          kindFlag,
+				Starter:       starterFlag,
+				PixelWidth:    pxW,
+				PixelHeight:   pxH,
+				MaxColors:     maxColors,
+				StripFrames:   stripFrames,
+				Stages:        stages,
+				SaveSheetPath: saveSheetPath,
+				Config:        cfg,
+				Identity:      id,
+				OnProgress: func(msg string) {
+					fmt.Fprintf(stdout, "  ▸ %s\n", msg)
+				},
+			})
+		} else {
+			res, ferr = forge.ForgeWithLLM(ctx, forge.ForgePromptOptions{
+				Prompt:      prompt,
+				Slug:        slug,
+				Element:     element,
+				Locomotion:  locomotion,
+				PixelWidth:  pxW,
+				PixelHeight: pxH,
+				Stages:      stages,
+				Config:      cfg,
+				Identity:    id,
+				OnProgress: func(msg string) {
+					fmt.Fprintf(stdout, "  ▸ %s\n", msg)
+				},
+			})
+		}
 		if ferr != nil {
 			fmt.Fprintf(stderr, "error forging creature: %v\n", ferr)
 			return 1

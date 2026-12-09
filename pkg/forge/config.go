@@ -34,24 +34,30 @@ const (
 // API keys are NEVER written in plaintext to this file: they are resolved from
 // an environment variable or the macOS Keychain.
 type ForgeConfig struct {
-	Version       int      `json:"version"`
-	Provider      string   `json:"provider"`                 // openai | anthropic | gemini | openrouter | deepseek | ollama | custom
-	BaseURL       string   `json:"base_url,omitempty"`       // optional endpoint override
-	Model         string   `json:"model,omitempty"`          // model ID
-	APIKeyEnv     string   `json:"api_key_env,omitempty"`    // env var holding API key
-	UseKeychain   bool     `json:"use_keychain,omitempty"`   // read key from macOS Keychain
-	CreatorHandle string   `json:"creator_handle,omitempty"` // e.g. "@1vk3y"
-	CreatorTag    string   `json:"creator_tag,omitempty"`    // short signature badge
-	DefaultSize   string   `json:"default_size,omitempty"`   // "24x24" | "32x32" | "22x16"
-	PoolSources   []string `json:"pool_sources,omitempty"`   // subscribed community egg pool URLs/paths
+	Version        int      `json:"version"`
+	Provider       string   `json:"provider"`                    // openai | anthropic | gemini | openrouter | deepseek | ollama | custom
+	BaseURL        string   `json:"base_url,omitempty"`          // optional endpoint override
+	Model          string   `json:"model,omitempty"`             // text model ID
+	APIKeyEnv      string   `json:"api_key_env,omitempty"`       // env var holding API key
+	DefaultMode    string   `json:"default_mode,omitempty"`      // auto | image | text
+	ImageProvider  string   `json:"image_provider,omitempty"`    // gemini | openai | openrouter | custom
+	ImageBaseURL   string   `json:"image_base_url,omitempty"`    // optional image endpoint override (e.g. ComfyUI/Flux proxy)
+	ImageModel     string   `json:"image_model,omitempty"`       // image model ID (e.g. gemini-2.5-flash-image, gpt-image-1)
+	ImageAPIKeyEnv string   `json:"image_api_key_env,omitempty"` // optional separate env var for image provider
+	UseKeychain    bool     `json:"use_keychain,omitempty"`      // read key from macOS Keychain
+	CreatorHandle  string   `json:"creator_handle,omitempty"`    // e.g. "@1vk3y"
+	CreatorTag     string   `json:"creator_tag,omitempty"`       // short signature badge
+	DefaultSize    string   `json:"default_size,omitempty"`      // "32x32" | "24x24" | "22x16"
+	PoolSources    []string `json:"pool_sources,omitempty"`      // subscribed community egg pool URLs/paths
 }
 
 // DefaultForgeConfig returns sensible defaults ready for BYOK configuration.
 func DefaultForgeConfig() ForgeConfig {
 	return ForgeConfig{
 		Version:     ForgeConfigVersion,
-		Provider:    ProviderOpenAI,
-		DefaultSize: "24x24",
+		Provider:    ProviderGemini,
+		DefaultMode: "auto",
+		DefaultSize: "32x32",
 	}
 }
 
@@ -123,6 +129,22 @@ func (c *ForgeConfig) Normalize() {
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	c.Model = strings.TrimSpace(c.Model)
 	c.APIKeyEnv = strings.TrimSpace(c.APIKeyEnv)
+	switch strings.ToLower(strings.TrimSpace(c.DefaultMode)) {
+	case "image", "text", "auto":
+		c.DefaultMode = strings.ToLower(strings.TrimSpace(c.DefaultMode))
+	default:
+		c.DefaultMode = "auto"
+	}
+	ip := strings.ToLower(strings.TrimSpace(c.ImageProvider))
+	switch ip {
+	case ProviderGemini, ProviderOpenAI, ProviderOpenRouter, ProviderCustom:
+		c.ImageProvider = ip
+	default:
+		c.ImageProvider = ""
+	}
+	c.ImageBaseURL = strings.TrimRight(strings.TrimSpace(c.ImageBaseURL), "/")
+	c.ImageModel = strings.TrimSpace(c.ImageModel)
+	c.ImageAPIKeyEnv = strings.TrimSpace(c.ImageAPIKeyEnv)
 	c.CreatorHandle = sanitizeCreatorHandle(c.CreatorHandle)
 	c.CreatorTag = strings.TrimSpace(c.CreatorTag)
 	if len([]rune(c.CreatorTag)) > 24 {
@@ -132,7 +154,7 @@ func (c *ForgeConfig) Normalize() {
 	case "22x16", "24x24", "32x32":
 		c.DefaultSize = strings.ToLower(strings.TrimSpace(c.DefaultSize))
 	default:
-		c.DefaultSize = "24x24"
+		c.DefaultSize = "32x32"
 	}
 }
 
@@ -274,6 +296,130 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 		}
 	}
 	return "", "", fmt.Errorf("未检测到 %s API Key：请先设置环境变量 %s，或运行 `nyxo forge config --save-keychain` 安全写入 macOS 钥匙串", c.Provider, c.EffectiveAPIKeyEnv())
+}
+
+// EffectiveImageProvider returns the active BYOK image-generation provider.
+// Falls back to c.Provider when it supports native image generation.
+func (c ForgeConfig) EffectiveImageProvider() string {
+	if c.ImageProvider != "" {
+		return c.ImageProvider
+	}
+	switch c.Provider {
+	case ProviderGemini, ProviderOpenAI, ProviderOpenRouter, ProviderCustom:
+		return c.Provider
+	default:
+		return ProviderGemini
+	}
+}
+
+// EffectiveImageBaseURL returns the endpoint base URL for image generation.
+func (c ForgeConfig) EffectiveImageBaseURL() string {
+	if c.ImageBaseURL != "" {
+		return c.ImageBaseURL
+	}
+	prov := c.EffectiveImageProvider()
+	if c.ImageProvider == "" && c.BaseURL != "" && prov == c.Provider {
+		return c.BaseURL
+	}
+	switch prov {
+	case ProviderGemini:
+		return "https://generativelanguage.googleapis.com/v1beta"
+	case ProviderOpenRouter:
+		return "https://openrouter.ai/api/v1"
+	default:
+		return "https://api.openai.com/v1"
+	}
+}
+
+// EffectiveImageModel returns the configured or default image generation model.
+func (c ForgeConfig) EffectiveImageModel() string {
+	if c.ImageModel != "" {
+		return c.ImageModel
+	}
+	switch c.EffectiveImageProvider() {
+	case ProviderGemini:
+		return "gemini-2.5-flash-image"
+	case ProviderOpenRouter:
+		return "google/gemini-2.5-flash-image"
+	default:
+		return "gpt-image-1"
+	}
+}
+
+// EffectiveImageAPIKeyEnv returns the env var name used for image generation.
+func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
+	if c.ImageAPIKeyEnv != "" {
+		return c.ImageAPIKeyEnv
+	}
+	prov := c.EffectiveImageProvider()
+	if prov == c.Provider && c.APIKeyEnv != "" {
+		return c.APIKeyEnv
+	}
+	switch prov {
+	case ProviderGemini:
+		return "GEMINI_API_KEY"
+	case ProviderOpenAI:
+		return "OPENAI_API_KEY"
+	case ProviderOpenRouter:
+		return "OPENROUTER_API_KEY"
+	default:
+		return "NYXO_FORGE_IMAGE_API_KEY"
+	}
+}
+
+// ResolveImageAPIKey resolves the API key for BYOK image-sheet generation
+// from env vars or macOS Keychain (never stored in plaintext JSON).
+func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error) {
+	prov := c.EffectiveImageProvider()
+	if envName := c.EffectiveImageAPIKeyEnv(); envName != "" {
+		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+			return v, "env:" + envName, nil
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("NYXO_FORGE_IMAGE_API_KEY")); v != "" {
+		return v, "env:NYXO_FORGE_IMAGE_API_KEY", nil
+	}
+	if v := strings.TrimSpace(os.Getenv("NYXO_FORGE_API_KEY")); v != "" {
+		return v, "env:NYXO_FORGE_API_KEY", nil
+	}
+	if c.UseKeychain && runtime.GOOS == "darwin" {
+		if v, kerr := ReadKeychainSecret("image:" + prov); kerr == nil && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), "keychain:image:" + prov, nil
+		}
+		if v, kerr := ReadKeychainSecret(prov); kerr == nil && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), "keychain:" + prov, nil
+		}
+	}
+	return "", "", fmt.Errorf("未检测到 %s 生图 API Key：请设置环境变量 %s，或运行 `nyxo forge config --image-provider %s --save-keychain`", prov, c.EffectiveImageAPIKeyEnv(), prov)
+}
+
+// ShouldUseImagePipeline decides whether `nyxo forge "<prompt>"` should route
+// through the Image-API -> 4-frame PNG slicer pipeline instead of text-ASCII JSON.
+func (c ForgeConfig) ShouldUseImagePipeline(requestedMode string) bool {
+	switch strings.ToLower(strings.TrimSpace(requestedMode)) {
+	case "image", "img", "sheet", "sprite":
+		return true
+	case "text", "llm", "ascii":
+		return false
+	}
+	switch c.DefaultMode {
+	case "image":
+		return true
+	case "text":
+		return false
+	default:
+		// Auto mode: prefer Image pipeline whenever an explicit image model/provider is set,
+		// OR when the configured provider is natively image-capable (gemini / openai / openrouter).
+		if c.ImageProvider != "" || c.ImageModel != "" {
+			return true
+		}
+		switch c.Provider {
+		case ProviderGemini, ProviderOpenAI, ProviderOpenRouter:
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 // SaveKeychainSecret stores an API key securely inside the macOS login Keychain.

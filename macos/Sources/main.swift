@@ -126,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Retro-cyber pixel-art confirmation HUD (Hatch & Evolution ceremonies)
     private var ceremonyPanel: PixelCeremonyPanel!
+    private var forgeWorkshop: ForgeWorkshopWindowController?
     private var activeCeremonyKind: CeremonyKind?
     private var ceremonyStage: CeremonyDisplayStage = .compactBadge
     private var dismissedCeremonyKeys: Set<String> = []
@@ -1709,6 +1710,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         atlasMenuRoot.submenu = atlasMenu
         menu.addItem(atlasMenuRoot)
 
+        let forgeItem = NSMenuItem(
+            title: t("🎨 创意工坊（拖图 / BYOK AI 造兽）...", "🎨 Forge Workshop (Drop PNG / BYOK AI)..."),
+            action: #selector(openForgeWorkshopFromMenu),
+            keyEquivalent: ""
+        )
+        forgeItem.target = self
+        menu.addItem(forgeItem)
+
         // 4. Placement mode & dock presets
         let modeItem = NSMenuItem(title: t("显示模式", "Placement"), action: nil, keyEquivalent: "")
         let modeMenu = NSMenu()
@@ -1960,6 +1969,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    @objc private func openForgeWorkshopFromMenu() {
+        isContextMenuOpen = false
+        canvasView?.showCommandQuestionMark = false
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.forgeWorkshop == nil {
+                let ctrl = ForgeWorkshopWindowController(locale: self.uiLocale)
+                ctrl.onForgeCompleted = { [weak self] forgedSlug, equipped in
+                    guard let self = self else { return }
+                    self.themes = ThemeStore.loadAll()
+                    if equipped && !forgedSlug.isEmpty && self.themes.contains(where: { $0.name == forgedSlug }) {
+                        self.activeThemeName = forgedSlug
+                        self.previewStageOverride = nil
+                        self.frameIndex = 0
+                        self.resizePanelForThemeOrScale()
+                    }
+                    let toast = equipped
+                        ? self.t("✦ 工坊新伙伴已上场：\(forgedSlug)", "✦ Forged & Equipped: \(forgedSlug)")
+                        : self.t("✦ 已登记入图鉴：\(forgedSlug)", "✦ Registered in Atlas: \(forgedSlug)")
+                    self.showToast(toast, accent: NSColor(hex: "#4CE0C5")!, duration: 3.0)
+                    self.reconcileAll(forceOrder: true)
+                    self.rebuildStatusMenu()
+                }
+                self.forgeWorkshop = ctrl
+            }
+            self.forgeWorkshop?.showWorkshop(locale: self.uiLocale)
+        }
+    }
+
     @objc private func pokePartnerFromMenu() {
         isContextMenuOpen = false
         canvasView?.showCommandQuestionMark = false
@@ -2015,9 +2053,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             habitat.triggerPlayfulScamper()
             showToast(pers.pokeToast(for: uiLocale), accent: NSColor(hex: "#4CE0C5")!, duration: 1.9)
         case .feisty:
-            activePokeDuration = 2.35
+            activePokeDuration = 1.75
             canvasView.pokeReaction = .tantrum
-            showToast(pers.pokeToast(for: uiLocale), accent: NSColor(hex: "#FB7185")!, duration: 2.4)
+            showToast(pers.pokeToast(for: uiLocale), accent: NSColor(hex: "#FB7185")!, duration: 2.0)
         }
 
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -2049,17 +2087,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         switch activePokePersonality {
         case .feisty:
-            // Puffed-up bristled body (+24% wide) + frantic limb flailing + furious left-right thrashing + high jumps!
-            let hopWave = abs(sin(elapsed * 24.0))
-            let shake = sin(elapsed * 44.0)
-            let puff = 0.24 * fadeOut
+            // Restrained, cute huffy bristle: +12% puff, snappy little hops, raised-paw pose, gentle shake (no frantic flipping!)
+            let hopWave = abs(sin(elapsed * 16.5))
+            let shake = sin(elapsed * 26.0)
+            let puff = 0.12 * fadeOut
             canvasView.pokeStateOverride = .working
-            canvasView.pokeFrameOverride = (Int(elapsed * 12.0) % 2 == 0) ? 1 : 3
-            canvasView.pokeFlipOverride = (Int(elapsed * 4.5) % 2 == 1)
-            canvasView.pokeOffsetY = CGFloat(hopWave * 13.0 * fadeOut)
-            canvasView.pokeTiltDegrees = CGFloat(shake * 14.0 * fadeOut)
-            canvasView.pokeSquashX = 1.0 + CGFloat(puff + (0.4 - hopWave) * 0.14 * fadeOut)
-            canvasView.pokeSquashY = 1.0 + CGFloat(0.08 * fadeOut - (0.4 - hopWave) * 0.14 * fadeOut)
+            canvasView.pokeFrameOverride = (Int(elapsed * 6.0) % 2 == 0) ? 1 : 3
+            canvasView.pokeFlipOverride = nil
+            canvasView.pokeOffsetY = CGFloat(hopWave * 8.5 * fadeOut)
+            canvasView.pokeTiltDegrees = CGFloat(shake * 7.5 * fadeOut)
+            canvasView.pokeSquashX = 1.0 + CGFloat(puff + (0.4 - hopWave) * 0.09 * fadeOut)
+            canvasView.pokeSquashY = 1.0 + CGFloat(0.04 * fadeOut - (0.4 - hopWave) * 0.09 * fadeOut)
         case .driven:
             // Excited paws-up cheer pose + blazing Hyper-Drive aura
             let hopWave = abs(sin(elapsed * 11.0)) * max(0.0, 1.0 - elapsed / 1.4)
