@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var occlusionSync: Bool = true
     private var clickThrough: Bool = false
     private var textAvoidance: Bool = true
+    private var textInteractionMode: TextInteractionMode = .terrain
     private var popOutUrgent: Bool = false
     private var alwaysShowPill: Bool = false
     private var manuallyHidden: Bool = false
@@ -30,6 +31,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var floatingOriginX: Double?
     private var floatingOriginY: Double?
     private var activeTextDodge: TextAvoidanceResult?
+    private let habitat = HabitatPhysicsEngine()
+    private var habitatTimer: Timer?
+    private var lastHabitatTickAt: Date = Date()
+    private var latestHabitatPose: HabitatFramePose?
+    private var locomotionOverride: LocomotionKind?
 
     private var demoMode: Bool = false
     private var demoTimer: Timer?
@@ -54,6 +60,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var isPreviewActive: Bool {
         demoMode || manualOverrideState != nil || previewStageOverride != nil || isPlayingEvolution
+    }
+
+    private func effectiveLocomotion() -> LocomotionKind {
+        if let ov = locomotionOverride {
+            return ov
+        }
+        return currentTheme()?.locomotion(for: resolvedStageNumber()) ?? .walker
+    }
+
+    private var isHabitatTerrainActive: Bool {
+        placementMode == .attached
+            && textInteractionMode == .terrain
+            && currentAnchor != nil
+            && !isShowingEgg
+            && !isPlayingEvolution
+            && !manuallyHidden
+            && speed != .off
     }
 
     // Evolution & Achievement celebration state
@@ -94,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         GlobalHotKeyManager.shared.unregister()
         optionGrabTimer?.invalidate()
+        habitatTimer?.invalidate()
         configStore.stop()
         watcher.stop()
         tracker.stop()
@@ -127,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isOptionHeld = false
             return
         }
-        let needsGrabSupport = clickThrough || (activeTextDodge?.ghostFade == true)
+        let needsGrabSupport = clickThrough || (activeTextDodge?.ghostFade == true) || (latestHabitatPose?.ghostFade == true)
         guard needsGrabSupport else {
             isOptionHeld = false
             return
@@ -179,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let terminalOnlyChanged = (terminalOnly != cfg.terminalOnly)
         let occlusionChanged = (occlusionSync != cfg.occlusionSync)
         let dodgeChanged = (textAvoidance != cfg.avoidText)
+        let textModeChanged = (textInteractionMode != cfg.textInteractionMode)
         let clickThroughChanged = (clickThrough != cfg.clickThrough)
         let insetsChanged = (abs(Double(anchorInsetRight) - cfg.anchorInsetRight) > 0.5 ||
                              abs(Double(anchorInsetBottom) - cfg.anchorInsetBottom) > 0.5)
@@ -191,7 +216,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         placementMode = cfg.placementMode
         terminalOnly = cfg.terminalOnly
         occlusionSync = cfg.occlusionSync
-        textAvoidance = cfg.avoidText
+        textInteractionMode = cfg.textInteractionMode
+        textAvoidance = (textInteractionMode != .off)
         clickThrough = cfg.clickThrough
         popOutUrgent = cfg.popOutUrgent
         alwaysShowPill = cfg.alwaysShowPill
@@ -204,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.textAvoidanceEnabled = textAvoidance
         if !textAvoidance {
             activeTextDodge = nil
+            habitat.updateTerrain(nil)
         }
         canvasView?.alwaysShowPill = alwaysShowPill
 
@@ -228,12 +255,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     accent: NSColor(hex: "#4CE0C5")!,
                     duration: 2.2
                 )
-            } else if dodgeChanged {
-                showToast(
-                    textAvoidance ? t("✓ 智能避让文字：开启", "✓ Avoid Text: ON") : t("✓ 智能避让文字：关闭", "✓ Avoid Text: OFF"),
-                    accent: NSColor(hex: "#4CE0C5")!,
-                    duration: 2.2
-                )
+            } else if textModeChanged || dodgeChanged {
+                let modeMsg: String
+                switch textInteractionMode {
+                case .terrain: modeMsg = t("✓ 生态地形互动：开启", "✓ Habitat Terrain: ON")
+                case .dodge: modeMsg = t("✓ 经典轻量避让：开启", "✓ Classic Dodge: ON")
+                case .off: modeMsg = t("✓ 文字避让：关闭", "✓ Avoid Text: OFF")
+                }
+                showToast(modeMsg, accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
             } else if clickThroughChanged {
                 showToast(
                     clickThrough ? t("✓ 点击穿透：开启 (按住⌥可抓取)", "✓ Click-Through: ON (Hold ⌥ to grab)") : t("✓ 点击穿透：关闭", "✓ Click-Through: OFF"),
@@ -270,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        if (dodgeChanged || insetsChanged || scaleChanged) && textAvoidance {
+        if (textModeChanged || dodgeChanged || insetsChanged || scaleChanged) && textAvoidance {
             tracker.triggerImmediateTextScan()
         }
     }
@@ -416,6 +445,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             anchorInsetRight = CGFloat(insetRight)
             anchorInsetBottom = CGFloat(insetBottom)
             tracker.resetTextDodgeSlot()
+            habitat.reset(
+                toLocalOrigin: NSPoint(x: origin.x - anchor.anchorFrame.minX, y: origin.y - anchor.anchorFrame.minY),
+                paneSize: anchor.anchorFrame.size,
+                petSize: panel.frame.size
+            )
             configStore.update { cfg in
                 cfg.anchorInsetRight = insetRight
                 cfg.anchorInsetBottom = insetBottom
@@ -605,9 +639,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             let changed = (self.activeTextDodge != decision)
             self.activeTextDodge = decision
-            if changed {
+            if changed && self.textInteractionMode == .dodge {
                 self.reconcileAll(forceOrder: false, animateSlotGlide: true)
             }
+        }
+        tracker.onTerrainUpdated = { [weak self] terrain in
+            guard let self = self else { return }
+            self.habitat.updateTerrain(terrain)
         }
         tracker.start()
     }
@@ -718,6 +756,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if placementMode == .floating {
+            stopHabitatTimerAndResetVisuals()
             panel.applyPlacementMode(.floating, forceFloating: true)
             panel.ignoresMouseEvents = clickThrough && !isOptionHeld
             if !panel.isVisible {
@@ -749,41 +788,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let shouldFloatAbove = !occlusionSync || (popOutUrgent && displayedState.isUrgent && anchor.isOccludedAtDefaultCorner)
             panel.applyPlacementMode(.attached, forceFloating: shouldFloatAbove)
 
-            let dodge = (textAvoidance && anchor.isITerm) ? activeTextDodge : nil
-            let effectiveRightInset = dodge?.insetRight ?? anchorInsetRight
-            let effectiveBottomInset = dodge?.insetBottom ?? anchorInsetBottom
-            let ghostFade = (dodge?.ghostFade == true) && !displayedState.isUrgent && !isPlayingEvolution
+            if isHabitatTerrainActive {
+                // Habitat terrain physics owns live (x, y), alpha, flip, tilt & FX at 30fps.
+                if !panel.isVisible {
+                    let startOrigin = panel.anchoredOrigin(
+                        inside: anchor.anchorFrame,
+                        insetRight: anchorInsetRight,
+                        insetBottom: anchorInsetBottom
+                    )
+                    panel.setFrameOrigin(startOrigin)
+                    habitat.reset(
+                        toLocalOrigin: NSPoint(x: startOrigin.x - anchor.anchorFrame.minX, y: startOrigin.y - anchor.anchorFrame.minY),
+                        paneSize: anchor.anchorFrame.size,
+                        petSize: panel.frame.size
+                    )
+                }
+                habitat.setMode(effectiveLocomotion())
+                ensureHabitatTimerRunning()
+            } else {
+                stopHabitatTimerAndResetVisuals()
 
-            // Ghost-fade or click-through temporarily lifts while holding Option so user can right-click/drag.
-            panel.ignoresMouseEvents = (clickThrough || ghostFade) && !isOptionHeld
+                let dodge = (textInteractionMode == .dodge && anchor.isITerm) ? activeTextDodge : nil
+                let effectiveRightInset = dodge?.insetRight ?? anchorInsetRight
+                let effectiveBottomInset = dodge?.insetBottom ?? anchorInsetBottom
+                let ghostFade = (dodge?.ghostFade == true) && !displayedState.isUrgent && !isPlayingEvolution
 
-            if !isDragging {
-                let targetOrigin = panel.anchoredOrigin(
-                    inside: anchor.anchorFrame,
-                    insetRight: effectiveRightInset,
-                    insetBottom: effectiveBottomInset
-                )
-                if panel.frame.origin != targetOrigin {
-                    if animateSlotGlide && panel.isVisible {
-                        NSAnimationContext.runAnimationGroup { ctx in
-                            ctx.duration = 0.28
-                            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                            panel.animator().setFrameOrigin(targetOrigin)
+                // Ghost-fade or click-through temporarily lifts while holding Option so user can right-click/drag.
+                panel.ignoresMouseEvents = (clickThrough || ghostFade) && !isOptionHeld
+
+                if !isDragging {
+                    let targetOrigin = panel.anchoredOrigin(
+                        inside: anchor.anchorFrame,
+                        insetRight: effectiveRightInset,
+                        insetBottom: effectiveBottomInset
+                    )
+                    if panel.frame.origin != targetOrigin {
+                        if animateSlotGlide && panel.isVisible {
+                            NSAnimationContext.runAnimationGroup { ctx in
+                                ctx.duration = 0.28
+                                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                                panel.animator().setFrameOrigin(targetOrigin)
+                            }
+                        } else {
+                            panel.setFrameOrigin(targetOrigin)
                         }
-                    } else {
-                        panel.setFrameOrigin(targetOrigin)
                     }
                 }
-            }
 
-            let desiredAlpha: CGFloat = ghostFade ? (isOptionHeld ? 0.85 : 0.18) : 1.0
-            if abs(panel.alphaValue - desiredAlpha) > 0.02 {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.20
-                    panel.animator().alphaValue = desiredAlpha
+                let desiredAlpha: CGFloat = ghostFade ? (isOptionHeld ? 0.85 : 0.18) : 1.0
+                if abs(panel.alphaValue - desiredAlpha) > 0.02 {
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.20
+                        panel.animator().alphaValue = desiredAlpha
+                    }
+                } else {
+                    panel.alphaValue = desiredAlpha
                 }
-            } else {
-                panel.alphaValue = desiredAlpha
             }
 
             if shouldFloatAbove {
@@ -795,6 +855,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             rescheduleAnimationTimer(visible: true)
         } else if !terminalOnly || isPreviewActive {
+            stopHabitatTimerAndResetVisuals()
             // Non-terminal fallback (terminal_only=false) or active Atlas/Evolution/Demo preview.
             panel.applyPlacementMode(.floating, forceFloating: true)
             panel.ignoresMouseEvents = clickThrough && !isOptionHeld
@@ -826,11 +887,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func hidePanel() {
+        stopHabitatTimerAndResetVisuals()
         if panel.isVisible {
             panel.orderOut(nil)
         }
         lastOrderedRelativeTo = 0
         rescheduleAnimationTimer(visible: false)
+    }
+
+    private func ensureHabitatTimerRunning() {
+        if habitatTimer != nil { return }
+        lastHabitatTickAt = Date()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.stepHabitatTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        habitatTimer = timer
+        stepHabitatTick()
+    }
+
+    private func stopHabitatTimerAndResetVisuals() {
+        habitatTimer?.invalidate()
+        habitatTimer = nil
+        latestHabitatPose = nil
+        canvasView?.flipHorizontal = false
+        canvasView?.tiltDegrees = 0
+        canvasView?.bobOffsetY = 0
+        canvasView?.scaleMultiplier = 1.0
+        canvasView?.habitatFX = .none
+    }
+
+    private func stepHabitatTick() {
+        guard isHabitatTerrainActive, let anchor = currentAnchor, panel.isVisible, !isDragging else {
+            return
+        }
+        let now = Date()
+        let dt = now.timeIntervalSince(lastHabitatTickAt)
+        lastHabitatTickAt = now
+
+        let sp = currentSpeciesProgress()
+        habitat.setMode(effectiveLocomotion())
+        let pose = habitat.step(
+            dt: dt,
+            paneSize: anchor.anchorFrame.size,
+            petSize: panel.frame.size,
+            preferredRightInset: anchorInsetRight,
+            preferredBottomInset: anchorInsetBottom,
+            buddyState: displayedState,
+            speciesLevel: sp.level,
+            stageNum: resolvedStageNumber()
+        )
+        latestHabitatPose = pose
+
+        let screenOrigin = NSPoint(
+            x: floor(anchor.anchorFrame.minX + pose.localOrigin.x),
+            y: floor(anchor.anchorFrame.minY + pose.localOrigin.y)
+        )
+        if panel.frame.origin != screenOrigin {
+            panel.setFrameOrigin(screenOrigin)
+        }
+        panel.alphaValue = (pose.ghostFade && isOptionHeld) ? 0.85 : pose.alpha
+        panel.ignoresMouseEvents = (clickThrough || pose.ghostFade) && !isOptionHeld
+
+        canvasView.flipHorizontal = pose.flipX
+        canvasView.tiltDegrees = pose.tiltDegrees
+        canvasView.bobOffsetY = pose.bobOffsetY
+        canvasView.scaleMultiplier = pose.scaleMultiplier
+        canvasView.habitatFX = pose.fx
     }
 
     private func rescheduleAnimationTimer(visible: Bool) {
@@ -906,7 +1031,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let statusLine: String
         if let anchor = currentAnchor, activeEvent != nil || isPreviewActive {
             var line = "\(currentCaption()) · \(t("贴附", "Docked:")) \(anchor.ownerName)"
-            if activeTextDodge?.ghostFade == true {
+            if isHabitatTerrainActive, let pose = latestHabitatPose {
+                line += " (\(pose.action.badge(for: uiLocale)))"
+            } else if activeTextDodge?.ghostFade == true {
                 line += t(" (满屏淡出穿透)", " (Ghost-Fade)")
             } else if activeTextDodge?.slidHorizontally == true {
                 line += t(" (已水平滑离文字)", " (Glided Right)")
@@ -1182,10 +1309,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         occSyncItem.state = occlusionSync ? .on : .off
         menu.addItem(occSyncItem)
 
-        let dodgeItem = NSMenuItem(title: t("智能避让终端文字 (iTerm2)", "Avoid Terminal Text (iTerm2)"), action: #selector(toggleTextAvoidance), keyEquivalent: "")
-        dodgeItem.target = self
-        dodgeItem.state = textAvoidance ? .on : .off
-        menu.addItem(dodgeItem)
+        let textModeItem = NSMenuItem(title: t("文字互动模式 (iTerm2)", "Text Interaction (iTerm2)"), action: nil, keyEquivalent: "")
+        let textModeMenu = NSMenu()
+        for tm in TextInteractionMode.allCases {
+            let mi = NSMenuItem(title: tm.title(for: uiLocale), action: #selector(selectTextInteractionMode(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = tm.rawValue
+            mi.state = (tm == textInteractionMode) ? .on : .off
+            textModeMenu.addItem(mi)
+        }
+        textModeItem.submenu = textModeMenu
+        menu.addItem(textModeItem)
+
+        let locItem = NSMenuItem(title: t("生态行为体验", "Habitat Locomotion"), action: nil, keyEquivalent: "")
+        let locMenu = NSMenu()
+        let autoLoc = currentTheme()?.locomotion(for: resolvedStageNumber()) ?? .walker
+        let autoLocItem = NSMenuItem(
+            title: t("● 自动跟随物种设定 (\(autoLoc.bilingualLabel))", "● Auto by Species (\(autoLoc.bilingualLabel))"),
+            action: #selector(clearLocomotionOverride),
+            keyEquivalent: ""
+        )
+        autoLocItem.target = self
+        autoLocItem.state = (locomotionOverride == nil) ? .on : .off
+        locMenu.addItem(autoLocItem)
+        locMenu.addItem(.separator())
+        for loc in LocomotionKind.allCases {
+            let mi = NSMenuItem(title: loc.menuTitle(for: uiLocale), action: #selector(selectLocomotionOverride(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = loc.rawValue
+            mi.state = (locomotionOverride == loc) ? .on : .off
+            locMenu.addItem(mi)
+        }
+        locItem.submenu = locMenu
+        menu.addItem(locItem)
 
         let clickThroughItem = NSMenuItem(title: t("常驻点击穿透", "Click-Through"), action: #selector(toggleClickThrough), keyEquivalent: "")
         clickThroughItem.target = self
@@ -1256,7 +1412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.2.0-m2)", "Quit Nyxo (v0.2.0-m2)"), action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.3.0-m3)", "Quit Nyxo (v0.3.0-m3)"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -1415,8 +1571,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configStore.update { $0.occlusionSync.toggle() }
     }
 
+    @objc private func selectTextInteractionMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let tm = TextInteractionMode(rawValue: raw) else { return }
+        configStore.update { cfg in
+            cfg.textInteraction = tm.rawValue
+            cfg.avoidText = (tm != .off)
+        }
+    }
+
+    @objc private func clearLocomotionOverride() {
+        locomotionOverride = nil
+        habitat.setMode(effectiveLocomotion())
+        showToast(t("✓ 生态行为：自动 (\(effectiveLocomotion().bilingualLabel))", "✓ Habitat: Auto (\(effectiveLocomotion().bilingualLabel))"), accent: NSColor(hex: "#4CE0C5")!, duration: 2.0)
+        reconcileAll(forceOrder: false)
+    }
+
+    @objc private func selectLocomotionOverride(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let loc = LocomotionKind(rawValue: raw) else { return }
+        locomotionOverride = loc
+        if textInteractionMode != .terrain {
+            configStore.update { cfg in
+                cfg.textInteraction = TextInteractionMode.terrain.rawValue
+                cfg.avoidText = true
+            }
+        }
+        habitat.setMode(loc)
+        tracker.triggerImmediateTextScan()
+        showToast("✓ \(loc.bilingualLabel)", accent: NSColor(hex: "#4CE0C5")!, duration: 2.2)
+        reconcileAll(forceOrder: false)
+    }
+
     @objc private func toggleTextAvoidance() {
-        configStore.update { $0.avoidText.toggle() }
+        configStore.update { cfg in
+            cfg.avoidText.toggle()
+            cfg.textInteraction = cfg.avoidText ? TextInteractionMode.terrain.rawValue : TextInteractionMode.off.rawValue
+        }
     }
 
     @objc private func togglePopOutUrgent() {

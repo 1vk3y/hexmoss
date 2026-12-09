@@ -58,4 +58,15 @@ func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
 	if got, err := reloaded.Get("placement"); err != nil || got != "floating" {
 		t.Fatalf("Get(placement) = (%q, %v)", got, err)
 	}
+
+	// Verify text_interaction <-> avoid_text synchronization.
+	if err := reloaded.Set("text_interaction", "dodge"); err != nil || !reloaded.AvoidText || reloaded.TextInteraction != "dodge" {
+		t.Fatalf("Set text_interaction=dodge failed: %v %+v", err, reloaded)
+	}
+	if err := reloaded.Set("text_interaction", "off"); err != nil || reloaded.AvoidText || reloaded.TextInteraction != "off" {
+		t.Fatalf("Set text_interaction=off failed: %v %+v", err, reloaded)
+	}
+	if err := reloaded.Set("avoid_text", "true"); err != nil || !reloaded.AvoidText || reloaded.TextInteraction != "terrain" {
+		t.Fatalf("Set avoid_text=true should restore terrain mode: %v %+v", err, reloaded)
+	}
 }

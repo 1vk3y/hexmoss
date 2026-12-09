@@ -24,7 +24,8 @@ type Config struct {
 	Placement         string   `json:"placement"`           // attached | floating
 	TerminalOnly      bool     `json:"terminal_only"`       // true: show only on active Agent CLI windows/tabs
 	OcclusionSync     bool     `json:"occlusion_sync"`      // true: share normal z-order so other apps cover cleanly
-	AvoidText         bool     `json:"avoid_text"`          // true: dodge iTerm2 text + ghost-fade when full-width
+	AvoidText         bool     `json:"avoid_text"`          // true: enable iTerm2 text avoidance / terrain interaction
+	TextInteraction   string   `json:"text_interaction"`    // terrain | dodge | off
 	ClickThrough      bool     `json:"click_through"`       // false: allow hover pill & drag fine-tuning
 	PopOutUrgent      bool     `json:"pop_out_urgent"`      // false: keep menu-bar alert without popping over other apps
 	AlwaysShowPill    bool     `json:"always_show_pill"`    // false: reveal status pill on hover/urgent only
@@ -54,6 +55,7 @@ func DefaultConfig() Config {
 		TerminalOnly:      true,
 		OcclusionSync:     true,
 		AvoidText:         true,
+		TextInteraction:   "terrain",
 		ClickThrough:      false,
 		PopOutUrgent:      false,
 		AlwaysShowPill:    false,
@@ -72,7 +74,8 @@ func AllKeySpecs() []KeySpec {
 		{Key: "placement", Default: "attached", Allowed: "attached | floating", Description: "贴附终端窗口或全局悬浮 / Dock to terminal or float globally"},
 		{Key: "terminal_only", Default: "true", Allowed: "true | false", Description: "仅在开启 Agent CLI 的窗口显示 / Only show on Agent CLI windows"},
 		{Key: "occlusion_sync", Default: "true", Allowed: "true | false", Description: "同层级自然遮挡（不盖住其他应用）/ Match terminal z-order"},
-		{Key: "avoid_text", Default: "true", Allowed: "true | false", Description: "智能避让终端文字（满屏淡出穿透）/ Dodge terminal text (iTerm2)"},
+		{Key: "avoid_text", Default: "true", Allowed: "true | false", Description: "开启文字避让与生态互动总开关 / Enable terminal text avoidance"},
+		{Key: "text_interaction", Default: "terrain", Allowed: "terrain | dodge | off", Description: "终端文字互动模式（生态地形/轻量避让/关闭）/ Text habitat mode"},
 		{Key: "click_through", Default: "false", Allowed: "true | false", Description: "常驻点击穿透 / Always pass mouse clicks through"},
 		{Key: "pop_out_urgent", Default: "false", Allowed: "true | false", Description: "审批或报错时突破遮挡置顶提醒 / Float above apps on approval/error"},
 		{Key: "always_show_pill", Default: "false", Allowed: "true | false", Description: "常驻底部状态胶囊 / Keep status pill visible without hover"},
@@ -156,6 +159,21 @@ func (c *Config) Normalize() {
 	default:
 		c.Speed = def.Speed
 	}
+	switch strings.ToLower(strings.TrimSpace(c.TextInteraction)) {
+	case "terrain", "dodge", "off":
+		c.TextInteraction = strings.ToLower(strings.TrimSpace(c.TextInteraction))
+	default:
+		if !c.AvoidText {
+			c.TextInteraction = "off"
+		} else {
+			c.TextInteraction = def.TextInteraction
+		}
+	}
+	if !c.AvoidText && c.TextInteraction != "off" {
+		c.TextInteraction = "off"
+	} else if c.TextInteraction == "off" {
+		c.AvoidText = false
+	}
 	switch strings.ToLower(strings.TrimSpace(c.Locale)) {
 	case "zh", "en":
 		c.Locale = strings.ToLower(strings.TrimSpace(c.Locale))
@@ -183,6 +201,8 @@ func (c Config) Get(key string) (string, error) {
 		return strconv.FormatBool(c.OcclusionSync), nil
 	case "avoid_text":
 		return strconv.FormatBool(c.AvoidText), nil
+	case "text_interaction":
+		return c.TextInteraction, nil
 	case "click_through":
 		return strconv.FormatBool(c.ClickThrough), nil
 	case "pop_out_urgent":
@@ -238,6 +258,18 @@ func (c *Config) Set(key, rawValue string) error {
 			return err
 		}
 		c.AvoidText = b
+		if !b {
+			c.TextInteraction = "off"
+		} else if c.TextInteraction == "" || c.TextInteraction == "off" {
+			c.TextInteraction = "terrain"
+		}
+	case "text_interaction":
+		s := strings.ToLower(val)
+		if s != "terrain" && s != "dodge" && s != "off" {
+			return fmt.Errorf("invalid text_interaction %q (expected terrain, dodge, or off)", rawValue)
+		}
+		c.TextInteraction = s
+		c.AvoidText = (s != "off")
 	case "click_through":
 		b, err := parseBoolFlexible(val)
 		if err != nil {

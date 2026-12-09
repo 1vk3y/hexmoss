@@ -21,8 +21,8 @@ import (
 	"github.com/1vk3y/nyxo/pkg/sprite"
 )
 
-// Version is overridden at build time via -ldflags "-X main.Version=v0.2.0".
-var Version = "v0.2.0-m2"
+// Version is overridden at build time via -ldflags "-X main.Version=v0.3.0".
+var Version = "v0.3.0-m3"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))

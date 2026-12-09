@@ -163,6 +163,56 @@ enum SpriteScale: Int, CaseIterable {
     var cgFloat: CGFloat { CGFloat(rawValue) }
 }
 
+enum TextInteractionMode: String, CaseIterable {
+    case terrain
+    case dodge
+    case off
+
+    func title(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.terrain, .zh): return "生态地形互动（踩字/飞行/游弋/瞬移/扎根）"
+        case (.dodge, .zh): return "经典轻量避让（滑离 + 满屏淡出）"
+        case (.off, .zh): return "关闭文字避让（固定停靠）"
+        case (.terrain, .en): return "Habitat Terrain (Walk / Fly / Swim / Phase / Root)"
+        case (.dodge, .en): return "Classic Dodge (Glide + Ghost-Fade)"
+        case (.off, .en): return "Off (Fixed Dock)"
+        }
+    }
+}
+
+enum LocomotionKind: String, CaseIterable, Sendable {
+    case walker
+    case flier
+    case swimmer
+    case phaser
+    case rooted
+
+    var bilingualLabel: String {
+        switch self {
+        case .walker: return "陆行 / Walker"
+        case .flier: return "飞行 / Flier"
+        case .swimmer: return "游弋 / Swimmer"
+        case .phaser: return "跃迁 / Phaser"
+        case .rooted: return "扎根 / Rooted"
+        }
+    }
+
+    func menuTitle(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.walker, .zh): return "🐾 陆行 (Walker) — 踩文字行走跳跃 · 末端跳落/挂壁"
+        case (.flier, .zh): return "🪽 飞行 (Flier) — 空中避让滑翔 · 偶发文字顶部短歇"
+        case (.swimmer, .zh): return "🫧 游弋 (Swimmer) — 视窗水域畅游 · 绕开文字礁石"
+        case (.phaser, .zh): return "⚡ 跃迁 (Phaser) — 瞬移闪现 · 相位显现与隐蔽"
+        case (.rooted, .zh): return "🌿 扎根 (Rooted) — 窗沿扎根生长 · 随活跃度绽放"
+        case (.walker, .en): return "🐾 Walker — Walk & Jump on Text · Ledge Drop / Hang"
+        case (.flier, .en): return "🪽 Flier — Aerial Cruise · Brief Perch on Text"
+        case (.swimmer, .en): return "🫧 Swimmer — Swim Across Terminal · Dodge Text Reefs"
+        case (.phaser, .en): return "⚡ Phaser — Blink Teleport · Stealth Phase Cloak"
+        case (.rooted, .en): return "🌿 Rooted — Anchor on Window Edge · Grow & Bloom"
+        }
+    }
+}
+
 enum ElementCatalog {
     static func label(_ element: String) -> String {
         switch element.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -599,6 +649,7 @@ struct EvolutionStageSpec: Decodable {
     let name: String?
     let title: String?
     let minLevel: Int?
+    let locomotion: String?
     let description: String?
     let palette: [String: String]?
     let states: [String: StateAnimSpec]
@@ -612,6 +663,7 @@ struct ThemeSpec: Decodable {
     let starter: Bool?
     let dexNumber: Int?
     let element: String?
+    let locomotion: String?
     let rarity: String?
     let renderMode: String?
     let width: Int
@@ -636,6 +688,7 @@ struct CompiledStage {
     let name: String
     let title: String
     let minLevel: Int
+    let locomotion: LocomotionKind?
     let palette: [UInt8: CGColor]
     let animations: [BuddyState: CompiledAnimation]
 
@@ -673,6 +726,7 @@ struct CompiledTheme {
     let kind: String
     let isStarter: Bool
     let element: String
+    let defaultLocomotion: LocomotionKind
     let rarity: String
     let pixelWidth: Int
     let pixelHeight: Int
@@ -680,6 +734,10 @@ struct CompiledTheme {
     let isCustom: Bool
 
     var isEgg: Bool { kind == "egg" }
+
+    func locomotion(for stageNum: Int) -> LocomotionKind {
+        stageObj(for: stageNum).locomotion ?? defaultLocomotion
+    }
 
     func stageObj(for stageNum: Int) -> CompiledStage {
         if let exact = stages.first(where: { $0.stage == stageNum }) {
@@ -772,6 +830,7 @@ struct CompiledTheme {
                     name: ev.name ?? display,
                     title: ev.title ?? "",
                     minLevel: max(1, ev.minLevel ?? 1),
+                    locomotion: ev.locomotion.flatMap { LocomotionKind(rawValue: $0.lowercased()) },
                     palette: pal,
                     animations: anims
                 ))
@@ -788,18 +847,21 @@ struct CompiledTheme {
                 name: display,
                 title: "",
                 minLevel: 1,
+                locomotion: nil,
                 palette: basePalette,
                 animations: anims
             ))
         }
 
         guard !compiledStages.isEmpty else { return nil }
+        let baseLoc = spec.locomotion.flatMap { LocomotionKind(rawValue: $0.lowercased()) } ?? .walker
         return CompiledTheme(
             name: spec.name.lowercased(),
             displayName: display,
             kind: (spec.kind ?? "species").lowercased(),
             isStarter: spec.starter ?? false,
             element: spec.element ?? "custom",
+            defaultLocomotion: baseLoc,
             rarity: spec.rarity ?? "common",
             pixelWidth: pxW,
             pixelHeight: pxH,

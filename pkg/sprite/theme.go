@@ -62,6 +62,7 @@ type EvolutionStage struct {
 	MinDays          int                           `json:"minDays,omitempty"`
 	MinNutrient      string                        `json:"minNutrient,omitempty"`
 	MinNutrientValue int                           `json:"minNutrientValue,omitempty"`
+	Locomotion       string                        `json:"locomotion,omitempty"`
 	Description      string                        `json:"description,omitempty"`
 	Palette          map[string]string             `json:"palette,omitempty"`
 	States           map[BuddyState]StateAnimation `json:"states"`
@@ -78,6 +79,25 @@ func (s *EvolutionStage) CompiledPalette() map[rune]RGB {
 		cp[k] = v
 	}
 	return cp
+}
+
+// LocomotionLabel returns the concise bilingual Chinese/English label for a
+// creature's decoupled terminal-terrain locomotion behavior.
+func LocomotionLabel(loc string) string {
+	switch strings.ToLower(strings.TrimSpace(loc)) {
+	case "walker":
+		return "陆行 / Walker"
+	case "flier":
+		return "飞行 / Flier"
+	case "swimmer":
+		return "游弋 / Swimmer"
+	case "phaser":
+		return "跃迁 / Phaser"
+	case "rooted":
+		return "扎根 / Rooted"
+	default:
+		return "陆行 / Walker"
+	}
 }
 
 // ElementLabel returns the crisp bilingual Chinese/English display label for
@@ -288,6 +308,21 @@ func (t *Theme) StageForLevel(level int) int {
 		}
 	}
 	return stage
+}
+
+// LocomotionForStage returns the effective locomotion archetype for stageNum,
+// honoring per-stage overrides before falling back to the species default.
+func (t *Theme) LocomotionForStage(stageNum int) string {
+	if t == nil {
+		return "walker"
+	}
+	if st := t.StageFor(stageNum); st != nil && strings.TrimSpace(st.Locomotion) != "" {
+		return strings.ToLower(strings.TrimSpace(st.Locomotion))
+	}
+	if strings.TrimSpace(t.Locomotion) != "" {
+		return strings.ToLower(strings.TrimSpace(t.Locomotion))
+	}
+	return "walker"
 }
 
 // ResolveAnimationForStage resolves the animation, effective BuddyState, and
@@ -626,6 +661,7 @@ func NormalizeTheme(t *Theme) (*Theme, error) {
 				MinDays:          ev.MinDays,
 				MinNutrient:      strings.ToLower(strings.TrimSpace(ev.MinNutrient)),
 				MinNutrientValue: ev.MinNutrientValue,
+				Locomotion:       strings.ToLower(strings.TrimSpace(ev.Locomotion)),
 				Description:      ev.Description,
 				Palette:          palCopy,
 				States:           normalizeStateMap(ev.States, mode, stagePal, out.Width, out.Height),

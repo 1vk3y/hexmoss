@@ -17,8 +17,13 @@ Every turn, tool call, parallel subagent swarm, approval review, and error recov
 - **Unified Behavior Switches (`~/.config/nyxo/config.json`)**: Interactive TUI (`nyxo config`) & `Nyxo.app` menu bar (`简体中文` / `English` switchable) with instant 2-way hot-sync, `⌃⌥N` global menu hotkey, and hold-`⌥` grab.
 - **Zero Hardcoded Creatures**: All species, eggs, and multi-stage evolution lines live in declarative, sandbox-validated JSON packs (`pkg/sprite/packs/*.json`, `~/.config/nyxo/packs/*.json`, `~/.cache/nyxo/packs/*.json`).
 - **Split-Free macOS Overlay (`Nyxo.app`)**:
-  - Anchors directly inside the active AI CLI terminal window/pane (supports iTerm2 tabs & `Cmd+D` / `Cmd+Shift+D` splits).
-  - Respects native macOS z-order (`occlusion_sync = true`) and automatically dodges or ghost-fades over terminal text (`avoid_text = true`).
+  - Anchors directly inside the active AI CLI terminal window/pane (supports iTerm2 tabs & `Cmd+D` / `Cmd+Shift+D` splits) and respects native macOS z-order (`occlusion_sync = true`).
+  - **Text-as-Terrain & 5 Habitat Locomotion Modes (`text_interaction = terrain | dodge | off`, zero Screen Recording permission)**:
+    - **`walker` (陆行)**: Walks, runs, and jumps on top of long terminal text lines; clings/hangs off right cliff edges and drops to lower lines.
+    - **`flier` (飞行)**: Glides gracefully through clear terminal pockets and occasionally perches briefly on text tops.
+    - **`swimmer` (游弋)**: Treats the terminal window as an ocean/river, swimming smoothly around text reefs with rising pixel bubbles.
+    - **`phaser` (跃迁)**: Blinks across dense output with cyber-glitch scanlines and enters stealth phase cloak when surrounded.
+    - **`rooted` (扎根)**: Anchors along the terminal window edge, spreading pixel roots and blooming fuller as level and coding activity grow.
 
 ## Quick Start
 

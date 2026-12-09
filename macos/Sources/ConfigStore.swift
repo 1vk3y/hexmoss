@@ -10,6 +10,7 @@ struct NyxoConfig: Codable, Equatable {
     var terminalOnly: Bool = true
     var occlusionSync: Bool = true
     var avoidText: Bool = true
+    var textInteraction: String = "terrain"  // terrain | dodge | off
     var clickThrough: Bool = false
     var popOutUrgent: Bool = false
     var alwaysShowPill: Bool = false
@@ -28,6 +29,7 @@ struct NyxoConfig: Codable, Equatable {
         case terminalOnly = "terminal_only"
         case occlusionSync = "occlusion_sync"
         case avoidText = "avoid_text"
+        case textInteraction = "text_interaction"
         case clickThrough = "click_through"
         case popOutUrgent = "pop_out_urgent"
         case alwaysShowPill = "always_show_pill"
@@ -51,6 +53,11 @@ struct NyxoConfig: Codable, Equatable {
         terminalOnly = (try? c.decodeIfPresent(Bool.self, forKey: .terminalOnly)) ?? def.terminalOnly
         occlusionSync = (try? c.decodeIfPresent(Bool.self, forKey: .occlusionSync)) ?? def.occlusionSync
         avoidText = (try? c.decodeIfPresent(Bool.self, forKey: .avoidText)) ?? def.avoidText
+        if let ti = try? c.decodeIfPresent(String.self, forKey: .textInteraction), !ti.isEmpty {
+            textInteraction = ti.lowercased()
+        } else {
+            textInteraction = avoidText ? def.textInteraction : "off"
+        }
         clickThrough = (try? c.decodeIfPresent(Bool.self, forKey: .clickThrough)) ?? def.clickThrough
         popOutUrgent = (try? c.decodeIfPresent(Bool.self, forKey: .popOutUrgent)) ?? def.popOutUrgent
         alwaysShowPill = (try? c.decodeIfPresent(Bool.self, forKey: .alwaysShowPill)) ?? def.alwaysShowPill
@@ -81,6 +88,11 @@ struct NyxoConfig: Codable, Equatable {
 
     var uiLocale: UILocale {
         locale.lowercased() == "en" ? .en : .zh
+    }
+
+    var textInteractionMode: TextInteractionMode {
+        if !avoidText { return .off }
+        return TextInteractionMode(rawValue: textInteraction.lowercased()) ?? .terrain
     }
 }
 

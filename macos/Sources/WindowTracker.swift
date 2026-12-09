@@ -210,7 +210,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
         preferredRightInset: CGFloat,
         preferredBottomInset: CGFloat,
         forceNow: Bool = false,
-        completion: @escaping @Sendable (TextAvoidanceResult?) -> Void
+        completion: @escaping @Sendable (TextAvoidanceResult?, TextTerrainMap?) -> Void
     ) {
         queue.async {
             let now = Date()
@@ -220,7 +220,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             defer { self.inFlight = false }
 
             guard let script = self.buildScript(targetSID: expectedSessionUUID) else {
-                completion(nil)
+                completion(nil, nil)
                 return
             }
 
@@ -228,7 +228,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             var errInfo: NSDictionary?
             let desc = script.executeAndReturnError(&errInfo)
             guard errInfo == nil, let raw = desc.stringValue, !raw.isEmpty else {
-                completion(nil)
+                completion(nil, nil)
                 return
             }
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
@@ -241,19 +241,19 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             }
 
             guard let nl = raw.firstIndex(of: "\n") else {
-                completion(nil)
+                completion(nil, nil)
                 return
             }
             let header = raw[..<nl].split(separator: "\t")
             guard header.count >= 3,
                   let cols = Int(header[1]), cols >= 30,
                   let rows = Int(header[2]), rows >= 10 else {
-                completion(nil)
+                completion(nil, nil)
                 return
             }
             let sid = String(header[0])
             if let exp = expectedSessionUUID, !exp.isEmpty, sid.caseInsensitiveCompare(exp) != .orderedSame {
-                completion(nil)
+                completion(nil, nil)
                 return
             }
 
@@ -261,7 +261,16 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             let allLines = body.split(separator: "\n", omittingEmptySubsequences: false)
             let startIdx = max(0, allLines.count - rows)
             let visibleLines = Array(allLines[startIdx...])
-            let widths = visibleLines.map { Self.displayWidth(of: $0) }
+            let terrainMap = TextTerrainMap.parse(
+                visibleLines: visibleLines,
+                cols: cols,
+                rows: rows,
+                paneSize: paneSize,
+                petSize: petSize,
+                preferredRightInset: preferredRightInset,
+                preferredBottomInset: preferredBottomInset
+            )
+            let widths = terrainMap.lineWidths
 
             let usableTopChrome: CGFloat = 46
             let innerH = max(120, paneSize.height - usableTopChrome)
@@ -316,7 +325,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                     insetBottom: floor(slotInsets[0]),
                     slidHorizontally: false,
                     ghostFade: false
-                ))
+                ), terrainMap)
                 return
             }
 
@@ -328,7 +337,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                     insetBottom: floor(slotInsets[cur]),
                     slidHorizontally: false,
                     ghostFade: false
-                ))
+                ), terrainMap)
                 return
             }
 
@@ -344,7 +353,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                         insetBottom: floor(slotInsets[best]),
                         slidHorizontally: false,
                         ghostFade: false
-                    ))
+                    ), terrainMap)
                 } else {
                     completion(TextAvoidanceResult(
                         slotIndex: cur,
@@ -352,7 +361,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                         insetBottom: floor(slotInsets[cur]),
                         slidHorizontally: false,
                         ghostFade: false
-                    ))
+                    ), terrainMap)
                 }
                 return
             }
@@ -372,7 +381,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                         insetBottom: floor(slotInsets[0]),
                         slidHorizontally: true,
                         ghostFade: false
-                    ))
+                    ), terrainMap)
                     return
                 }
                 let rightCandidates = (0..<slotInsets.count).filter { clearRightCol[$0] }
@@ -385,7 +394,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                         insetBottom: floor(slotInsets[bestR]),
                         slidHorizontally: true,
                         ghostFade: false
-                    ))
+                    ), terrainMap)
                     return
                 }
             }
@@ -397,7 +406,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 insetBottom: floor(slotInsets[cur]),
                 slidHorizontally: false,
                 ghostFade: true
-            ))
+            ), terrainMap)
         }
     }
 
@@ -464,6 +473,10 @@ final class WindowTracker {
                     lastTextDecision = nil
                     onTextAvoidanceChanged?(nil)
                 }
+                if lastTerrainMap != nil {
+                    lastTerrainMap = nil
+                    onTerrainUpdated?(nil)
+                }
             } else {
                 triggerImmediateTextScan()
             }
@@ -473,9 +486,11 @@ final class WindowTracker {
     var onTargetChanged: ((AnchorTarget?) -> Void)?
     var onStatusChanged: ((ITermBridgeStatus) -> Void)?
     var onTextAvoidanceChanged: ((TextAvoidanceResult?) -> Void)?
+    var onTerrainUpdated: ((TextTerrainMap?) -> Void)?
 
     private var lastEmittedTarget: AnchorTarget?
     private var lastTextDecision: TextAvoidanceResult?
+    private var lastTerrainMap: TextTerrainMap?
 
     func start() {
         scheduleGeomTimer(interval: 0.25)
@@ -598,12 +613,16 @@ final class WindowTracker {
             preferredRightInset: prefRight,
             preferredBottomInset: prefBottom,
             forceNow: forceNow
-        ) { [weak self] decision in
+        ) { [weak self] decision, terrain in
             Task { @MainActor in
                 guard let self = self, self.textAvoidanceEnabled else { return }
                 if decision != self.lastTextDecision {
                     self.lastTextDecision = decision
                     self.onTextAvoidanceChanged?(decision)
+                }
+                if let t = terrain {
+                    self.lastTerrainMap = t
+                    self.onTerrainUpdated?(t)
                 }
             }
         }

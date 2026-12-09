@@ -37,6 +37,21 @@ final class PixelCanvasView: NSView {
     var alwaysShowPill: Bool = false {
         didSet { needsDisplay = true }
     }
+    var flipHorizontal: Bool = false {
+        didSet { if oldValue != flipHorizontal { needsDisplay = true } }
+    }
+    var tiltDegrees: CGFloat = 0 {
+        didSet { if abs(oldValue - tiltDegrees) > 0.15 { needsDisplay = true } }
+    }
+    var bobOffsetY: CGFloat = 0 {
+        didSet { if abs(oldValue - bobOffsetY) > 0.15 { needsDisplay = true } }
+    }
+    var scaleMultiplier: CGFloat = 1.0 {
+        didSet { if abs(oldValue - scaleMultiplier) > 0.005 { needsDisplay = true } }
+    }
+    var habitatFX: HabitatFX = .none {
+        didSet { if oldValue != habitatFX { needsDisplay = true } }
+    }
 
     var onDragMoved: ((NSPoint) -> Void)?
     var onDragEnded: ((NSPoint) -> Void)?
@@ -179,10 +194,31 @@ final class PixelCanvasView: NSView {
         let spriteW = CGFloat(theme.pixelWidth) * pixelScale
         let spriteH = CGFloat(theme.pixelHeight) * pixelScale
         let originX = floor((bounds.width - spriteW) / 2.0)
-        let originY = Self.topPadding
+        let originY = Self.topPadding - bobOffsetY
+
+        // Ambient root tendrils drawn cleanly behind rooted plants
+        if case let .rootsAndBloom(vitality, blooming, phase) = habitatFX {
+            drawRootedHabitatFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, vitality: vitality, blooming: blooming, phase: phase)
+        }
 
         ctx.saveGState()
         ctx.setShouldAntialias(false)
+
+        // Apply crisp center-pivoted horizontal flip, tilt rotation, and growth/landing scale
+        let centerX = originX + spriteW * 0.5
+        let centerY = originY + spriteH * 0.5
+        let needsTransform = flipHorizontal || abs(tiltDegrees) > 0.1 || abs(scaleMultiplier - 1.0) > 0.005
+        if needsTransform {
+            ctx.translateBy(x: centerX, y: centerY)
+            if abs(tiltDegrees) > 0.1 {
+                ctx.rotate(by: tiltDegrees * .pi / 180.0)
+            }
+            let sx: CGFloat = (flipHorizontal ? -1.0 : 1.0) * scaleMultiplier
+            let sy: CGFloat = scaleMultiplier
+            ctx.scaleBy(x: sx, y: sy)
+            ctx.translateBy(x: -centerX, y: -centerY)
+        }
+
         if flashSilhouette {
             ctx.setShadow(
                 offset: .zero,
@@ -224,11 +260,113 @@ final class PixelCanvasView: NSView {
         ctx.endTransparencyLayer()
         ctx.restoreGState()
 
+        // Foreground pixel-art ambient habitat FX (bubbles / glitch scan / ledge grip sparks)
+        switch habitatFX {
+        case .bubbles(let phase):
+            drawWaterBubblesFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: phase)
+        case .glitchScan(let intensity, let phase):
+            drawGlitchScanFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, intensity: intensity, phase: phase)
+        case .ledgeGrip(let phase):
+            drawLedgeGripFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: phase)
+        case .rootsAndBloom, .none:
+            break
+        }
+
         let hasToast = !(toastText ?? "").isEmpty
         let showPill = hasToast || isHovered || alwaysShowPill || effectiveState.isUrgent
         if showPill {
-            drawStatusPill(in: ctx, belowY: originY + spriteH + 4, hasToast: hasToast)
+            drawStatusPill(in: ctx, belowY: Self.topPadding + spriteH + 4, hasToast: hasToast)
         }
+    }
+
+    private func drawWaterBubblesFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        let trailX = flipHorizontal ? (originX + spriteW + 2) : (originX - 8)
+        for i in 0..<3 {
+            let cycle = (phase * 0.75 + Double(i) * 0.33).truncatingRemainder(dividingBy: 1.0)
+            let bx = floor(trailX + CGFloat(sin(phase * 3.0 + Double(i) * 2.1)) * 4.0)
+            let by = floor(originY + spriteH * 0.65 - CGFloat(cycle) * spriteH * 0.72)
+            let sz: CGFloat = (i == 0) ? 4 : 3
+            let alpha = CGFloat(1.0 - cycle) * 0.85
+            ctx.setFillColor(NSColor(srgbRed: 0.42, green: 0.86, blue: 1.0, alpha: alpha).cgColor)
+            ctx.fill(CGRect(x: bx, y: by, width: sz, height: sz))
+            ctx.setFillColor(NSColor(white: 1.0, alpha: alpha * 0.9).cgColor)
+            ctx.fill(CGRect(x: bx, y: by, width: 1.5, height: 1.5))
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawGlitchScanFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, intensity: CGFloat, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        let lines = 4
+        for i in 0..<lines {
+            let t = (phase * 6.0 + Double(i) * 1.7).truncatingRemainder(dividingBy: 1.0)
+            let ly = floor(originY + CGFloat(t) * spriteH)
+            let lx = floor(originX - 6 + CGFloat(sin(phase * 19.0 + Double(i))) * 8)
+            let lw = floor(spriteW * (0.35 + CGFloat(i % 2) * 0.4))
+            let col = (i % 2 == 0)
+                ? NSColor(srgbRed: 0.30, green: 0.90, blue: 0.82, alpha: min(0.85, intensity)).cgColor
+                : NSColor(srgbRed: 0.72, green: 0.55, blue: 1.0, alpha: min(0.80, intensity)).cgColor
+            ctx.setFillColor(col)
+            ctx.fill(CGRect(x: lx, y: ly, width: lw, height: 2.0))
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawRootedHabitatFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, vitality: Int, blooming: Bool, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        let baseY = floor(originY + spriteH - 3)
+        let cx = floor(originX + spriteW * 0.5)
+        let vineDark = NSColor(srgbRed: 0.14, green: 0.46, blue: 0.28, alpha: 0.92).cgColor
+        let leafMint = NSColor(srgbRed: 0.42, green: 0.91, blue: 0.61, alpha: 0.95).cgColor
+        let petalPink = NSColor(srgbRed: 1.0, green: 0.58, blue: 0.68, alpha: 0.95).cgColor
+        let pollenGold = NSColor(srgbRed: 1.0, green: 0.88, blue: 0.40, alpha: 0.90).cgColor
+
+        // Organic spreading root tendrils scaling with vitality (1..5)
+        let spread = CGFloat(10 + vitality * 6)
+        ctx.setFillColor(vineDark)
+        ctx.fill(CGRect(x: cx - spread, y: baseY + 1, width: spread * 2, height: 3))
+        ctx.fill(CGRect(x: cx - spread - 4, y: baseY + 3, width: 8, height: 2))
+        ctx.fill(CGRect(x: cx + spread - 4, y: baseY + 3, width: 8, height: 2))
+
+        // Sprouting edge leaves
+        ctx.setFillColor(leafMint)
+        for i in 0..<min(4, vitality) {
+            let side: CGFloat = (i % 2 == 0) ? -1 : 1
+            let dist = CGFloat(12 + (i / 2) * 14)
+            let sway = CGFloat(sin(phase * 2.2 + Double(i))) * 1.5
+            ctx.fill(CGRect(x: floor(cx + side * dist), y: floor(baseY - 3 + sway), width: 5, height: 3))
+        }
+
+        // Blooming petals & floating golden spores when AI is active or vitality >= 3
+        if blooming || vitality >= 3 {
+            ctx.setFillColor(petalPink)
+            ctx.fill(CGRect(x: floor(cx - spread + 2), y: baseY - 5, width: 4, height: 4))
+            ctx.fill(CGRect(x: floor(cx + spread - 6), y: baseY - 5, width: 4, height: 4))
+            if blooming {
+                for i in 0..<3 {
+                    let cyc = (phase * 0.55 + Double(i) * 0.33).truncatingRemainder(dividingBy: 1.0)
+                    let px = floor(originX + spriteW * CGFloat(0.2 + Double(i) * 0.3) + CGFloat(sin(phase * 2.8 + Double(i))) * 6)
+                    let py = floor(originY + spriteH * 0.4 - CGFloat(cyc) * 26)
+                    ctx.setFillColor(pollenGold)
+                    ctx.fill(CGRect(x: px, y: py, width: 3, height: 3))
+                }
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawLedgeGripFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        let sparkAlpha = CGFloat(0.55 + 0.45 * abs(sin(phase * 12.0)))
+        ctx.setFillColor(NSColor(srgbRed: 1.0, green: 0.86, blue: 0.40, alpha: sparkAlpha).cgColor)
+        ctx.fill(CGRect(x: floor(originX - 2), y: floor(originY + 8), width: 3, height: 3))
+        ctx.fill(CGRect(x: floor(originX - 6), y: floor(originY + 13), width: 2, height: 2))
+        ctx.restoreGState()
     }
 
     private func drawStatusPill(in ctx: CGContext, belowY: CGFloat, hasToast: Bool) {

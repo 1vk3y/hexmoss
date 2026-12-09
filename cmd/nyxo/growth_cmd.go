@@ -109,6 +109,10 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 		"  " + renderElementBadge(r, elemKey) +
 		"  " + r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Background(lipgloss.Color("#1E283A")).Padding(0, 1).
 		Render(fmt.Sprintf("Stage %d", sp.EffectiveDisplayStage()))
+	if th != nil {
+		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#C29BFF")).Background(lipgloss.Color("#201830")).Padding(0, 1).
+			Render(sprite.LocomotionLabel(th.LocomotionForStage(sp.EffectiveDisplayStage())))
+	}
 	if sp.Locked {
 		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#FFD166")).Bold(true).Padding(0, 1).
 			Render("🔒 定形锁 Lock")

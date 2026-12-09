@@ -97,6 +97,8 @@ func (m *configTUIModel) stepCurrent(dir int) {
 		nextVal = cycleList(m.species, curVal, dir)
 	case "placement":
 		nextVal = cycleList([]string{"attached", "floating"}, curVal, dir)
+	case "text_interaction":
+		nextVal = cycleList([]string{"terrain", "dodge", "off"}, curVal, dir)
 	case "scale":
 		nextVal = cycleList([]string{"small", "medium", "large"}, curVal, dir)
 	case "speed":
@@ -274,7 +276,9 @@ func shortConfigLabel(key string) string {
 	case "occlusion_sync":
 		return "同层级自然遮挡"
 	case "avoid_text":
-		return "智能避让终端文字"
+		return "文字避让与互动总开关"
+	case "text_interaction":
+		return "文字生态互动模式"
 	case "click_through":
 		return "常驻点击穿透"
 	case "pop_out_urgent":
