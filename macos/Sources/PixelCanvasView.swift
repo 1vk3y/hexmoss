@@ -157,6 +157,12 @@ final class PixelCanvasView: NSView {
     var pokeSquashY: CGFloat = 1.0 {
         didSet { if abs(oldValue - pokeSquashY) > 0.004 { needsDisplay = true } }
     }
+    var pokeStateOverride: BuddyState? {
+        didSet { if oldValue != pokeStateOverride { needsDisplay = true } }
+    }
+    var pokeFrameOverride: Int? {
+        didSet { if oldValue != pokeFrameOverride { needsDisplay = true } }
+    }
 
     private var cachedChromaKey: String = ""
     private var cachedChromaPalette: [UInt8: CGColor] = [:]
@@ -369,9 +375,11 @@ final class PixelCanvasView: NSView {
 
         guard let theme = theme else { return }
         let stageObj = theme.stageObj(for: activeStage)
-        let anim = stageObj.animation(for: effectiveState)
+        let activeDrawState = (tradeOrbProgress <= 0 && !showCommandQuestionMark) ? (pokeStateOverride ?? effectiveState) : effectiveState
+        let anim = stageObj.animation(for: activeDrawState)
         guard !anim.frames.isEmpty else { return }
-        let frame = anim.frames[frameIndex % anim.frames.count]
+        let activeDrawIndex = (tradeOrbProgress <= 0 && !showCommandQuestionMark) ? (pokeFrameOverride ?? frameIndex) : frameIndex
+        let frame = anim.frames[abs(activeDrawIndex) % anim.frames.count]
         let palette = resolvedPalette(for: theme, stageObj: stageObj)
 
         let effScale = renderPixelScale
@@ -383,6 +391,10 @@ final class PixelCanvasView: NSView {
         // M6 Driven Hyper-Drive pixel flame aura drawn cleanly behind the creature
         if tradeOrbProgress <= 0 && hyperAuraActive && !showCommandQuestionMark {
             drawHyperDriveAuraFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: hyperAuraPhase)
+        }
+        // M6 Feisty Bristled-Fur radial spikes drawn behind/around the puffed-up creature
+        if tradeOrbProgress <= 0 && pokeReaction == .tantrum && !showCommandQuestionMark {
+            drawBristledFurSpikesFX(in: ctx, originX: originX, originY: originY, spriteW: spriteW, spriteH: spriteH, phase: pokeReactionPhase)
         }
 
         // Ambient root tendrils drawn cleanly behind rooted plants
@@ -864,6 +876,45 @@ final class PixelCanvasView: NSView {
             let sy = floor(baseY - 6 - CGFloat(cyc) * (spriteH + 14))
             ctx.setFillColor(i % 2 == 0 ? innerGold : plasmaCyan)
             ctx.fill(CGRect(x: sx, y: sy, width: 3, height: 3))
+        }
+        ctx.restoreGState()
+    }
+
+    /// Outward-radiating stepped-pixel bristled fur & static spikes during a Feisty tantrum,
+    /// visually puffing up the creature's silhouette like a startled bristled cat!
+    private func drawBristledFurSpikesFX(in ctx: CGContext, originX: CGFloat, originY: CGFloat, spriteW: CGFloat, spriteH: CGFloat, phase: Double) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+
+        let cx = originX + spriteW * 0.5
+        let cy = originY + spriteH * 0.52
+        let rx = spriteW * 0.50
+        let ry = spriteH * 0.46
+        let pulse = CGFloat(0.75 + 0.25 * abs(sin(phase * 22.0)))
+
+        let spikeOuter = NSColor(srgbRed: 1.00, green: 0.34, blue: 0.36, alpha: 0.90).cgColor
+        let spikeCore = NSColor(srgbRed: 1.00, green: 0.90, blue: 0.42, alpha: 0.95).cgColor
+        let spikeTip = NSColor(srgbRed: 0.98, green: 0.99, blue: 1.00, alpha: 0.95).cgColor
+
+        // 10 crisp radial pixel spikes bursting outward around ears, cheeks, sides & tail
+        let spikeCount = 10
+        for i in 0..<spikeCount {
+            let angle = (Double(i) / Double(spikeCount)) * Double.pi * 2.0 + sin(phase * 14.0) * 0.08
+            // Skip straight downward beneath the feet so it looks like fur/mane bristling upward & outward
+            if sin(angle) > 0.72 { continue }
+            let cosA = CGFloat(cos(angle))
+            let sinA = CGFloat(sin(angle))
+            let spikeLen: CGFloat = (i % 2 == 0 ? 11.0 : 8.0) * pulse
+            for step in 0..<3 {
+                let frac = CGFloat(step) / 2.0
+                let distX = rx + 2.0 + spikeLen * frac
+                let distY = ry + 1.0 + spikeLen * frac
+                let pxSize: CGFloat = (step == 0) ? 4.0 : ((step == 1) ? 3.0 : 2.0)
+                let sx = floor(cx + cosA * distX - pxSize * 0.5)
+                let sy = floor(cy + sinA * distY - pxSize * 0.5)
+                ctx.setFillColor(step == 0 ? spikeOuter : (step == 1 ? spikeCore : spikeTip))
+                ctx.fill(CGRect(x: sx, y: sy, width: pxSize, height: pxSize))
+            }
         }
         ctx.restoreGState()
     }

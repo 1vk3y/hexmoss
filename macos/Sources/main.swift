@@ -2041,30 +2041,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         switch activePokePersonality {
         case .feisty:
-            // Furious rapid jumping tantrum + intense squash/stretch + angry head shake!
+            // Puffed-up bristled body + frantic limb flailing (rapidly alternating raised-paw & waving frames!) + high jumps + head thrash
             let hopWave = abs(sin(elapsed * 24.0))
-            let shake = sin(elapsed * 38.0)
-            canvasView.pokeOffsetY = CGFloat(hopWave * 12.0 * fadeOut)
-            canvasView.pokeTiltDegrees = CGFloat(shake * 9.5 * fadeOut)
-            canvasView.pokeSquashX = 1.0 + CGFloat((0.5 - hopWave) * 0.24 * fadeOut)
-            canvasView.pokeSquashY = 1.0 - CGFloat((0.5 - hopWave) * 0.22 * fadeOut)
+            let shake = sin(elapsed * 42.0)
+            let puff = 0.20 * fadeOut
+            canvasView.pokeStateOverride = .working
+            canvasView.pokeFrameOverride = (Int(elapsed * 10.0) % 2 == 0) ? 1 : 3
+            canvasView.pokeOffsetY = CGFloat(hopWave * 15.0 * fadeOut)
+            canvasView.pokeTiltDegrees = CGFloat(shake * 13.0 * fadeOut)
+            canvasView.pokeSquashX = 1.0 + CGFloat(puff + (0.4 - hopWave) * 0.14 * fadeOut)
+            canvasView.pokeSquashY = 1.0 + CGFloat(0.06 * fadeOut - (0.4 - hopWave) * 0.14 * fadeOut)
         case .driven:
-            // Crisp hyped power-hop
+            // Excited paws-up cheer pose + blazing Hyper-Drive aura
             let hopWave = abs(sin(elapsed * 11.0)) * max(0.0, 1.0 - elapsed / 1.4)
+            canvasView.pokeStateOverride = .working
+            canvasView.pokeFrameOverride = 1
             canvasView.pokeOffsetY = CGFloat(hopWave * 8.0)
             canvasView.pokeTiltDegrees = CGFloat(sin(elapsed * 12.0) * 4.0 * fadeOut)
             canvasView.pokeSquashX = 1.0 - CGFloat(hopWave * 0.08)
             canvasView.pokeSquashY = 1.0 + CGFloat(hopWave * 0.10)
         case .playful:
-            // Cheeky quick double-bounce + mischievous wiggle
+            // Cheeky paw-wave pose + quick bounce + scamper
             let bounce = abs(sin(elapsed * 13.0)) * max(0.0, 1.0 - elapsed / 1.2)
+            canvasView.pokeStateOverride = .idle
+            canvasView.pokeFrameOverride = 14
             canvasView.pokeOffsetY = CGFloat(bounce * 7.0)
             canvasView.pokeTiltDegrees = CGFloat(sin(elapsed * 14.0) * 6.5 * fadeOut)
             canvasView.pokeSquashX = 1.0 + CGFloat((0.4 - bounce) * 0.10)
             canvasView.pokeSquashY = 1.0 - CGFloat((0.4 - bounce) * 0.10)
         case .calm:
-            // Soft, serene gentle nuzzle bob
+            // Blissful closed-eye smile frame + soft nuzzle sway + floating heart
             let sway = sin(elapsed * 5.2)
+            canvasView.pokeStateOverride = .idle
+            canvasView.pokeFrameOverride = 8
             canvasView.pokeOffsetY = CGFloat(max(0, sway) * 3.0 * fadeOut)
             canvasView.pokeTiltDegrees = CGFloat(sway * 3.0 * fadeOut)
             canvasView.pokeSquashX = 1.0 + CGFloat(sway * 0.04 * fadeOut)
@@ -2078,6 +2087,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pokeStartAt = nil
         canvasView?.pokeReaction = nil
         canvasView?.pokeReactionPhase = 0
+        canvasView?.pokeStateOverride = nil
+        canvasView?.pokeFrameOverride = nil
         canvasView?.pokeOffsetY = 0
         canvasView?.pokeTiltDegrees = 0
         canvasView?.pokeSquashX = 1.0
