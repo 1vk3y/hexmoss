@@ -24,11 +24,13 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 
 	var (
 		profileFile string
+		configFile  string
 		customDir   string
 		schemeFlag  string
 		asJSON      bool
 	)
 	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
+	fs.StringVar(&configFile, "config-file", config.DefaultConfigPath(), "Config JSON path")
 	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom JSON species packs")
 	fs.StringVar(&schemeFlag, "color-scheme", "dark", "Color scheme for portrait: auto, dark, or light")
 	fs.BoolVar(&asJSON, "json", false, "Output raw growth profile JSON")
@@ -61,8 +63,10 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 	r := newUIRenderer(stdout)
 
 	reg, _ := loadRegistry(customDir)
+	appCfg, _ := config.Load(configFile)
 	sp := prof.EnsureSpecies(prof.ActiveSpecies)
 	th, _ := reg.Get(sp.Species)
+	progTheme := reg.ResolveProgressionTheme(appCfg.ProgressionTheme, th)
 
 	stageTitle := sp.Species
 	dexTag := ""
@@ -152,13 +156,22 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#7BF7DE")).Background(lipgloss.Color("#162A35")).Padding(0, 1).
 			Render("⇄ OT: "+sp.OriginalTrainer)
 	}
+	if th != nil && th.DLCPack != "" {
+		dlcTitle := th.DLCPack
+		if m, ok := reg.DLC(th.DLCPack); ok && m != nil {
+			dlcTitle = m.EffectiveTitle()
+		}
+		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#C29BFF")).Background(lipgloss.Color("#231938")).Padding(0, 1).
+			Render("📦 "+dlcTitle)
+	}
 
+	lvBadge := progTheme.FormatLevelBadge(sp.Level, appCfg.Locale)
 	var lvLine string
 	if sp.Level >= growth.MaxLevel {
-		lvLine = r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render(fmt.Sprintf("Lv.%d MAX", sp.Level)) +
+		lvLine = r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render(lvBadge+" MAX") +
 			"  " + bar + "  " + r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Render(fmt.Sprintf("Total %d XP", sp.TotalXP))
 	} else {
-		lvLine = r.NewStyle().Foreground(ev.FG).Bold(true).Render(fmt.Sprintf("Lv.%-2d", sp.Level)) +
+		lvLine = r.NewStyle().Foreground(ev.FG).Bold(true).Render(lvBadge) +
 			"  " + bar + "  " + r.NewStyle().Foreground(lipgloss.Color("#D5E2F5")).Render(fmt.Sprintf("%d/%d XP (%d%%)", sp.XP, needXP, pct))
 	}
 
@@ -264,20 +277,36 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	var nutRows []string
 	nutHeader := r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("⚡ 5 维 AI 养分 / AI Feeding Nutrients")
+	if progTheme != nil && strings.TrimSpace(progTheme.DisplayName) != "" {
+		nutHeader += "  " + r.NewStyle().Foreground(lipgloss.Color("#C29BFF")).Background(lipgloss.Color("#231938")).Padding(0, 1).
+			Render("✦ "+progTheme.DisplayName)
+	}
 	if domVal > 0 {
+		domLabel := progTheme.NutrientLabel(domKey, growth.NutrientLabel(domKey))
 		nutHeader += "   " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(nutColors[domKey]).Bold(true).Padding(0, 1).
-			Render("主导: "+growth.NutrientLabel(domKey))
+			Render("主导: "+domLabel)
 	}
 	nutRows = append(nutRows, nutHeader, "")
-	for _, spec := range growth.AllNutrientSpecs() {
+	nutSpecs := growth.AllNutrientSpecs()
+	lblWidth := 16
+	resolvedNutLabels := make([]string, len(nutSpecs))
+	for i, spec := range nutSpecs {
+		lbl := progTheme.NutrientLabel(spec.Key, spec.Label)
+		resolvedNutLabels[i] = lbl
+		if w := lipgloss.Width(lbl); w > lblWidth {
+			lblWidth = w
+		}
+	}
+	for i, spec := range nutSpecs {
 		v := prof.Nutrients.Get(spec.Key)
 		barPct := (v * 100) / maxVal
 		if barPct > 100 {
 			barPct = 100
 		}
 		accent := nutColors[spec.Key]
+		lbl := resolvedNutLabels[i]
 		row := fmt.Sprintf("  %s  %s  %s  %s",
-			r.NewStyle().Foreground(accent).Bold(true).Render(padRightDisplay(spec.Label, 16)),
+			r.NewStyle().Foreground(accent).Bold(true).Render(padRightDisplay(lbl, lblWidth)),
 			renderColoredProgressBar(r, barPct, 18, accent),
 			r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(padRightDisplay(fmt.Sprintf("%4d", v), 5)),
 			r.NewStyle().Foreground(lipgloss.Color("#637491")).Render(spec.Hint),
@@ -332,12 +361,16 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 
 	var (
 		profileFile string
+		configFile  string
 		customDir   string
 		schemeFlag  string
+		dlcFilter   string
 	)
 	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
+	fs.StringVar(&configFile, "config-file", config.DefaultConfigPath(), "Config JSON path")
 	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom JSON species packs")
 	fs.StringVar(&schemeFlag, "color-scheme", "dark", "Color scheme for sprites: auto, dark, or light")
+	fs.StringVar(&dlcFilter, "dlc", "all", "Filter atlas by pack source: all, core, forged, or <dlc-id>")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -349,8 +382,33 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 		_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
 	}
 	prof, _ := growth.LoadProfile(profileFile)
+	appCfg, _ := config.Load(configFile)
 	reg, _ := loadRegistry(customDir)
 	unlockedAtlas, totalAtlas := countAtlasProgress(reg, prof)
+
+	filterKey := strings.ToLower(strings.TrimSpace(dlcFilter))
+	if filterKey == "" {
+		filterKey = "all"
+	}
+	var speciesList []*sprite.Theme
+	for _, th := range reg.ListSpecies() {
+		switch filterKey {
+		case "all":
+			speciesList = append(speciesList, th)
+		case "core", "builtin":
+			if th.Source == sprite.SourceBuiltin && th.DLCPack == "" {
+				speciesList = append(speciesList, th)
+			}
+		case "forged", "custom":
+			if th.Source == sprite.SourceCustom && th.DLCPack == "" {
+				speciesList = append(speciesList, th)
+			}
+		default:
+			if strings.EqualFold(th.DLCPack, filterKey) {
+				speciesList = append(speciesList, th)
+			}
+		}
+	}
 
 	scheme, err := resolveColorSchemeFlag(schemeFlag)
 	if err != nil {
@@ -364,17 +422,30 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 		pct = (unlockedAtlas * 100) / totalAtlas
 	}
 	headerBar := renderColoredProgressBar(r, pct, 18, "#4CE0C5")
-	fmt.Fprintln(stdout, renderBrandHeader(r, "图鉴名录 / Atlas"))
+	atlasTitle := "图鉴名录 / Atlas"
+	if filterKey != "all" {
+		if m, ok := reg.DLC(filterKey); ok && m != nil {
+			atlasTitle = fmt.Sprintf("图鉴名录 / Atlas · 📦 %s", m.EffectiveTitle())
+		} else {
+			atlasTitle = fmt.Sprintf("图鉴名录 / Atlas · [%s]", filterKey)
+		}
+	}
+	fmt.Fprintln(stdout, renderBrandHeader(r, atlasTitle))
 	fmt.Fprintf(stdout, "  %s  %s  %s\n\n",
 		r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Render("收集进度 / Progress"),
 		headerBar,
 		r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(fmt.Sprintf("%d / %d (%d%%)", unlockedAtlas, totalAtlas, pct)),
 	)
 
-	for _, th := range reg.ListSpecies() {
+	if len(speciesList) == 0 {
+		fmt.Fprintf(stdout, "  未找到匹配 --dlc %q 的物种。运行 `nyxo dlc list` 查看已安装的资料片。\n\n", filterKey)
+	}
+
+	for _, th := range speciesList {
 		sp := prof.EnsureSpecies(th.Name)
 		ev := visualForElement(th.Element)
 		isActive := strings.EqualFold(prof.ActiveSpecies, th.Name)
+		cardPT := reg.ResolveProgressionTheme(appCfg.ProgressionTheme, th)
 
 		// Sprite preview of current unlocked stage
 		spriteStage := sp.EffectiveDisplayStage()
@@ -390,7 +461,15 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 			"  " + renderElementBadge(r, th.Element) +
 			"  " + r.NewStyle().Foreground(lipgloss.Color("#FFD599")).Background(lipgloss.Color("#2C2115")).Padding(0, 1).
 			Render(growth.PersonalityLabel(string(sp.EffectivePersonality()))) +
-			"  " + r.NewStyle().Foreground(ev.FG).Bold(true).Render(fmt.Sprintf("Lv.%d", sp.Level))
+			"  " + r.NewStyle().Foreground(ev.FG).Bold(true).Render(cardPT.FormatLevelBadge(sp.Level, appCfg.Locale))
+		if th.DLCPack != "" {
+			dlcLabel := th.DLCPack
+			if m, ok := reg.DLC(th.DLCPack); ok && m != nil {
+				dlcLabel = m.EffectiveTitle()
+			}
+			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#C29BFF")).Background(lipgloss.Color("#231938")).Padding(0, 1).
+				Render("📦 "+dlcLabel)
+		}
 		if isActive {
 			cardTitle += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(ev.FG).Bold(true).Padding(0, 1).
 				Render("● 当前伴侣")

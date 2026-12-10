@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -362,5 +363,143 @@ func TestTradeCLIDemoAndThreeStepSignedFlow(t *testing.T) {
 	loadedB, err := growth.LoadProfile(profB)
 	if err != nil || loadedB.ActiveSpecies != "astra" || loadedB.TotalTrades != 1 {
 		t.Fatalf("unexpected Bob profile after finish: err=%v active=%q trades=%d", err, loadedB.ActiveSpecies, loadedB.TotalTrades)
+	}
+}
+
+func TestDLCCLIEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("NO_COLOR", "1")
+	dlcDir := filepath.Join(dir, "dlc")
+	cfgFile := filepath.Join(dir, "config.json")
+	profFile := filepath.Join(dir, "profile.json")
+	t.Setenv(sprite.EnvDLCDir, dlcDir)
+	t.Setenv("NYXO_CONFIG", cfgFile)
+	t.Setenv("NYXO_PROFILE", profFile)
+
+	// Build a minimal valid source DLC folder
+	srcDLC := filepath.Join(dir, "src_insect")
+	if err := os.MkdirAll(filepath.Join(srcDLC, "packs"), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	manifestJSON := `{
+  "id": "test_micro",
+  "name": "Test Micro",
+  "title_zh": "微虫测试",
+  "title_en": "Test Micro",
+  "version": "1.0.0",
+  "author": "@1vk3y",
+  "license": "CC-BY-4.0",
+  "species_files": ["packs/micro_bug.json"],
+  "progression_theme": {
+    "id": "metamorphosis",
+    "display_name": "蜕变羽化 / Metamorphosis",
+    "nutrient_labels": {
+      "compute": "甲壳算能",
+      "craft": "工巧触角"
+    },
+    "tiers": [
+      {"min_level": 1, "label_zh": "卵化期", "label_en": "Eggling"},
+      {"min_level": 5, "label_zh": "若虫期", "label_en": "Nymph"}
+    ]
+  }
+}`
+	if err := os.WriteFile(filepath.Join(srcDLC, "dlc-manifest.json"), []byte(manifestJSON), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	packJSON := `{
+  "name": "micro_bug",
+  "displayName": "微晶虫 (MicroBug)",
+  "description": "Test cyber beetle",
+  "element": "grass",
+  "locomotion": "walker",
+  "renderMode": "pixel",
+  "width": 4,
+  "height": 2,
+  "palette": { ".": "transparent", "G": "#4CE0C5" },
+  "states": {
+    "idle": { "fps": 2, "frames": [{ "pixels": ["....", ".GG.", ".GG.", "...."] }] }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(srcDLC, "packs", "micro_bug.json"), []byte(packJSON), 0644); err != nil {
+		t.Fatalf("write pack: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	zipPath := filepath.Join(dir, "test_micro.nyxodlc.zip")
+
+	// 1. Pack
+	if code := run([]string{"dlc", "pack", srcDLC, "--out", zipPath}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "test_micro") {
+		t.Fatalf("dlc pack failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 2. Install
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"dlc", "install", zipPath, "--dlc-dir", dlcDir, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "micro_bug") {
+		t.Fatalf("dlc install failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 3. List
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"dlc", "list", "--dlc-dir", dlcDir, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "微虫测试") {
+		t.Fatalf("dlc list failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 4. Verify --builtin-only excludes DLC species
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"list", "--builtin-only", "--json"}, nil, &out, &errBuf); code != 0 || strings.Contains(out.String(), "micro_bug") {
+		t.Fatalf("list --builtin-only leaked DLC species: code=%d", code)
+	}
+
+	// 5. Atlas --dlc filter + Lock select + Stats progression skin
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"atlas", "--dlc", "test_micro", "--profile-file", profFile, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "MicroBug") || strings.Contains(out.String(), "Starcat") {
+		t.Fatalf("atlas --dlc failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Level up micro_bug to Lv.5 in profile to test Nymph tier & custom nutrient label
+	prof := growth.NewProfile()
+	prof.ActiveSpecies = "micro_bug"
+	sp := prof.EnsureSpecies("micro_bug")
+	sp.Level = 5
+	sp.TotalXP = 500
+	if err := growth.SaveProfileAtomic(profFile, prof); err != nil {
+		t.Fatalf("save profile: %v", err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"stats", "--profile-file", profFile, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("stats failed (code=%d): err=%q", code, errBuf.String())
+	}
+	statsStr := out.String()
+	if !strings.Contains(statsStr, "若虫期") || !strings.Contains(statsStr, "甲壳算能") {
+		t.Fatalf("expected metamorphosis tier & custom nutrient label in stats, got:\n%s", statsStr)
+	}
+
+	// 6. Disable -> Enable -> Remove (confirm profile XP/level stays intact!)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"dlc", "disable", "test_micro", "--dlc-dir", dlcDir, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("dlc disable failed: %s", errBuf.String())
+	}
+	out.Reset()
+	if code := run([]string{"atlas", "--dlc", "test_micro", "--profile-file", profFile, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 || strings.Contains(out.String(), "MicroBug") {
+		t.Fatalf("disabled DLC should not appear in atlas: %s", out.String())
+	}
+	out.Reset()
+	if code := run([]string{"dlc", "enable", "test_micro", "--dlc-dir", dlcDir, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("dlc enable failed: %s", errBuf.String())
+	}
+	out.Reset()
+	if code := run([]string{"dlc", "remove", "test_micro", "--dlc-dir", dlcDir, "--config-file", cfgFile}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("dlc remove failed: %s", errBuf.String())
+	}
+	loadedProf, err := growth.LoadProfile(profFile)
+	if err != nil || loadedProf.EnsureSpecies("micro_bug").Level != 5 || loadedProf.EnsureSpecies("micro_bug").TotalXP != 500 {
+		t.Fatalf("expected profile XP/level to remain intact after DLC removal: %+v err=%v", loadedProf, err)
 	}
 }

@@ -942,6 +942,7 @@ struct ThemeSpec: Decodable {
     let element: String?
     let locomotion: String?
     let rarity: String?
+    let dlcPack: String?
     let genomeHash: String?
     let creator: CreatorMetaSpec?
     let renderMode: String?
@@ -953,8 +954,116 @@ struct ThemeSpec: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case name, displayName, description, kind, starter, dexNumber, element, locomotion, rarity
+        case dlcPack = "dlc_pack"
         case genomeHash = "genome_hash"
         case creator, renderMode, width, height, palette, states, evolutions
+    }
+}
+
+struct ProgressionTierModel: Decodable, Equatable {
+    let minLevel: Int
+    let labelZH: String?
+    let labelEN: String?
+
+    enum CodingKeys: String, CodingKey {
+        case minLevel = "min_level"
+        case labelZH = "label_zh"
+        case labelEN = "label_en"
+    }
+}
+
+struct ProgressionThemeModel: Decodable, Equatable {
+    let id: String
+    let displayName: String?
+    let nutrientLabels: [String: String]?
+    let tiers: [ProgressionTierModel]?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case displayName = "display_name"
+        case nutrientLabels = "nutrient_labels"
+        case tiers
+    }
+
+    func tier(for level: Int) -> ProgressionTierModel? {
+        guard let tiers = tiers, !tiers.isEmpty else { return nil }
+        var best: ProgressionTierModel?
+        for t in tiers {
+            if level >= t.minLevel {
+                if best == nil || t.minLevel >= best!.minLevel {
+                    best = t
+                }
+            }
+        }
+        return best
+    }
+
+    func formatLevelBadge(level: Int, locale: UILocale) -> String {
+        let base = "Lv.\(level)"
+        guard let matched = tier(for: level) else { return base }
+        let zh = matched.labelZH?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let en = matched.labelEN?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch locale {
+        case .en:
+            if !en.isEmpty { return "\(base) · \(en)" }
+            if !zh.isEmpty { return "\(base) · \(zh)" }
+            return base
+        case .zh:
+            if !zh.isEmpty { return "\(base) · \(zh)" }
+            if !en.isEmpty { return "\(base) · \(en)" }
+            return base
+        }
+    }
+
+    func nutrientLabel(for key: String, fallback: String) -> String {
+        if let mapped = nutrientLabels?[key.lowercased()]?.trimmingCharacters(in: .whitespacesAndNewlines), !mapped.isEmpty {
+            return mapped
+        }
+        return fallback
+    }
+}
+
+struct DLCManifestModel: Decodable, Equatable {
+    let id: String
+    let name: String?
+    let titleZH: String?
+    let titleEN: String?
+    let version: String?
+    let description: String?
+    let author: String?
+    let license: String?
+    let speciesFiles: [String]?
+    let eggFiles: [String]?
+    let progressionTheme: ProgressionThemeModel?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, version, description, author, license
+        case titleZH = "title_zh"
+        case titleEN = "title_en"
+        case speciesFiles = "species_files"
+        case eggFiles = "egg_files"
+        case progressionTheme = "progression_theme"
+    }
+
+    var normalizedID: String {
+        id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func effectiveTitle(for locale: UILocale) -> String {
+        let zh = titleZH?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let en = titleEN?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch locale {
+        case .en:
+            if !en.isEmpty { return en }
+            if !zh.isEmpty { return zh }
+        case .zh:
+            if !zh.isEmpty { return zh }
+            if !en.isEmpty { return en }
+        }
+        if let n = name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
+            return n
+        }
+        return normalizedID
     }
 }
 
@@ -1022,6 +1131,7 @@ struct CompiledTheme {
     let element: String
     let defaultLocomotion: LocomotionKind
     let rarity: String
+    let dlcPack: String?
     let genomeHash: String?
     let creatorHandle: String?
     let creatorTag: String?
@@ -1111,7 +1221,7 @@ struct CompiledTheme {
         return anims
     }
 
-    static func compile(from spec: ThemeSpec, isCustom: Bool) -> CompiledTheme? {
+    static func compile(from spec: ThemeSpec, isCustom: Bool, dlcPackOverride: String? = nil) -> CompiledTheme? {
         let mode = (spec.renderMode ?? "").lowercased()
         let hasPalette = !(spec.palette?.isEmpty ?? true)
         guard mode == "pixel" || (mode.isEmpty && hasPalette) else { return nil }
@@ -1160,6 +1270,8 @@ struct CompiledTheme {
 
         guard !compiledStages.isEmpty else { return nil }
         let baseLoc = spec.locomotion.flatMap { LocomotionKind(rawValue: $0.lowercased()) } ?? .walker
+        let resolvedDLC = dlcPackOverride ?? spec.dlcPack?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedDLC = (resolvedDLC?.isEmpty == true) ? nil : resolvedDLC
         return CompiledTheme(
             name: spec.name.lowercased(),
             displayName: display,
@@ -1168,6 +1280,7 @@ struct CompiledTheme {
             element: spec.element ?? "custom",
             defaultLocomotion: baseLoc,
             rarity: spec.rarity ?? "common",
+            dlcPack: normalizedDLC,
             genomeHash: spec.genomeHash,
             creatorHandle: spec.creator?.handle,
             creatorTag: spec.creator?.tag,
@@ -1179,28 +1292,116 @@ struct CompiledTheme {
     }
 }
 
+struct ThemeBundleLoadResult {
+    let themes: [CompiledTheme]
+    let dlcs: [String: DLCManifestModel]
+    let dlcOrder: [String]
+}
+
 enum ThemeStore {
     static let maxCustomFileBytes = 256 * 1024
+    static let maxManifestBytes = 64 * 1024
+
+    static func defaultDLCDirectory() -> URL {
+        let env = ProcessInfo.processInfo.environment
+        if let explicit = env["NYXO_DLC_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return URL(fileURLWithPath: explicit, isDirectory: true)
+        }
+        if let xdg = env["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
+            return URL(fileURLWithPath: xdg, isDirectory: true)
+                .appendingPathComponent("nyxo", isDirectory: true)
+                .appendingPathComponent("dlc", isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/nyxo/dlc", isDirectory: true)
+    }
 
     static func loadAll() -> [CompiledTheme] {
+        loadBundle(disabledDLCs: []).themes
+    }
+
+    static func loadBundle(disabledDLCs: [String]) -> ThemeBundleLoadResult {
         var byName: [String: CompiledTheme] = [:]
         var order: [String] = []
+        var dlcs: [String: DLCManifestModel] = [:]
+        var dlcOrder: [String] = []
 
-        // 1. Embedded starter species packs exported from Go packs/*.json
+        func register(_ compiled: CompiledTheme) {
+            if byName[compiled.name] == nil {
+                order.append(compiled.name)
+            }
+            byName[compiled.name] = compiled
+        }
+
+        // 1. Embedded Core Atlas packs exported from Go packs/*.json (--builtin-only)
         if let resURL = Bundle.main.url(forResource: "themes", withExtension: "json"),
            let data = try? Data(contentsOf: resURL),
            let specs = try? JSONDecoder().decode([ThemeSpec].self, from: data) {
             for spec in specs {
                 if let compiled = CompiledTheme.compile(from: spec, isCustom: false) {
-                    if byName[compiled.name] == nil {
-                        order.append(compiled.name)
-                    }
-                    byName[compiled.name] = compiled
+                    register(compiled)
                 }
             }
         }
 
-        // 2. Discover dynamic external JSON species packs (scales to 100+ Atlas creatures!)
+        // 2. Discover enabled DLC expansion packs from ~/.config/nyxo/dlc/<id>/dlc-manifest.json
+        let disabledSet = Set(disabledDLCs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let dlcRoot = defaultDLCDirectory()
+        if let subdirs = try? FileManager.default.contentsOfDirectory(
+            at: dlcRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for sub in subdirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let isDir = (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { continue }
+                let manifestURL = sub.appendingPathComponent("dlc-manifest.json")
+                guard let mData = try? Data(contentsOf: manifestURL),
+                      mData.count <= maxManifestBytes,
+                      let manifest = try? JSONDecoder().decode(DLCManifestModel.self, from: mData) else {
+                    continue
+                }
+                let dlcID = manifest.normalizedID
+                guard !dlcID.isEmpty, !disabledSet.contains(dlcID) else { continue }
+                dlcs[dlcID] = manifest
+                dlcOrder.append(dlcID)
+
+                var relPaths: [String] = []
+                if let s = manifest.speciesFiles { relPaths.append(contentsOf: s) }
+                if let e = manifest.eggFiles { relPaths.append(contentsOf: e) }
+                if relPaths.isEmpty {
+                    for folder in ["packs", "eggs"] {
+                        let folderURL = sub.appendingPathComponent(folder, isDirectory: true)
+                        if let files = try? FileManager.default.contentsOfDirectory(
+                            at: folderURL,
+                            includingPropertiesForKeys: [.fileSizeKey],
+                            options: [.skipsHiddenFiles]
+                        ) {
+                            for f in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where f.pathExtension.lowercased() == "json" {
+                                relPaths.append("\(folder)/\(f.lastPathComponent)")
+                            }
+                        }
+                    }
+                }
+                let canonicalSub = sub.standardizedFileURL.path + "/"
+                for rel in relPaths {
+                    let trimmed = rel.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains(".."), !trimmed.contains("\\") else {
+                        continue
+                    }
+                    let packURL = sub.appendingPathComponent(trimmed).standardizedFileURL
+                    guard packURL.path.hasPrefix(canonicalSub) else { continue }
+                    guard let pData = try? Data(contentsOf: packURL), pData.count <= maxCustomFileBytes,
+                          let spec = try? JSONDecoder().decode(ThemeSpec.self, from: pData),
+                          let compiled = CompiledTheme.compile(from: spec, isCustom: false, dlcPackOverride: dlcID) else {
+                        continue
+                    }
+                    register(compiled)
+                }
+            }
+        }
+
+        // 3. Discover dynamic local Workshop / Forged JSON species packs
         let home = FileManager.default.homeDirectoryForCurrentUser
         let customDirs = [
             home.appendingPathComponent(".cache/nyxo/packs", isDirectory: true),
@@ -1225,14 +1426,15 @@ enum ThemeStore {
                       let compiled = CompiledTheme.compile(from: spec, isCustom: true) else {
                     continue
                 }
-                if byName[compiled.name] == nil {
-                    order.append(compiled.name)
-                }
-                byName[compiled.name] = compiled
+                register(compiled)
             }
         }
 
-        return order.compactMap { byName[$0] }
+        return ThemeBundleLoadResult(
+            themes: order.compactMap { byName[$0] },
+            dlcs: dlcs,
+            dlcOrder: dlcOrder
+        )
     }
 }
 

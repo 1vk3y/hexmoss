@@ -1,0 +1,516 @@
+package sprite
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+const (
+	EnvDLCDir            = "NYXO_DLC_DIR"
+	DLCManifestFilename  = "dlc-manifest.json"
+	MaxDLCManifestBytes  = 64 * 1024
+	MaxDLCArchiveBytes   = 16 * 1024 * 1024 // 16 MiB total extracted safety cap
+	MaxDLCFilesPerBundle = 128
+)
+
+// DefaultDLCDir resolves ~/.config/nyxo/dlc (respecting NYXO_DLC_DIR and XDG_CONFIG_HOME).
+func DefaultDLCDir() string {
+	if env := strings.TrimSpace(os.Getenv(EnvDLCDir)); env != "" {
+		return env
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "nyxo", "dlc")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".config", "nyxo", "dlc")
+	}
+	return filepath.Join(os.TempDir(), "nyxo-dlc")
+}
+
+// LoadDLCManifestFile reads and validates a single dlc-manifest.json file.
+func LoadDLCManifestFile(path string) (*DLCManifest, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat dlc manifest: %w", err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("dlc manifest path is a directory")
+	}
+	if info.Size() > MaxDLCManifestBytes {
+		return nil, fmt.Errorf("dlc manifest exceeds %d bytes", MaxDLCManifestBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open dlc manifest: %w", err)
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxDLCManifestBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read dlc manifest: %w", err)
+	}
+	if len(data) > MaxDLCManifestBytes {
+		return nil, fmt.Errorf("dlc manifest exceeds %d bytes", MaxDLCManifestBytes)
+	}
+	var m DLCManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("parse dlc manifest: %w", err)
+	}
+	if err := ValidateDLCManifest(&m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// LoadDLCDir loads and validates a single unpacked DLC folder containing dlc-manifest.json.
+func LoadDLCDir(dir string, enabled bool) (*InstalledDLC, error) {
+	manifestPath := filepath.Join(dir, DLCManifestFilename)
+	m, err := LoadDLCManifestFile(manifestPath)
+	if err != nil {
+		return nil, err
+	}
+
+	inst := &InstalledDLC{
+		Manifest: m,
+		Dir:      dir,
+		Enabled:  enabled,
+	}
+
+	// Collect pack paths from manifest (or auto-discover packs/*.json & eggs/*.json if omitted).
+	relFiles := make([]string, 0, len(m.SpeciesFiles)+len(m.EggFiles))
+	if len(m.SpeciesFiles) > 0 || len(m.EggFiles) > 0 {
+		relFiles = append(relFiles, m.SpeciesFiles...)
+		relFiles = append(relFiles, m.EggFiles...)
+	} else {
+		for _, sub := range []string{"packs", "eggs"} {
+			entries, rerr := os.ReadDir(filepath.Join(dir, sub))
+			if rerr != nil {
+				continue
+			}
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+					relFiles = append(relFiles, filepath.Join(sub, e.Name()))
+				}
+			}
+		}
+		sort.Strings(relFiles)
+	}
+
+	seen := make(map[string]bool, len(relFiles))
+	for _, rel := range relFiles {
+		clean := filepath.Clean(strings.TrimSpace(rel))
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		full := filepath.Join(dir, clean)
+		th, lerr := LoadThemeFile(full)
+		if lerr != nil {
+			inst.Warnings = append(inst.Warnings, LoadWarning{Path: full, Err: lerr})
+			continue
+		}
+		th.DLCPack = m.ID
+		inst.Themes = append(inst.Themes, th)
+		if th.IsEgg() {
+			inst.Eggs = append(inst.Eggs, th.Name)
+		} else {
+			inst.Species = append(inst.Species, th.Name)
+		}
+	}
+	return inst, nil
+}
+
+// DiscoverDLCs scans dlcDir for installed expansion folders (`<dlcDir>/<id>/dlc-manifest.json`).
+func DiscoverDLCs(dlcDir string, disabledIDs []string) ([]*InstalledDLC, []LoadWarning) {
+	if strings.TrimSpace(dlcDir) == "" {
+		return nil, nil
+	}
+	disabled := make(map[string]bool, len(disabledIDs))
+	for _, id := range disabledIDs {
+		if s := strings.ToLower(strings.TrimSpace(id)); s != "" {
+			disabled[s] = true
+		}
+	}
+
+	entries, err := os.ReadDir(dlcDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, []LoadWarning{{Path: dlcDir, Err: fmt.Errorf("read dlc dir: %w", err)}}
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+
+	var installed []*InstalledDLC
+	var warnings []LoadWarning
+	for _, name := range names {
+		subDir := filepath.Join(dlcDir, name)
+		manifestPath := filepath.Join(subDir, DLCManifestFilename)
+		if _, statErr := os.Stat(manifestPath); errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		// Peek manifest ID to check disabled map reliably even if folder name differs in case.
+		m, merr := LoadDLCManifestFile(manifestPath)
+		if merr != nil {
+			warnings = append(warnings, LoadWarning{Path: manifestPath, Err: merr})
+			continue
+		}
+		isEnabled := !disabled[m.ID]
+		inst, lerr := LoadDLCDir(subDir, isEnabled)
+		if lerr != nil {
+			warnings = append(warnings, LoadWarning{Path: subDir, Err: lerr})
+			continue
+		}
+		warnings = append(warnings, inst.Warnings...)
+		installed = append(installed, inst)
+	}
+	return installed, warnings
+}
+
+// LoadDLCsIntoRegistry discovers DLC bundles in dlcDir and registers all enabled
+// DLC manifests and sandbox-validated species/egg packs into reg.
+func LoadDLCsIntoRegistry(reg *Registry, dlcDir string, disabledIDs []string) ([]*InstalledDLC, []LoadWarning) {
+	dlcs, warnings := DiscoverDLCs(dlcDir, disabledIDs)
+	if reg == nil {
+		return dlcs, warnings
+	}
+	for _, inst := range dlcs {
+		if !inst.Enabled {
+			continue
+		}
+		reg.RegisterDLC(inst.Manifest)
+		for _, th := range inst.Themes {
+			if err := reg.Register(th); err != nil {
+				warnings = append(warnings, LoadWarning{Path: th.SourcePath, Err: err})
+			}
+		}
+	}
+	return dlcs, warnings
+}
+
+// InstallDLCBundle validates and installs a `.nyxodlc.zip` archive OR an
+// unpacked DLC folder into `<dlcDir>/<manifest.id>/` atomically.
+// Strictly blocks Zip Slip, symlinks, executables, and sandbox-invalid packs.
+func InstallDLCBundle(sourcePath, dlcDir string) (*InstalledDLC, error) {
+	if strings.TrimSpace(sourcePath) == "" {
+		return nil, fmt.Errorf("dlc source path is empty")
+	}
+	if strings.TrimSpace(dlcDir) == "" {
+		dlcDir = DefaultDLCDir()
+	}
+	info, err := os.Stat(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("stat dlc source: %w", err)
+	}
+
+	if err := os.MkdirAll(dlcDir, 0700); err != nil {
+		return nil, fmt.Errorf("create dlc dir: %w", err)
+	}
+	stageDir, err := os.MkdirTemp(dlcDir, ".dlc-install-*")
+	if err != nil {
+		return nil, fmt.Errorf("create dlc staging dir: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	if info.IsDir() {
+		if err := copyAllowedDLCFiles(sourcePath, stageDir); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := extractSafeDLCZip(sourcePath, stageDir); err != nil {
+			return nil, err
+		}
+	}
+
+	// Validate staged manifest AND every single referenced pack BEFORE committing!
+	inst, err := LoadDLCDir(stageDir, true)
+	if err != nil {
+		return nil, fmt.Errorf("validate staged dlc: %w", err)
+	}
+	if len(inst.Warnings) > 0 {
+		return nil, fmt.Errorf("dlc pack sandbox validation failed: %s", inst.Warnings[0].String())
+	}
+	if len(inst.Themes) == 0 {
+		return nil, fmt.Errorf("dlc %q contains no valid species or egg packs", inst.Manifest.ID)
+	}
+
+	dstDir := filepath.Join(dlcDir, inst.Manifest.ID)
+	backupDir := ""
+	if _, statErr := os.Stat(dstDir); statErr == nil {
+		backupDir = dstDir + ".bak-tmp"
+		_ = os.RemoveAll(backupDir)
+		if rerr := os.Rename(dstDir, backupDir); rerr != nil {
+			return nil, fmt.Errorf("replace existing dlc %q: %w", inst.Manifest.ID, rerr)
+		}
+	}
+	if err := os.Rename(stageDir, dstDir); err != nil {
+		if backupDir != "" {
+			_ = os.Rename(backupDir, dstDir)
+		}
+		return nil, fmt.Errorf("commit dlc %q: %w", inst.Manifest.ID, err)
+	}
+	if backupDir != "" {
+		_ = os.RemoveAll(backupDir)
+	}
+	return LoadDLCDir(dstDir, true)
+}
+
+// PackageDLCDirToZip validates a DLC folder and packages allowed files
+// (`dlc-manifest.json`, `.json`, `.sig`, `.md`, `.txt`) into a clean `.nyxodlc.zip`.
+func PackageDLCDirToZip(srcDir, outZipPath string) (*DLCManifest, error) {
+	inst, err := LoadDLCDir(srcDir, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(inst.Warnings) > 0 {
+		return nil, fmt.Errorf("dlc validation warning: %s", inst.Warnings[0].String())
+	}
+	if len(inst.Themes) == 0 {
+		return nil, fmt.Errorf("dlc %q has no valid packs to bundle", inst.Manifest.ID)
+	}
+	if dir := filepath.Dir(outZipPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.Create(outZipPath)
+	if err != nil {
+		return nil, err
+	}
+	zw := zip.NewWriter(f)
+
+	var files []string
+	err = filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.IsDir() {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlinks are forbidden inside dlc bundles: %s", path)
+		}
+		rel, rerr := filepath.Rel(srcDir, path)
+		if rerr != nil {
+			return rerr
+		}
+		rel = filepath.ToSlash(rel)
+		if strings.HasPrefix(filepath.Base(rel), ".") || !isAllowedDLCFileExt(rel) {
+			return nil
+		}
+		files = append(files, rel)
+		return nil
+	})
+	if err != nil {
+		_ = zw.Close()
+		_ = f.Close()
+		return nil, err
+	}
+	sort.Strings(files)
+
+	for _, rel := range files {
+		w, cerr := zw.Create(rel)
+		if cerr != nil {
+			_ = zw.Close()
+			_ = f.Close()
+			return nil, cerr
+		}
+		data, rerr := os.ReadFile(filepath.Join(srcDir, filepath.FromSlash(rel)))
+		if rerr != nil {
+			_ = zw.Close()
+			_ = f.Close()
+			return nil, rerr
+		}
+		if _, werr := w.Write(data); werr != nil {
+			_ = zw.Close()
+			_ = f.Close()
+			return nil, werr
+		}
+	}
+	if err := zw.Close(); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	return inst.Manifest, nil
+}
+
+// RemoveDLC safely removes an installed DLC directory from dlcDir.
+func RemoveDLC(dlcDir, id string) error {
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	if err := ValidateThemeName(cleanID); err != nil {
+		return fmt.Errorf("invalid dlc id %q: %w", id, err)
+	}
+	if strings.TrimSpace(dlcDir) == "" {
+		dlcDir = DefaultDLCDir()
+	}
+	target := filepath.Join(dlcDir, cleanID)
+	if _, err := os.Stat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("dlc %q is not installed", cleanID)
+		}
+		return err
+	}
+	return os.RemoveAll(target)
+}
+
+func isAllowedDLCFileExt(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".json", ".sig", ".md", ".txt":
+		return true
+	default:
+		return false
+	}
+}
+
+func copyAllowedDLCFiles(srcDir, dstDir string) error {
+	var totalBytes int64
+	var fileCount int
+	return filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.IsDir() {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlinks are not allowed in dlc directory: %s", path)
+		}
+		rel, err := filepath.Rel(srcDir, path)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(filepath.Base(rel), ".") || !isAllowedDLCFileExt(rel) {
+			return nil
+		}
+		fileCount++
+		if fileCount > MaxDLCFilesPerBundle {
+			return fmt.Errorf("dlc exceeds maximum file count (%d)", MaxDLCFilesPerBundle)
+		}
+		totalBytes += info.Size()
+		if totalBytes > MaxDLCArchiveBytes {
+			return fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+		}
+		dst := filepath.Join(dstDir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, 0600)
+	})
+}
+
+func extractSafeDLCZip(zipPath, dstDir string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("open dlc archive: %w", err)
+	}
+	defer zr.Close()
+
+	if len(zr.File) > MaxDLCFilesPerBundle {
+		return fmt.Errorf("dlc archive contains %d entries (max %d)", len(zr.File), MaxDLCFilesPerBundle)
+	}
+
+	// Support archives that wrap everything in a single top-level folder (e.g. insect_micro/dlc-manifest.json).
+	stripPrefix := ""
+	hasRootManifest := false
+	for _, zf := range zr.File {
+		clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(zf.Name)), "./")
+		if clean == DLCManifestFilename {
+			hasRootManifest = true
+			break
+		}
+	}
+	if !hasRootManifest {
+		for _, zf := range zr.File {
+			clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(zf.Name)), "./")
+			parts := strings.Split(clean, "/")
+			if len(parts) == 2 && parts[1] == DLCManifestFilename && parts[0] != "" && parts[0] != ".." {
+				stripPrefix = parts[0] + "/"
+				break
+			}
+		}
+	}
+
+	var totalExtracted int64
+	cleanDst := filepath.Clean(dstDir) + string(os.PathSeparator)
+
+	for _, zf := range zr.File {
+		if zf.FileInfo().IsDir() {
+			continue
+		}
+		if zf.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("forbidden symlink in dlc archive: %s", zf.Name)
+		}
+		rawName := filepath.ToSlash(zf.Name)
+		if strings.Contains(rawName, "\x00") || strings.HasPrefix(rawName, "/") || strings.Contains(rawName, `\`) {
+			return fmt.Errorf("unsafe archive entry path %q", zf.Name)
+		}
+		if stripPrefix != "" {
+			if !strings.HasPrefix(rawName, stripPrefix) {
+				continue
+			}
+			rawName = strings.TrimPrefix(rawName, stripPrefix)
+		}
+		rel := filepath.Clean(filepath.FromSlash(rawName))
+		if rel == "." || rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "..") {
+			return fmt.Errorf("zip-slip path blocked in dlc archive: %q", zf.Name)
+		}
+		if strings.HasPrefix(filepath.Base(rel), ".") || strings.HasPrefix(rawName, "__MACOSX/") {
+			continue
+		}
+		if !isAllowedDLCFileExt(rel) {
+			return fmt.Errorf("disallowed file type in dlc archive: %q (only .json/.sig/.md/.txt permitted)", zf.Name)
+		}
+		targetPath := filepath.Join(dstDir, rel)
+		if !strings.HasPrefix(filepath.Clean(targetPath), cleanDst) {
+			return fmt.Errorf("zip-slip path blocked: %q", zf.Name)
+		}
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
+			return err
+		}
+
+		rc, err := zf.Open()
+		if err != nil {
+			return err
+		}
+		remaining := MaxDLCArchiveBytes - totalExtracted
+		if remaining <= 0 {
+			_ = rc.Close()
+			return fmt.Errorf("dlc archive exceeds maximum extracted size (%d bytes)", MaxDLCArchiveBytes)
+		}
+		data, err := io.ReadAll(io.LimitReader(rc, remaining+1))
+		_ = rc.Close()
+		if err != nil {
+			return err
+		}
+		totalExtracted += int64(len(data))
+		if totalExtracted > MaxDLCArchiveBytes {
+			return fmt.Errorf("dlc archive exceeds maximum extracted size (%d bytes)", MaxDLCArchiveBytes)
+		}
+		if err := os.WriteFile(targetPath, data, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}

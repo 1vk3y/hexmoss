@@ -1,0 +1,32 @@
+{
+  "id": "insect_micro",
+  "name": "Cyber Insect Almanac",
+  "title_zh": "赛博微虫志",
+  "title_en": "Cyber Insect Almanac",
+  "version": "1.0.0",
+  "description": "开源免费示例资料片：收录 2 种完全原创的赛博微晶昆虫物种，并附带「蜕变羽化」成长阶段皮肤（仅换肤，不改变核心 XP/等级曲线）。",
+  "author": "@1vk3y",
+  "license": "CC-BY-4.0",
+  "species_files": [
+    "packs/001-prism-mantis.json",
+    "packs/002-neon-scarab.json"
+  ],
+  "progression_theme": {
+    "id": "metamorphosis",
+    "display_name": "蜕变羽化 / Metamorphosis",
+    "nutrient_labels": {
+      "compute": "微晶算能 / Prism",
+      "craft": "工巧触角 / Chitin",
+      "swarm": "蜂群共鸣 / Hive",
+      "grit": "蜕壳韧度 / Molt",
+      "night": "夜光振翅 / Nocturne"
+    },
+    "tiers": [
+      { "min_level": 1, "label_zh": "卵化期", "label_en": "Eggling" },
+      { "min_level": 5, "label_zh": "若虫期", "label_en": "Nymph" },
+      { "min_level": 12, "label_zh": "蜕壳期", "label_en": "Molt" },
+      { "min_level": 25, "label_zh": "羽化期", "label_en": "Imago" },
+      { "min_level": 40, "label_zh": "晶皇期", "label_en": "Apex Imago" }
+    ]
+  }
+}

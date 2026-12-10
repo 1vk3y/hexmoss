@@ -21,8 +21,8 @@ import (
 	"github.com/1vk3y/nyxo/pkg/sprite"
 )
 
-// Version is overridden at build time via -ldflags "-X main.Version=v0.7.0".
-var Version = "v0.7.0-m7"
+// Version is overridden at build time via -ldflags "-X main.Version=v0.8.0".
+var Version = "v0.8.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -54,6 +54,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runEvolveCmd(rest, stdout, stderr)
 	case "forge", "workshop":
 		return runForgeCmd(rest, stdout, stderr)
+	case "dlc", "expansion":
+		return runDLCCmd(rest, stdout, stderr)
 	case "trade", "exchange":
 		return runTradeCmd(rest, stdout, stderr)
 	case "nickname", "rename", "nick":
@@ -100,6 +102,7 @@ Commands:
   evolve    手动确认并触发达到门槛的小怪兽进化仪式
   lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
   forge     创意工坊：PNG 图像转像素包、BYOK AI 造兽 Harness、沙箱校验与蛋池管理
+  dlc       资料片扩展：安装/启停/卸载/打包 .nyxodlc.zip 主题扩展包与成长换肤
   trade     端到端签名交换：离线三步码 (NXO1/NXA1/NXF1)、局域网直连房间与棱彩 (Chroma) 异变
   nickname     查看或修改小怪兽昵称（支持 --clear 恢复默认名称，限制宽度与安全字符）
   personality  查看或切换小怪兽性格（安静 calm / 进取 driven / 调皮 playful / 暴躁 feisty）
@@ -131,6 +134,9 @@ func loadRegistry(customDir string) (*sprite.Registry, sprite.LoadResult) {
 		dirs = append([]string{strings.TrimSpace(customDir)}, dirs...)
 	}
 	res := sprite.LoadCustomThemesIntoRegistry(reg, dirs)
+	cfg, _ := config.Load(config.DefaultConfigPath())
+	_, dlcWarns := sprite.LoadDLCsIntoRegistry(reg, sprite.DefaultDLCDir(), cfg.DisabledDLCs)
+	res.Warnings = append(res.Warnings, dlcWarns...)
 	return reg, res
 }
 
@@ -336,7 +342,7 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_, _ = growth.MigrateLegacyProfileIfNeeded(profilePath)
 	}
 	if prof, pErr := growth.LoadProfile(profilePath); pErr == nil && prof != nil {
-		reg := sprite.NewRegistry()
+		reg, _ := loadRegistry("")
 		activeTheme, _ := reg.Get(prof.ActiveSpecies)
 		if outcome := growth.RecordEvent(prof, ev, activeTheme, now); outcome.ProfileChanged {
 			_ = growth.SaveProfileAtomic(profilePath, prof)
@@ -656,11 +662,13 @@ func runListCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var (
-		customDir string
-		asJSON    bool
+		customDir   string
+		asJSON      bool
+		builtinOnly bool
 	)
 	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json packs")
 	fs.BoolVar(&asJSON, "json", false, "Export full validated species definitions (including evolutions & palettes) as JSON")
+	fs.BoolVar(&builtinOnly, "builtin-only", false, "Only list built-in Core Atlas packs (excludes local custom packs and DLCs)")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -668,7 +676,15 @@ func runListCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	reg, loadRes := loadRegistry(customDir)
+	var (
+		reg     *sprite.Registry
+		loadRes sprite.LoadResult
+	)
+	if builtinOnly {
+		reg = sprite.NewRegistry()
+	} else {
+		reg, loadRes = loadRegistry(customDir)
+	}
 	themes := reg.List()
 	if asJSON {
 		exported := make([]*sprite.Theme, 0, len(themes))
@@ -711,8 +727,12 @@ func runListCmd(args []string, stdout, stderr io.Writer) int {
 		if t.Starter {
 			starterTag = " · starter"
 		}
+		srcTag := string(t.Source)
+		if t.DLCPack != "" {
+			srcTag = "dlc:" + t.DLCPack
+		}
 		fmt.Fprintf(stdout, "  %-10s %-16s [%-12s · %d stages%s · %s, %s]\n",
-			t.Name, t.DisplayName, sprite.ElementLabel(t.Element), t.StageCount(), starterTag, kind, t.Source)
+			t.Name, t.DisplayName, sprite.ElementLabel(t.Element), t.StageCount(), starterTag, kind, srcTag)
 	}
 	if len(eggList) > 0 {
 		fmt.Fprintln(stdout, "\nMystery Eggs / 候选神秘蛋:")

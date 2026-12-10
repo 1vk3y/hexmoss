@@ -21,6 +21,8 @@ struct NyxoConfig: Codable, Equatable {
     var anchorInsetBottom: Double = 78
     var floatingX: Double?
     var floatingY: Double?
+    var progressionTheme: String = "auto"    // auto | default | <dlc-id>
+    var disabledDLCs: [String] = []
 
     enum CodingKeys: String, CodingKey {
         case version
@@ -40,6 +42,8 @@ struct NyxoConfig: Codable, Equatable {
         case anchorInsetBottom = "anchor_inset_bottom"
         case floatingX = "floating_x"
         case floatingY = "floating_y"
+        case progressionTheme = "progression_theme"
+        case disabledDLCs = "disabled_dlcs"
     }
 
     init() {}
@@ -68,6 +72,14 @@ struct NyxoConfig: Codable, Equatable {
         anchorInsetBottom = (try? c.decodeIfPresent(Double.self, forKey: .anchorInsetBottom)) ?? def.anchorInsetBottom
         floatingX = try? c.decodeIfPresent(Double.self, forKey: .floatingX)
         floatingY = try? c.decodeIfPresent(Double.self, forKey: .floatingY)
+        let rawProg = ((try? c.decodeIfPresent(String.self, forKey: .progressionTheme)) ?? def.progressionTheme)
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        progressionTheme = rawProg.isEmpty ? def.progressionTheme : rawProg
+        if let rawDisabled = try? c.decodeIfPresent([String].self, forKey: .disabledDLCs) {
+            disabledDLCs = Array(Set(rawDisabled.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })).sorted()
+        } else {
+            disabledDLCs = []
+        }
     }
 
     var placementMode: PlacementMode {

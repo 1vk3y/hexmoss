@@ -12,6 +12,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let tracker = WindowTracker()
 
     private var themes: [CompiledTheme] = []
+    private var loadedDLCs: [String: DLCManifestModel] = [:]
+    private var loadedDLCOrder: [String] = []
+    private var progressionThemePref: String = "auto"
+    private var disabledDLCs: [String] = []
     private var activeThemeName: String = "astra"
     private var scale: SpriteScale = .medium
     private var speed: SpeedMode = .medium
@@ -133,12 +137,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         terminateOtherInstances()
-        themes = ThemeStore.loadAll()
 
         configStore.onChange = { [weak self] cfg, fromExternal in
             self?.applyConfig(cfg, initial: false, fromExternal: fromExternal)
         }
         configStore.start()
+        disabledDLCs = configStore.current.disabledDLCs
+        progressionThemePref = configStore.current.progressionTheme
+        reloadThemeBundle()
         applyConfig(configStore.current, initial: true, fromExternal: false)
 
         if currentTheme() == nil, let first = themes.first {
@@ -152,6 +158,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupWindowTracker()
         setupGlobalHotKeyAndOptionGrab()
         reconcileAll(forceOrder: true)
+    }
+
+    private func reloadThemeBundle() {
+        let res = ThemeStore.loadBundle(disabledDLCs: disabledDLCs)
+        themes = res.themes
+        loadedDLCs = res.dlcs
+        loadedDLCOrder = res.dlcOrder
+    }
+
+    private func activeProgressionTheme(for theme: CompiledTheme?) -> ProgressionThemeModel? {
+        let pref = progressionThemePref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if pref == "default" || pref == "off" || pref == "none" {
+            return nil
+        }
+        if pref.isEmpty || pref == "auto" {
+            guard let dlcID = theme?.dlcPack else { return nil }
+            return loadedDLCs[dlcID]?.progressionTheme
+        }
+        return loadedDLCs[pref]?.progressionTheme
+    }
+
+    private func formattedLevelBadge(for level: Int, theme: CompiledTheme?) -> String {
+        activeProgressionTheme(for: theme)?.formatLevelBadge(level: level, locale: uiLocale) ?? "Lv.\(level)"
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -283,10 +312,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyConfig(_ cfg: NyxoConfig, initial: Bool, fromExternal: Bool) {
+        let disabledDLCsChanged = (disabledDLCs != cfg.disabledDLCs)
+        let progressionThemeChanged = (progressionThemePref != cfg.progressionTheme)
+        disabledDLCs = cfg.disabledDLCs
+        progressionThemePref = cfg.progressionTheme
+
         let normalizedSpecies = normalizeSpeciesSlug(cfg.activeSpecies)
-        // Auto-discover newly forged packs from ~/.config/nyxo/packs if CLI switched to one!
-        if !themes.contains(where: { $0.name == normalizedSpecies }) {
-            themes = ThemeStore.loadAll()
+        // Auto-discover newly forged packs or DLC toggles if CLI updated packs/config!
+        if disabledDLCsChanged || !themes.contains(where: { $0.name == normalizedSpecies }) {
+            reloadThemeBundle()
         }
         let resolvedSpecies: String
         if themes.contains(where: { $0.name == normalizedSpecies }) {
@@ -382,6 +416,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showToast("✓ \(uiLocale.displayName)", accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
             } else if scaleChanged {
                 showToast(t("✓ 尺寸：\(scale.configKey)", "✓ Size: \(scale.configKey)"), accent: NSColor(hex: "#4CE0C5")!, duration: 1.8)
+            } else if disabledDLCsChanged {
+                showToast(t("✓ 资料片扩展已同步（\(loadedDLCOrder.count) 个启用）", "✓ DLC Packs Synced (\(loadedDLCOrder.count) active)"), accent: NSColor(hex: "#C29BFF")!, duration: 2.2)
+            } else if progressionThemeChanged {
+                showToast(t("✓ 成长皮肤：\(progressionThemePref)", "✓ Progression Skin: \(progressionThemePref)"), accent: NSColor(hex: "#C29BFF")!, duration: 2.0)
             }
         }
 
@@ -514,7 +552,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.image = makeMenuBarIcon(urgent: anyUrgent, accent: urgentColor)
         button.image?.isTemplate = !anyUrgent
         let sp = currentSpeciesProgress()
-        button.toolTip = "Nyxo · Lv.\(sp.level) · \(currentCaption())"
+        let lvBadge = formattedLevelBadge(for: sp.level, theme: currentTheme())
+        button.toolTip = "Nyxo · \(lvBadge) · \(currentCaption())"
     }
 
     private func makeMenuBarIcon(urgent: Bool, accent: NSColor) -> NSImage {
@@ -730,7 +769,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 lastCelebratedTradeAt = ts
                 let slug = (tr.species ?? activeThemeName).lowercased()
                 if !themes.contains(where: { $0.name == slug }) {
-                    themes = ThemeStore.loadAll()
+                    reloadThemeBundle()
                 }
                 let isChroma = (tr.chroma == true) && ((tr.chromaHueShift ?? 0) != 0)
                 let hue = isChroma ? ((tr.chromaHueShift ?? 0) % 360 + 360) % 360 : 0
@@ -1456,13 +1495,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let dexPrefix = stageObj?.dexTag ?? ""
         let elemLabel = ElementCatalog.label(theme?.element ?? "")
         let chromaSuffix = sp.isChroma ? " · ✦\(t("棱彩", "Chroma"))" : ""
+        let headerLvBadge = formattedLevelBadge(for: sp.level, theme: theme)
         let growthHeader = NSMenuItem(
-            title: "★ \(dexPrefix) Lv.\(sp.level) \(displayHeaderName) [\(elemLabel)\(chromaSuffix)] · [\(bar)] \(pct)%",
+            title: "★ \(dexPrefix) \(headerLvBadge) \(displayHeaderName) [\(elemLabel)\(chromaSuffix)] · [\(bar)] \(pct)%",
             action: nil,
             keyEquivalent: ""
         )
         growthHeader.isEnabled = false
         menu.addItem(growthHeader)
+
+        if let dlcID = theme?.dlcPack {
+            let dlcName = loadedDLCs[dlcID]?.effectiveTitle(for: uiLocale) ?? dlcID
+            let dlcRow = NSMenuItem(title: "  📦 \(t("资料片", "DLC")): \(dlcName)", action: nil, keyEquivalent: "")
+            dlcRow.isEnabled = false
+            menu.addItem(dlcRow)
+        }
 
         if let ot = sp.originalTrainer, !ot.isEmpty {
             let otRow = NSMenuItem(title: "  ⇄ \(t("原始训练家", "Original Trainer")): \(ot)", action: nil, keyEquivalent: "")
@@ -1582,9 +1629,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         chromaPreviewItem.state = (chromaPreviewHueShift != nil) ? .on : .off
         atlasMenu.addItem(chromaPreviewItem)
 
-        let reloadPacksItem = NSMenuItem(title: t("↻ 刷新工坊图鉴包 (~/.config/nyxo/packs)", "↻ Reload Workshop Packs (~/.config/nyxo/packs)"), action: #selector(reloadCustomPacksFromMenu), keyEquivalent: "")
+        let reloadPacksItem = NSMenuItem(title: t("↻ 刷新工坊与资料片 (packs + dlc)", "↻ Reload Workshop & DLC Packs"), action: #selector(reloadCustomPacksFromMenu), keyEquivalent: "")
         reloadPacksItem.target = self
         atlasMenu.addItem(reloadPacksItem)
+
+        let dlcsWithSkins = loadedDLCOrder.compactMap { id -> (String, DLCManifestModel, ProgressionThemeModel)? in
+            guard let m = loadedDLCs[id], let pt = m.progressionTheme else { return nil }
+            return (id, m, pt)
+        }
+        if !dlcsWithSkins.isEmpty {
+            let skinRoot = NSMenuItem(title: t("✦ 成长等级皮肤 (Progression Skin)", "✦ Progression Rank Skin"), action: nil, keyEquivalent: "")
+            let skinMenu = NSMenu()
+            let autoSkin = NSMenuItem(title: t("自动（跟随 DLC 物种）", "Auto (Follow DLC Species)"), action: #selector(selectProgressionThemeFromMenu(_:)), keyEquivalent: "")
+            autoSkin.target = self
+            autoSkin.representedObject = "auto"
+            autoSkin.state = (progressionThemePref == "auto" || progressionThemePref.isEmpty) ? .on : .off
+            skinMenu.addItem(autoSkin)
+
+            let defaultSkin = NSMenuItem(title: t("经典数值 (Lv.1–50)", "Classic Numeric (Lv.1–50)"), action: #selector(selectProgressionThemeFromMenu(_:)), keyEquivalent: "")
+            defaultSkin.target = self
+            defaultSkin.representedObject = "default"
+            defaultSkin.state = (progressionThemePref == "default") ? .on : .off
+            skinMenu.addItem(defaultSkin)
+
+            skinMenu.addItem(.separator())
+            for (dlcID, m, pt) in dlcsWithSkins {
+                let skinTitle = pt.displayName ?? m.effectiveTitle(for: uiLocale)
+                let mi = NSMenuItem(title: "📦 \(skinTitle)", action: #selector(selectProgressionThemeFromMenu(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = dlcID
+                mi.state = (progressionThemePref == dlcID) ? .on : .off
+                skinMenu.addItem(mi)
+            }
+            skinRoot.submenu = skinMenu
+            atlasMenu.addItem(skinRoot)
+        }
         atlasMenu.addItem(.separator())
 
         let totalForms = speciesThemes.reduce(0) { $0 + $1.stages.count }
@@ -1610,9 +1689,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? t("已解锁", "Unlocked")
                     : t("Lv.\(st.minLevel)解锁 · 预览", "Lv.\(st.minLevel) · Preview")
                 let creatorSuffix = th.creatorBadge.map { " · \($0)" } ?? ""
+                let dlcSuffix = th.dlcPack.map { id in " · 📦\(loadedDLCs[id]?.effectiveTitle(for: uiLocale) ?? id)" } ?? ""
                 let chromaTag = (prog?.isChroma == true) ? " · ✦" : ""
                 let mi = NSMenuItem(
-                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)\(chromaTag)\(creatorSuffix)]",
+                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)\(chromaTag)\(dlcSuffix)\(creatorSuffix)]",
                     action: #selector(selectAtlasForm(_:)),
                     keyEquivalent: ""
                 )
@@ -1627,16 +1707,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 5-Dimensional AI Nutrients Submenu
         let nut = growthProfile?.nutrients
+        let activePT = activeProgressionTheme(for: theme)
         let nutRoot = NSMenuItem(title: t("⚡ 5 维 AI 养分", "⚡ 5D AI Nutrients"), action: nil, keyEquivalent: "")
         let nutMenu = NSMenu()
-        let nutRows: [(String, Int)] = [
-            ("算力 / Compute", nut?.computeVal ?? 0),
-            ("工具 / Craft", nut?.craftVal ?? 0),
-            ("协作 / Swarm", nut?.swarmVal ?? 0),
-            ("韧性 / Grit", nut?.gritVal ?? 0),
-            ("夜行 / Night", nut?.nightVal ?? 0),
+        let nutRows: [(String, String, Int)] = [
+            ("compute", "算力 / Compute", nut?.computeVal ?? 0),
+            ("craft", "工具 / Craft", nut?.craftVal ?? 0),
+            ("swarm", "协作 / Swarm", nut?.swarmVal ?? 0),
+            ("grit", "韧性 / Grit", nut?.gritVal ?? 0),
+            ("night", "夜行 / Night", nut?.nightVal ?? 0),
         ]
-        for (lbl, val) in nutRows {
+        for (key, fallbackLbl, val) in nutRows {
+            let lbl = activePT?.nutrientLabel(for: key, fallback: fallbackLbl) ?? fallbackLbl
             let mi = NSMenuItem(title: "\(lbl):  \(val)", action: nil, keyEquivalent: "")
             mi.isEnabled = false
             nutMenu.addItem(mi)
@@ -1758,23 +1840,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 5. Species / Personality / Size / Speed
         let themeItem = NSMenuItem(title: t("物种", "Species"), action: nil, keyEquivalent: "")
         let themeMenu = NSMenu()
-        for t in speciesThemes {
-            let suffix = t.isCustom ? self.t(" [自定义包]", " [Custom]") : ""
-            let prog = growthProfile?.progress(for: t.name)
-            let lvStr = "Lv.\(prog?.level ?? 1)"
-            let pIcon = (prog?.effectivePersonality ?? PersonalityKind.defaultFor(species: t.name)).icon
+        let makeSpeciesItem: (CompiledTheme) -> NSMenuItem = { spTheme in
+            let prog = self.growthProfile?.progress(for: spTheme.name)
+            let lvStr = self.formattedLevelBadge(for: prog?.level ?? 1, theme: spTheme)
+            let pIcon = (prog?.effectivePersonality ?? PersonalityKind.defaultFor(species: spTheme.name)).icon
             let mi = NSMenuItem(
-                title: "\(t.displayName) (\(t.name) · \(ElementCatalog.label(t.element)) · \(pIcon) · \(lvStr))\(suffix)",
-                action: #selector(selectTheme(_:)),
+                title: "\(spTheme.displayName) (\(spTheme.name) · \(ElementCatalog.label(spTheme.element)) · \(pIcon) · \(lvStr))",
+                action: #selector(self.selectTheme(_:)),
                 keyEquivalent: ""
             )
             mi.target = self
-            mi.representedObject = t.name
-            mi.state = (!isShowingEgg && t.name == activeThemeName) ? .on : .off
-            themeMenu.addItem(mi)
+            mi.representedObject = spTheme.name
+            mi.state = (!self.isShowingEgg && spTheme.name == self.activeThemeName) ? .on : .off
+            return mi
         }
+        let coreSpecies = speciesThemes.filter { !$0.isCustom && $0.dlcPack == nil }
+        let forgedSpecies = speciesThemes.filter { $0.isCustom && $0.dlcPack == nil }
+        let hasGroups = !loadedDLCOrder.isEmpty || !forgedSpecies.isEmpty
+
+        if hasGroups {
+            let coreHeader = NSMenuItem(title: t("✦ 核心图鉴 / Core Atlas (\(coreSpecies.count))", "✦ Core Atlas (\(coreSpecies.count))"), action: nil, keyEquivalent: "")
+            coreHeader.isEnabled = false
+            themeMenu.addItem(coreHeader)
+        }
+        for spTheme in coreSpecies {
+            themeMenu.addItem(makeSpeciesItem(spTheme))
+        }
+
+        if !loadedDLCOrder.isEmpty {
+            themeMenu.addItem(.separator())
+            for dlcID in loadedDLCOrder {
+                let dlcSpecies = speciesThemes.filter { $0.dlcPack == dlcID }
+                guard !dlcSpecies.isEmpty else { continue }
+                let dlcTitle = loadedDLCs[dlcID]?.effectiveTitle(for: uiLocale) ?? dlcID
+                let dlcRoot = NSMenuItem(title: "📦 \(dlcTitle) (\(dlcSpecies.count))", action: nil, keyEquivalent: "")
+                let dlcSub = NSMenu()
+                for spTheme in dlcSpecies {
+                    dlcSub.addItem(makeSpeciesItem(spTheme))
+                }
+                dlcRoot.submenu = dlcSub
+                themeMenu.addItem(dlcRoot)
+            }
+        }
+
+        if !forgedSpecies.isEmpty {
+            themeMenu.addItem(.separator())
+            let forgedRoot = NSMenuItem(title: t("🎨 工坊原创 / Forged (\(forgedSpecies.count))", "🎨 Workshop Forged (\(forgedSpecies.count))"), action: nil, keyEquivalent: "")
+            let forgedSub = NSMenu()
+            for spTheme in forgedSpecies {
+                forgedSub.addItem(makeSpeciesItem(spTheme))
+            }
+            forgedRoot.submenu = forgedSub
+            themeMenu.addItem(forgedRoot)
+        }
+
         themeMenu.addItem(.separator())
-        let reloadThemes = NSMenuItem(title: t("重新加载本地 JSON 图鉴包", "Reload Local JSON Packs"), action: #selector(reloadCustomThemes), keyEquivalent: "r")
+        let reloadThemes = NSMenuItem(title: t("重新加载本地图鉴与资料片", "Reload Local Packs & DLCs"), action: #selector(reloadCustomThemes), keyEquivalent: "r")
         reloadThemes.target = self
         themeMenu.addItem(reloadThemes)
         themeItem.submenu = themeMenu
@@ -1941,7 +2062,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let quitItem = NSMenuItem(title: t("退出 Nyxo (v0.5.0-m5)", "Quit Nyxo (v0.5.0-m5)"), action: #selector(quitApp), keyEquivalent: "q")
+        let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.0"
+        let quitItem = NSMenuItem(title: t("退出 Nyxo (v\(appVer))", "Quit Nyxo (v\(appVer))"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -1978,7 +2100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let ctrl = ForgeWorkshopWindowController(locale: self.uiLocale)
                 ctrl.onForgeCompleted = { [weak self] forgedSlug, equipped in
                     guard let self = self else { return }
-                    self.themes = ThemeStore.loadAll()
+                    self.reloadThemeBundle()
                     if equipped && !forgedSlug.isEmpty && self.themes.contains(where: { $0.name == forgedSlug }) {
                         self.activeThemeName = forgedSlug
                         self.previewStageOverride = nil
@@ -2199,10 +2321,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func reloadCustomPacksFromMenu() {
         let before = speciesThemes.count
-        themes = ThemeStore.loadAll()
+        reloadThemeBundle()
         let after = speciesThemes.count
         showToast(
-            t("✓ 图鉴已刷新（共 \(after) 个物种）", "✓ Atlas Reloaded (\(after) species)"),
+            t("✓ 图鉴已刷新（共 \(after) 物种 · \(loadedDLCOrder.count) 资料片）", "✓ Atlas Reloaded (\(after) species · \(loadedDLCOrder.count) DLCs)"),
             accent: NSColor(hex: "#4CE0C5")!,
             duration: 2.2
         )
@@ -2210,6 +2332,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             resizePanelForThemeOrScale()
         }
         rebuildStatusMenu()
+    }
+
+    @objc private func selectProgressionThemeFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        configStore.update { $0.progressionTheme = raw }
     }
 
     @objc private func adoptEggFromMenu(_ sender: NSMenuItem) {
@@ -2324,7 +2451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func reloadCustomThemes() {
-        themes = ThemeStore.loadAll()
+        reloadThemeBundle()
         if currentTheme() == nil, let first = themes.first {
             activeThemeName = first.name
         }

@@ -763,16 +763,18 @@ func normalizeStateMap(src map[BuddyState]StateAnimation, mode string, palette m
 	return out
 }
 
-// Registry manages built-in and locally loaded custom Terminal Buddy themes.
+// Registry manages built-in, DLC, and locally loaded custom Terminal Buddy themes.
 type Registry struct {
 	themes       map[string]*Theme
 	builtinOrder []string
+	dlcs         map[string]*DLCManifest
 }
 
 // NewEmptyRegistry returns a Registry containing no themes.
 func NewEmptyRegistry() *Registry {
 	return &Registry{
 		themes: make(map[string]*Theme),
+		dlcs:   make(map[string]*DLCManifest),
 	}
 }
 
@@ -848,6 +850,83 @@ func (r *Registry) ListSpecies() []*Theme {
 		}
 	}
 	return out
+}
+
+// RegisterDLC stores an enabled DLC manifest on the registry.
+func (r *Registry) RegisterDLC(m *DLCManifest) {
+	if r == nil || m == nil || strings.TrimSpace(m.ID) == "" {
+		return
+	}
+	if r.dlcs == nil {
+		r.dlcs = make(map[string]*DLCManifest)
+	}
+	r.dlcs[strings.ToLower(strings.TrimSpace(m.ID))] = m
+}
+
+// DLC returns the registered manifest for id, if loaded and enabled.
+func (r *Registry) DLC(id string) (*DLCManifest, bool) {
+	if r == nil || r.dlcs == nil {
+		return nil, false
+	}
+	m, ok := r.dlcs[strings.ToLower(strings.TrimSpace(id))]
+	return m, ok
+}
+
+// DLCs returns all registered DLC manifests sorted deterministically by ID.
+func (r *Registry) DLCs() []*DLCManifest {
+	if r == nil || len(r.dlcs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(r.dlcs))
+	for id := range r.dlcs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]*DLCManifest, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, r.dlcs[id])
+	}
+	return out
+}
+
+// ListSpeciesByDLC returns all species belonging to the given DLC pack ID.
+func (r *Registry) ListSpeciesByDLC(dlcID string) []*Theme {
+	target := strings.ToLower(strings.TrimSpace(dlcID))
+	var out []*Theme
+	for _, sp := range r.ListSpecies() {
+		if strings.EqualFold(strings.TrimSpace(sp.DLCPack), target) {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+// ResolveProgressionTheme selects the active ProgressionTheme skin without
+// altering underlying XP or level math:
+//   - "default" | "off" => nil (classic numeric levels & standard nutrients)
+//   - "" | "auto"       => activeSpecies' DLC ProgressionTheme (if any)
+//   - "<dlc-id>"        => explicit DLC's ProgressionTheme (if loaded)
+func (r *Registry) ResolveProgressionTheme(pref string, activeSpecies *Theme) *ProgressionTheme {
+	if r == nil {
+		return nil
+	}
+	p := strings.ToLower(strings.TrimSpace(pref))
+	if p == "default" || p == "off" || p == "none" {
+		return nil
+	}
+	if p == "" || p == "auto" {
+		if activeSpecies == nil || strings.TrimSpace(activeSpecies.DLCPack) == "" {
+			return nil
+		}
+		if m, ok := r.DLC(activeSpecies.DLCPack); ok && m != nil {
+			return m.ProgressionTheme
+		}
+		return nil
+	}
+	if m, ok := r.DLC(p); ok && m != nil {
+		return m.ProgressionTheme
+	}
+	return nil
 }
 
 // Starters returns all species marked with `"starter": true` in their JSON pack.

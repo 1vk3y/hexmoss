@@ -21,19 +21,21 @@ const (
 type Config struct {
 	Version           int      `json:"version"`
 	ActiveSpecies     string   `json:"active_species"`
-	Placement         string   `json:"placement"`           // attached | floating
-	TerminalOnly      bool     `json:"terminal_only"`       // true: show only on active Agent CLI windows/tabs
-	OcclusionSync     bool     `json:"occlusion_sync"`      // true: share normal z-order so other apps cover cleanly
-	AvoidText         bool     `json:"avoid_text"`          // true: enable iTerm2 text avoidance / terrain interaction
-	TextInteraction   string   `json:"text_interaction"`    // terrain | dodge | off
-	ClickThrough      bool     `json:"click_through"`       // false: allow hover pill & drag fine-tuning
-	PopOutUrgent      bool     `json:"pop_out_urgent"`      // false: keep menu-bar alert without popping over other apps
-	ShowPillOnHover   bool     `json:"show_pill_on_hover"`  // true: hidden at rest; reveal translucent #ID+name+status bottom pill on hover
-	Scale             string   `json:"scale"`               // small | medium | large
-	Speed             string   `json:"speed"`               // fast | medium | slow | off
-	Locale            string   `json:"locale"`              // zh | en
-	AnchorInsetRight  float64  `json:"anchor_inset_right"`  // right margin inside terminal window/pane (pt)
-	AnchorInsetBottom float64  `json:"anchor_inset_bottom"` // bottom inset above statusLine/prompt (pt)
+	Placement         string   `json:"placement"`                   // attached | floating
+	TerminalOnly      bool     `json:"terminal_only"`               // true: show only on active Agent CLI windows/tabs
+	OcclusionSync     bool     `json:"occlusion_sync"`              // true: share normal z-order so other apps cover cleanly
+	AvoidText         bool     `json:"avoid_text"`                  // true: enable iTerm2 text avoidance / terrain interaction
+	TextInteraction   string   `json:"text_interaction"`            // terrain | dodge | off
+	ClickThrough      bool     `json:"click_through"`               // false: allow hover pill & drag fine-tuning
+	PopOutUrgent      bool     `json:"pop_out_urgent"`              // false: keep menu-bar alert without popping over other apps
+	ShowPillOnHover   bool     `json:"show_pill_on_hover"`          // true: hidden at rest; reveal translucent #ID+name+status bottom pill on hover
+	Scale             string   `json:"scale"`                       // small | medium | large
+	Speed             string   `json:"speed"`                       // fast | medium | slow | off
+	Locale            string   `json:"locale"`                      // zh | en
+	ProgressionTheme  string   `json:"progression_theme,omitempty"` // auto | default | <dlc-id>
+	DisabledDLCs      []string `json:"disabled_dlcs,omitempty"`     // disabled DLC pack IDs
+	AnchorInsetRight  float64  `json:"anchor_inset_right"`          // right margin inside terminal window/pane (pt)
+	AnchorInsetBottom float64  `json:"anchor_inset_bottom"`         // bottom inset above statusLine/prompt (pt)
 	FloatingX         *float64 `json:"floating_x,omitempty"`
 	FloatingY         *float64 `json:"floating_y,omitempty"`
 }
@@ -62,6 +64,7 @@ func DefaultConfig() Config {
 		Scale:             "medium",
 		Speed:             "medium",
 		Locale:            "zh",
+		ProgressionTheme:  "auto",
 		AnchorInsetRight:  24,
 		AnchorInsetBottom: 78,
 	}
@@ -82,6 +85,7 @@ func AllKeySpecs() []KeySpec {
 		{Key: "scale", Default: "medium", Allowed: "small | medium | large", Description: "像素尺寸 / Sprite display scale"},
 		{Key: "speed", Default: "medium", Allowed: "fast | medium | slow | off", Description: "动画速度 / Animation cadence (off = reduced motion)"},
 		{Key: "locale", Default: "zh", Allowed: "zh | en", Description: "菜单界面语言 / Menu UI language"},
+		{Key: "progression_theme", Default: "auto", Allowed: "auto | default | <dlc-id>", Description: "境界/称号展示皮肤（跟随当前资料片或全局指定）/ Pluggable DLC rank skin"},
 		{Key: "anchor_inset_right", Default: "24", Allowed: "0..2000", Description: "贴附右边距 (pt) / Right inset inside terminal"},
 		{Key: "anchor_inset_bottom", Default: "78", Allowed: "0..2000", Description: "贴附底边距 (pt) / Bottom inset above statusLine"},
 	}
@@ -180,6 +184,22 @@ func (c *Config) Normalize() {
 	default:
 		c.Locale = def.Locale
 	}
+	c.ProgressionTheme = strings.ToLower(strings.TrimSpace(c.ProgressionTheme))
+	if c.ProgressionTheme == "" {
+		c.ProgressionTheme = def.ProgressionTheme
+	}
+	if len(c.DisabledDLCs) > 0 {
+		seen := make(map[string]bool, len(c.DisabledDLCs))
+		clean := make([]string, 0, len(c.DisabledDLCs))
+		for _, id := range c.DisabledDLCs {
+			s := strings.ToLower(strings.TrimSpace(id))
+			if s != "" && !seen[s] {
+				seen[s] = true
+				clean = append(clean, s)
+			}
+		}
+		c.DisabledDLCs = clean
+	}
 	if c.AnchorInsetRight < 0 || c.AnchorInsetRight > 2000 {
 		c.AnchorInsetRight = def.AnchorInsetRight
 	}
@@ -215,6 +235,11 @@ func (c Config) Get(key string) (string, error) {
 		return c.Speed, nil
 	case "locale":
 		return c.Locale, nil
+	case "progression_theme":
+		if strings.TrimSpace(c.ProgressionTheme) == "" {
+			return "auto", nil
+		}
+		return c.ProgressionTheme, nil
 	case "anchor_inset_right":
 		return strconv.FormatFloat(c.AnchorInsetRight, 'f', -1, 64), nil
 	case "anchor_inset_bottom":
@@ -309,6 +334,12 @@ func (c *Config) Set(key, rawValue string) error {
 			return fmt.Errorf("invalid locale %q (expected zh or en)", rawValue)
 		}
 		c.Locale = s
+	case "progression_theme":
+		s := strings.ToLower(val)
+		if s == "" {
+			s = "auto"
+		}
+		c.ProgressionTheme = s
 	case "anchor_inset_right":
 		n, err := strconv.ParseFloat(val, 64)
 		if err != nil || n < 0 || n > 2000 {
@@ -374,6 +405,35 @@ func SaveAtomic(path string, cfg Config) error {
 func normalizeKey(k string) string {
 	s := strings.ToLower(strings.TrimSpace(k))
 	return strings.ReplaceAll(s, "-", "_")
+}
+
+// IsDLCDisabled reports whether dlcID is currently disabled in user config.
+func (c Config) IsDLCDisabled(dlcID string) bool {
+	target := strings.ToLower(strings.TrimSpace(dlcID))
+	for _, id := range c.DisabledDLCs {
+		if strings.EqualFold(strings.TrimSpace(id), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetDLCEnabled toggles dlcID in DisabledDLCs cleanly.
+func (c *Config) SetDLCEnabled(dlcID string, enabled bool) {
+	target := strings.ToLower(strings.TrimSpace(dlcID))
+	if target == "" {
+		return
+	}
+	filtered := make([]string, 0, len(c.DisabledDLCs))
+	for _, id := range c.DisabledDLCs {
+		if !strings.EqualFold(strings.TrimSpace(id), target) {
+			filtered = append(filtered, strings.ToLower(strings.TrimSpace(id)))
+		}
+	}
+	if !enabled {
+		filtered = append(filtered, target)
+	}
+	c.DisabledDLCs = filtered
 }
 
 func parseBoolFlexible(raw string) (bool, error) {
