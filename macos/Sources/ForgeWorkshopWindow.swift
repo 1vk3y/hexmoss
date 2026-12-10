@@ -724,7 +724,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
         appendLog("▸ 启动 AI 造兽流水线 (\(mode) · \(prov) / \(model) · \(stages) 阶 · \(elem) · \(loco))...")
         runCLIProcess(args: args, stdinText: nil, onStreamLine: { [weak self] line in
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("▸") || trimmed.hasPrefix("✓") {
+            if trimmed.hasPrefix("▸") || trimmed.hasPrefix("✓") || trimmed.hasPrefix("🛡") || trimmed.hasPrefix("⚠") || trimmed.hasPrefix("ℹ") {
                 self?.appendLog(trimmed)
             }
         }) { [weak self] code, out, err in

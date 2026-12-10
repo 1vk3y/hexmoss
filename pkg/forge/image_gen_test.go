@@ -142,18 +142,19 @@ func TestForgeWithImagePipelineGeminiAndSaveSheet(t *testing.T) {
 	}
 
 	res, err := ForgeWithImagePipeline(context.Background(), ImageForgeOptions{
-		Prompt:        "一只赛博霓虹机械独角仙",
-		Slug:          "cyber_beetle",
-		DisplayName:   "机甲独角仙 (CyberBeetle)",
-		Element:       "cyber",
-		Locomotion:    "walker",
-		PixelWidth:    32,
-		PixelHeight:   32,
-		StripFrames:   4,
-		SaveSheetPath: saveSheet,
-		Config:        cfg,
-		Identity:      id,
-		HTTPClient:    srv.Client(),
+		Prompt:         "一只赛博霓虹机械独角仙",
+		Slug:           "cyber_beetle",
+		DisplayName:    "机甲独角仙 (CyberBeetle)",
+		Element:        "cyber",
+		Locomotion:     "walker",
+		PixelWidth:     32,
+		PixelHeight:    32,
+		StripFrames:    4,
+		SaveSheetPath:  saveSheet,
+		DisableIPGuard: true,
+		Config:         cfg,
+		Identity:       id,
+		HTTPClient:     srv.Client(),
 	})
 	if err != nil {
 		t.Fatalf("ForgeWithImagePipeline(gemini): %v", err)

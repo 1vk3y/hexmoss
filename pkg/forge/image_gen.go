@@ -22,33 +22,36 @@ const (
 
 // ImageForgeOptions configures the BYOK Image-API -> 4-frame PNG slicer pipeline.
 type ImageForgeOptions struct {
-	Prompt        string
-	Slug          string
-	DisplayName   string
-	Description   string
-	Element       string
-	Locomotion    string
-	Kind          string
-	Starter       bool
-	PixelWidth    int
-	PixelHeight   int
-	MaxColors     int
-	StripFrames   int // defaults to 4 (4-frame horizontal animated Chibi sprite sheet)
-	Stages        int // 1..3 evolution stages
-	SaveSheetPath string
-	Config        ForgeConfig
-	Identity      *CreatorIdentity
-	HTTPClient    *http.Client
-	OnProgress    func(string)
+	Prompt         string
+	Slug           string
+	DisplayName    string
+	Description    string
+	Element        string
+	Locomotion     string
+	Kind           string
+	Starter        bool
+	PixelWidth     int
+	PixelHeight    int
+	MaxColors      int
+	StripFrames    int // defaults to 4 (4-frame horizontal animated Chibi sprite sheet)
+	Stages         int // 1..3 evolution stages
+	SaveSheetPath  string
+	DisableIPGuard bool // false (default) enables 3-layer anti-lookalike originality harness
+	MaxIPRisk      int  // max acceptable Vision IP risk score (default 54)
+	Config         ForgeConfig
+	Identity       *CreatorIdentity
+	HTTPClient     *http.Client
+	OnProgress     func(string)
 }
 
 // BuildChibiSpriteSheetPrompt wraps any short Chinese/English creature concept
-// in Nyxo's proven 16-bit Chibi 1x4 horizontal sprite-sheet prompt specification
-// so generated sheets slice cleanly into vivid 32x32 animations.
-func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, totalStages, stripFrames int) string {
+// in Nyxo's original cyber-naturalist 16-bit 1x4 horizontal sprite-sheet prompt
+// specification (strictly free of monster-catching franchise triggers) so
+// generated sheets slice cleanly into vivid, original 32x32 animations.
+func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, totalStages, stripFrames int, extraDirectives ...string) string {
 	concept := strings.TrimSpace(userPrompt)
 	if concept == "" {
-		concept = "cute cyberpunk pixel companion creature"
+		concept = "cute original cyberpunk-naturalist pixel companion creature"
 	}
 	if stripFrames != 1 && stripFrames != 4 {
 		stripFrames = 4
@@ -66,11 +69,11 @@ func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, 
 	if totalStages > 1 {
 		switch stage {
 		case 1:
-			stageNote = "Evolution Stage 1 of 3 (adorable baby / hatchling form of this species, smaller and rounder, same core color DNA)."
+			stageNote = "Evolution Stage 1 of 3 (adorable baby / hatchling form of this original species, smaller and rounder, establishing its signature Nyxo palette & motif)."
 		case 2:
 			stageNote = "Evolution Stage 2 of 3 (juvenile / sleek evolved form of the EXACT SAME biological species, keeping the same palette & signature motif, clearly grown up)."
 		case 3:
-			stageNote = "Evolution Stage 3 of 3 (majestic final evolved form of the EXACT SAME biological species, keeping the same palette & signature motif, grand yet still charming chibi proportions)."
+			stageNote = "Evolution Stage 3 of 3 (majestic final evolved form of the EXACT SAME biological species, keeping the same palette & signature motif, grand yet charming chibi proportions)."
 		}
 	}
 
@@ -79,47 +82,58 @@ func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, 
 	case "flier":
 		locoHint = "Floating / hovering aerial silhouette with cute wings or buoyant posture."
 	case "swimmer":
-		locoHint = "Graceful aquatic / water-dwelling creature (no terrestrial dirt/clay pot)."
+		locoHint = "Graceful aquatic / water-dwelling creature in natural swimming or horizontal aquatic posture (NO upright humanoid mascot stance, NO clay flower pot)."
 	case "phaser":
-		locoHint = "Ethereal cyber-phantom / psychic floating silhouette with neon spark accents."
+		locoHint = "Ethereal cyber-phantom / digital floating silhouette with crisp neon spark accents."
 	case "rooted":
 		locoHint = "Charming stationary botanical / plant companion silhouette."
 	default:
-		locoHint = "Grounded charming creature standing firmly on cute paws/feet/legs."
+		locoHint = "Grounded charming creature in natural animal posture (quadruped animals stay on four legs/paws, NOT upright bald humanoid mascots)."
+	}
+
+	divBlock := ""
+	var cleanDirs []string
+	for _, d := range extraDirectives {
+		if t := strings.TrimSpace(d); t != "" {
+			cleanDirs = append(cleanDirs, "- "+t)
+		}
+	}
+	if len(cleanDirs) > 0 {
+		divBlock = "\nMANDATORY ORIGINALITY REDESIGN DIRECTIVES (must follow every item strictly):\n" + strings.Join(cleanDirs, "\n") + "\n"
 	}
 
 	if stripFrames == 1 {
-		return fmt.Sprintf(`Generate a single clean 16-bit chibi pixel-art character sprite centered on a solid flat pure white (#FFFFFF) background.
+		return fmt.Sprintf(`Generate a single clean 16-bit indie pixel-art desktop companion sprite centered on a solid flat pure white (#FFFFFF) background.
 Subject: %s
-Element theme: %s. Habitat: %s %s
+Element theme: %s. Habitat: %s %s%s
 Visual requirements:
-- Super-cute Chibi 1:1 head-to-body ratio, crisp chunky 16-bit pixel art (~32x32 pixel grid look).
+- Original Nyxo cyber-naturalist indie pixel art (~32x32 pixel grid aesthetic), charming proportions, crisp 1px dark outline.
 - BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlights.
-- Crisp 1px dark outline (NO blurry anti-aliasing, NO white glow halo, NO floor shadow, NO ground line, NO text, NO borders).
-- 100%% original creature design (do NOT copy any copyrighted game/anime characters).`,
-			concept, elem, locoHint, stageNote)
+- 100%% ORIGINAL silhouette, anatomy, and color palette — strictly AVOID imitating any existing commercial game, anime, or cartoon franchise mascot.
+- NO blurry anti-aliasing, NO white glow halo, NO floor shadow, NO ground line, NO text, NO borders.`,
+			concept, elem, locoHint, stageNote, divBlock)
 	}
 
-	return fmt.Sprintf(`Generate a single clean 16-bit chibi pixel-art sprite sheet image (wide 16:9 horizontal strip containing EXACTLY 4 separate animation frames arranged left-to-right in a single horizontal row, evenly spaced with generous empty white space between them).
+	return fmt.Sprintf(`Generate a single clean 16-bit indie pixel-art desktop companion sprite sheet image (wide 16:9 horizontal strip containing EXACTLY 4 separate animation frames arranged left-to-right in a single horizontal row, evenly spaced with generous empty white space between them).
 Subject: %s
-Element theme: %s. Habitat: %s %s
+Element theme: %s. Habitat: %s %s%s
 
 Visual design rules:
-- Proportions: super-cute Chibi 1:1 head-to-body ratio, crisp chunky 16-bit pixel art (GBA / DS monster-tamer RPG chibi style, ~32x32 pixel grid aesthetic per frame).
+- Style: Original Nyxo cyber-naturalist indie pixel art (cozy retro desktop companion aesthetic, ~32x32 pixel grid look per frame).
+- Originality: 100%% ORIGINAL creature silhouette, natural biological posture, fresh color palette, and distinctive cyber/crystal micro-accent — NEVER mimic or copy any famous video game, anime, or cartoon mascot silhouette.
 - Face: BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlight sparkles.
 - Outline: crisp 1px dark outline (NO blurry anti-aliasing, NO fuzzy glow halo).
-- 100%% original creature design (do NOT copy any copyrighted characters).
 
 The 4 horizontal frames (left to right, EXACT same character size and color palette across all 4 frames, NO floor shadows, NO ground bars, NO boxes/gridlines/text):
 1. Calm idle front-3/4 pose with bright sparkling open eyes.
 2. Peaceful happy closed-eye smile (^ ^), relaxed cozy posture.
 3. Excited joyful action / hop / flourish pose with happy smile and 2 tiny bright sparkle pixels nearby.
-4. Friendly greeting wave / cheerful salute pose with bright sparkling eyes.
+4. Friendly greeting / cheerful salute pose with bright sparkling eyes.
 
 CRITICAL technical constraints:
 - Solid flat pure white (#FFFFFF) background ONLY. Zero checkerboard, zero shadows underneath feet, zero text, zero borders, zero grid lines.
 - Keep all 4 poses cleanly separated with generous white gaps between each frame so an automated horizontal alpha slicer can extract 4 exact frames.`,
-		concept, elem, locoHint, stageNote)
+		concept, elem, locoHint, stageNote, divBlock)
 }
 
 // ForgeWithImagePipeline calls the user's configured BYOK image-generation model
@@ -198,16 +212,10 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 	imgProv := cfg.EffectiveImageProvider()
 	imgModel := cfg.EffectiveImageModel()
 
-	tmpDir, err := os.MkdirTemp("", "nyxo-forge-img-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp sheet dir: %w", err)
+	maxIPRisk := opts.MaxIPRisk
+	if maxIPRisk <= 0 || maxIPRisk > 100 {
+		maxIPRisk = DefaultMaxIPRiskScore
 	}
-	defer os.RemoveAll(tmpDir)
-
-	stageInputs := make([]PNGImportStageInput, stages)
-	stageTitles := []string{displayName, displayName + "·进阶", displayName + "·究极"}
-	stageNames := []string{displayName, displayName + " II", displayName + " III"}
-	stageMinLevels := []int{1, 10, 25}
 
 	var (
 		progressMu sync.Mutex
@@ -223,6 +231,42 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 		opts.OnProgress(msg)
 		progressMu.Unlock()
 	}
+
+	// Layer 2: Pre-Generation Concept Diverger (rewrites bare/trope-heavy prompts
+	// into an unmistakable original Nyxo visual brief + clean original name/slug).
+	designPrompt := prompt
+	if !opts.DisableIPGuard {
+		report("🛡 启动原创度守卫：正在重构防撞脸视觉设计稿...")
+		if div, derr := DivergeConceptForOriginality(ctx, cfg, prompt, elem, loco, client); derr == nil && div != nil {
+			designPrompt = div.OriginalBrief
+			if strings.TrimSpace(opts.DisplayName) == "" && div.SuggestedName != "" {
+				displayName = div.SuggestedName
+			}
+			if strings.TrimSpace(opts.Slug) == "" && div.SuggestedSlug != "" {
+				slug = normalizeSlug(div.SuggestedSlug)
+			}
+			if div.WasReframed {
+				note := div.ReframeNote
+				if note == "" {
+					note = "已切换为原创体态、配色与赛博特征"
+				}
+				report(fmt.Sprintf("🛡 已自动防撞车重构：%s（%s）", displayName, note))
+			} else if div.ReframeNote != "" {
+				report(fmt.Sprintf("🛡 原创视觉蓝图就绪：%s（%s）", displayName, div.ReframeNote))
+			}
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "nyxo-forge-img-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp sheet dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	stageInputs := make([]PNGImportStageInput, stages)
+	stageTitles := []string{displayName, displayName + "·进阶", displayName + "·究极"}
+	stageNames := []string{displayName, displayName + " II", displayName + " III"}
+	stageMinLevels := []int{1, 10, 25}
 
 	for s := 1; s <= stages; s++ {
 		stageNum := s
@@ -243,22 +287,82 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 				}
 			}
 
-			report(fmt.Sprintf("调用 %s / %s 生成 Stage %d/%d (%d 帧像素精灵表)...", imgProv, imgModel, stageNum, stages, stripFrames))
-			sheetPrompt := BuildChibiSpriteSheetPrompt(prompt, elem, loco, stageNum, stages, stripFrames)
-			imgBytes, ext, gerr := generateSpriteSheetWithRetry(ctx, cfg, sheetPrompt, client, func(retry int, cause error) {
-				report(fmt.Sprintf("Stage %d/%d 遇到临时波动，正在自动第 %d 次重试...", stageNum, stages, retry))
-			})
-			if gerr != nil {
-				errMu.Lock()
-				if firstErr == nil {
-					firstErr = fmt.Errorf("generate stage %d sprite sheet: %w", stageNum, gerr)
+			var (
+				imgBytes        []byte
+				ext             string
+				extraDirectives []string
+				lastAudit       *OriginalityAuditResult
+			)
+			maxLoops := 1
+			if !opts.DisableIPGuard {
+				maxLoops = 1 + DefaultMaxDivergeAttempts
+			}
+
+			for round := 1; round <= maxLoops; round++ {
+				if round == 1 {
+					report(fmt.Sprintf("调用 %s / %s 生成 Stage %d/%d (%d 帧像素精灵表)...", imgProv, imgModel, stageNum, stages, stripFrames))
+				} else {
+					report(fmt.Sprintf("🛡 Stage %d/%d 注入去雷同改造指令，第 %d/%d 轮重绘中...", stageNum, stages, round, maxLoops))
 				}
-				errMu.Unlock()
-				return
+				sheetPrompt := BuildChibiSpriteSheetPrompt(designPrompt, elem, loco, stageNum, stages, stripFrames, extraDirectives...)
+				var gerr error
+				imgBytes, ext, gerr = generateSpriteSheetWithRetry(ctx, cfg, sheetPrompt, client, func(retry int, cause error) {
+					report(fmt.Sprintf("Stage %d/%d 遇到临时波动，正在自动第 %d 次重试...", stageNum, stages, retry))
+				})
+				if gerr != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("generate stage %d sprite sheet: %w", stageNum, gerr)
+					}
+					errMu.Unlock()
+					return
+				}
+				if ext == "" {
+					ext = ".png"
+				}
+
+				// Layer 3: Post-Generation Multimodal Vision IP Originality Audit
+				if opts.DisableIPGuard {
+					break
+				}
+				audit, aerr := AuditSpriteSheetOriginality(ctx, cfg, imgBytes, ext, prompt, client)
+				if aerr != nil {
+					// Non-fatal if user's custom endpoint lacks vision support; proceed with Layer 1/2 protection.
+					report(fmt.Sprintf("ℹ Stage %d/%d 视觉审计暂不可用，保留前两层原创约束继续处理", stageNum, stages))
+					break
+				}
+				lastAudit = audit
+				if audit.RiskScore <= maxIPRisk {
+					report(fmt.Sprintf("🛡 Stage %d/%d 原创度审计通过（撞脸风险 %d/100）", stageNum, stages, audit.RiskScore))
+					break
+				}
+				resembles := strings.TrimSpace(audit.Resembles)
+				if resembles == "" {
+					resembles = "已知商业角色剪影"
+				}
+				if round < maxLoops {
+					report(fmt.Sprintf("⚠ Stage %d/%d 检测到疑似撞脸（风险 %d/100 · %s），准备自动重塑...", stageNum, stages, audit.RiskScore, resembles))
+					if len(audit.DivergenceDirectives) > 0 {
+						extraDirectives = append(extraDirectives, audit.DivergenceDirectives...)
+					} else {
+						extraDirectives = append(extraDirectives,
+							"Change body posture completely (e.g. quadruped/horizontal stance instead of upright bipedal)",
+							"Shift primary color palette to a distinct fresh hue with glowing cyber-crystal markings",
+							"Redesign head crest and tail anatomy so silhouette is 100% original",
+						)
+					}
+				} else if audit.RiskScore >= HardRejectIPRiskScore {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("原创度审计未通过（Stage %d 撞脸风险 %d/100 · 类似：%s），已阻止入库；请尝试更改动物形态/配色或加入独特赛博特征后重试", stageNum, audit.RiskScore, resembles)
+					}
+					errMu.Unlock()
+					return
+				} else {
+					report(fmt.Sprintf("⚠ Stage %d/%d 复审风险 %d/100（低于拦截红线），已采用差异化版本", stageNum, stages, audit.RiskScore))
+				}
 			}
-			if ext == "" {
-				ext = ".png"
-			}
+			_ = lastAudit
 			tmpFile := filepath.Join(tmpDir, fmt.Sprintf("%s_stage%d%s", slug, stageNum, ext))
 			if werr := os.WriteFile(tmpFile, imgBytes, 0600); werr != nil {
 				errMu.Lock()

@@ -319,6 +319,8 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 		imageModel    string
 		imageBaseURL  string
 		saveSheetPath string
+		ipGuard       bool
+		maxIPRisk     int
 		slug          string
 		displayName   string
 		description   string
@@ -347,6 +349,8 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&imageModel, "image-model", "", "Override BYOK image model ID")
 	fs.StringVar(&imageBaseURL, "image-base-url", "", "Override BYOK image API base URL")
 	fs.StringVar(&saveSheetPath, "save-sheet", "", "Optional path to save the raw generated 1x4 PNG sprite sheet")
+	fs.BoolVar(&ipGuard, "ip-guard", true, "Enable 3-layer anti-lookalike originality guard (concept diverger + multimodal Vision IP audit)")
+	fs.IntVar(&maxIPRisk, "max-ip-risk", forge.DefaultMaxIPRiskScore, "Max acceptable IP lookalike risk score (0..100) before automatic divergence redraw")
 	fs.StringVar(&slug, "name", "", "Species slug (lowercase a-z, 0-9, _, -)")
 	fs.StringVar(&displayName, "title", "", "Display name (e.g. '霓虹纸鹤 (CyberCrane)')")
 	fs.StringVar(&description, "desc", "", "Short creature description")
@@ -461,22 +465,24 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 				stripFrames = 4
 			}
 			res, ferr = forge.ForgeWithImagePipeline(ctx, forge.ImageForgeOptions{
-				Prompt:        prompt,
-				Slug:          slug,
-				DisplayName:   displayName,
-				Description:   description,
-				Element:       element,
-				Locomotion:    locomotion,
-				Kind:          kindFlag,
-				Starter:       starterFlag,
-				PixelWidth:    pxW,
-				PixelHeight:   pxH,
-				MaxColors:     maxColors,
-				StripFrames:   stripFrames,
-				Stages:        stages,
-				SaveSheetPath: saveSheetPath,
-				Config:        cfg,
-				Identity:      id,
+				Prompt:         prompt,
+				Slug:           slug,
+				DisplayName:    displayName,
+				Description:    description,
+				Element:        element,
+				Locomotion:     locomotion,
+				Kind:           kindFlag,
+				Starter:        starterFlag,
+				PixelWidth:     pxW,
+				PixelHeight:    pxH,
+				MaxColors:      maxColors,
+				StripFrames:    stripFrames,
+				Stages:         stages,
+				SaveSheetPath:  saveSheetPath,
+				DisableIPGuard: !ipGuard,
+				MaxIPRisk:      maxIPRisk,
+				Config:         cfg,
+				Identity:       id,
 				OnProgress: func(msg string) {
 					fmt.Fprintf(stdout, "  ▸ %s\n", msg)
 				},
