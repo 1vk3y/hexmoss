@@ -1,0 +1,41 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug in nyxo CLI, Nyxo.app overlay, terminal tracking, Forge, Trade, or DLC.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened? / 问题描述
+      description: Briefly describe what went wrong and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Nyxo Version / 版本
+      placeholder: "Output of `nyxo version` (e.g. v0.8.0)"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment / 运行环境
+      placeholder: "e.g. macOS 15.2 (Apple Silicon), iTerm2 3.5 / Ghostty 1.1, Claude Code / agy"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Run `...`
+        2. Switch window / trigger hook
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Output or Screenshots / 报错日志或截图
+      description: Please strip any API keys or private paths before pasting.

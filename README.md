@@ -1,3 +1,15 @@
+<p align="center">
+  <img src="docs/assets/hero-banner.png" alt="Nyxo (霓索) — AI-Era Digital Creature Atlas & Split-Free macOS Terminal Companion" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/1vk3y/nyxo/actions/workflows/ci.yml"><img src="https://github.com/1vk3y/nyxo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/1vk3y/nyxo/releases"><img src="https://img.shields.io/github/v/release/1vk3y/nyxo?include_prereleases&color=4ce0c5" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-1e293b?logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Code-AGPL--3.0--only-8b5cf6" alt="Code License: AGPL-3.0-only" /></a>
+  <a href="ASSETS_LICENSE.md"><img src="https://img.shields.io/badge/Official%20Assets-Proprietary-f59e0b" alt="Official Assets License" /></a>
+</p>
+
 # nyxo · 霓索
 
 **Nyxo (霓索)** is an AI-era cyberpunk-naturalist digital creature atlas, pixel creative workshop, and split-free macOS desktop companion for **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **OpenCode**.
@@ -6,23 +18,42 @@ Every real coding turn, tool execution, parallel subagent swarm, approval review
 
 ---
 
+## Core Atlas Field Guide (`#001–#025`)
+
+<p align="center">
+  <img src="docs/assets/atlas-roster.png" alt="Nyxo Core Atlas #001-#025 Field Guide & Mystery Eggs" width="100%" />
+</p>
+
+<details>
+<summary><strong>Browse full species roster (#001–#025 · 11 Species · 25 Forms · 5 Habitats · 8 Elements)</strong></summary>
+
+- **Starter Trio (`"starter": true`, pure data-driven JSON)**:
+  - `#001–#003` **`astra`** (`星 / Cosmic`): 星喵 Starcat (`flier`) → 星猞 Starlynx (`walker`, Lv.10) → 星虎 Startiger (`walker`, Lv.25)
+  - `#004–#006` **`pyro`** (`火 / Flame`): 火雏 Ember (`walker`) → 焰隼 Pyro (`flier`, Lv.10) → 炎凤 Solar (`flier`, Lv.25)
+  - `#007–#009` **`sylva`** (`草 / Grass`): 芽鹿 Sproutfawn → 花鹿 Fern (Lv.10) → 森鹿 Sylva (Lv.25) (`walker`)
+- **Core Wild & Egg-Pool Roster (`#010–#025`)**:
+  - `#010` **`lotus`** (`草 / Grass` · `swimmer`): 莲灵 Loto
+  - `#011–#013` **`wisp`** (`暗 / Shadow` · `phaser`): 微荧 Mote → 影蛾 Vesper → 冥蝶 Eclipse
+  - `#014–#016` **`bonsai`** (`草 / Grass` · `rooted`): 芽苔 Mossling → 青枝 Bonsprout → 樱穹 Sakuracrown
+  - `#017–#018` **`arcglow`** (`电 / Volt` · `flier`): 电萤 Glint → 弧光 Arcwing
+  - `#019–#020` **`bitcrab`** (`机 / Cyber` · `walker`): 码蟹 Bitcrab → 晶钳 Hexclaw
+  - `#021–#022` **`tideray`** (`水 / Aqua` · `swimmer`): 汐鳐 Mantalet → 沧鳐 Abyssray
+  - `#023–#024` **`luxprism`** (`光 / Light` · `phaser`): 曦晶 Luxlet → 曜棱 Solprism
+  - `#025` **`glowcap`** (`暗 / Shadow` · `rooted`): 荧菇 Glowcap
+- **3 Mystery Eggs** (`脉冲蛋 Pulse Egg`, `余烬蛋 Ember Egg`, `幽影蛋 Shadow Egg`) with anti-cheese dual-factor incubation (real wall-clock companion time + real AI coding heat).
+
+</details>
+
+---
+
+## Creative Forge, Chroma Trading & Expansion API
+
+<p align="center">
+  <img src="docs/assets/forge-and-chroma.png" alt="Chroma Prism Mutations, Nano Banana 3 Transparent Forge & Pluggable DLC Engine" width="100%" />
+</p>
+
 ## Core Highlights
 
-- **Core Atlas — 11 Original Species · 25 Forms (`#001–#025`) · All 5 Habitats & 8 Elements**:
-  - **Starter Trio (`"starter": true`, pure data-driven JSON)**:
-    - `#001–#003` **`astra`** (`星 / Cosmic`): 星喵 Starcat (`flier`) → 星猞 Starlynx (`walker`, Lv.10) → 星虎 Startiger (`walker`, Lv.25)
-    - `#004–#006` **`pyro`** (`火 / Flame`): 火雏 Ember (`walker`) → 焰隼 Pyro (`flier`, Lv.10) → 炎凤 Solar (`flier`, Lv.25)
-    - `#007–#009` **`sylva`** (`草 / Grass`): 芽鹿 Sproutfawn → 花鹿 Fern (Lv.10) → 森鹿 Sylva (Lv.25) (`walker`)
-  - **Core Wild & Egg-Pool Roster (`#010–#025`)**:
-    - `#010` **`lotus`** (`草 / Grass` · `swimmer`): 莲灵 Loto
-    - `#011–#013` **`wisp`** (`暗 / Shadow` · `phaser`): 微荧 Mote → 影蛾 Vesper → 冥蝶 Eclipse
-    - `#014–#016` **`bonsai`** (`草 / Grass` · `rooted`): 芽苔 Mossling → 青枝 Bonsprout → 樱穹 Sakuracrown
-    - `#017–#018` **`arcglow`** (`电 / Volt` · `flier`): 电萤 Glint → 弧光 Arcwing
-    - `#019–#020` **`bitcrab`** (`机 / Cyber` · `walker`): 码蟹 Bitcrab → 晶钳 Hexclaw
-    - `#021–#022` **`tideray`** (`水 / Aqua` · `swimmer`): 汐鳐 Mantalet → 沧鳐 Abyssray
-    - `#023–#024` **`luxprism`** (`光 / Light` · `phaser`): 曦晶 Luxlet → 曜棱 Solprism
-    - `#025` **`glowcap`** (`暗 / Shadow` · `rooted`): 荧菇 Glowcap
-  - **3 Mystery Eggs** (`脉冲蛋 Pulse Egg`, `余烬蛋 Ember Egg`, `幽影蛋 Shadow Egg`) with anti-cheese dual-factor incubation (real wall-clock companion time + real AI coding heat).
 - **Text-as-Terrain & 5 Decoupled Habitat Locomotions (Zero Screen Recording)**:
   - **`walker` (陆行)**: Walks, runs, and jumps on terminal text lines; cliff-hangs at line ends and drops to lower ledges.
   - **`flier` (飞行)**: Glides serenely across clear pockets and occasionally perches briefly on text tops.
@@ -37,8 +68,8 @@ Every real coding turn, tool execution, parallel subagent swarm, approval review
   - **PNG / Sprite-Sheet Import (`--from-png`)**: Drag & drop local PNGs or 1×4 strips into `Nyxo.app`, complete with Ed25519 Creator Tag signing and Community Egg Pool (`pool-export` / `pool-sync`).
 - **Cryptographic P2P Trading & Chroma Mutations (`nyxo trade`)**:
   - Serverless Ed25519 Commit-Reveal exchange codes (`NXO1` / `NXA1` / `NXF1`) or LAN direct rooms (`host` / `join`), automatic custom-species transfer, rare `✦ 棱彩 / Chroma` hue mutations, Original Trainer (`OT`) lineage, and 4-phase Cyber-Orb transfer VFX.
-- **Pluggable Themed Expansion Packs (`nyxo dlc`)**:
-  - Non-invasive `dlc-manifest.json` & `.nyxodlc.zip` bundles stored under `~/.config/nyxo/dlc/<id>/`, supporting sandboxed species/egg packs and optional pluggable progression-realm skins (`progression_theme`) without ever mutating core XP math or save files.
+- **Pluggable Expansion & Progression-Skin Protocol (`nyxo dlc`)**:
+  - Non-invasive `dlc-manifest.json` & `.nyxodlc.zip` bundles stored under `~/.config/nyxo/dlc/<id>/`, supporting sandboxed species/egg packs and optional progression-rank skins (`progression_theme`) without ever mutating core XP math or save files. See the free `CC-BY-4.0` creator template in **[examples/dlc/insect_micro](examples/dlc/insect_micro/README.md)**.
 
 ---
 
@@ -95,6 +126,13 @@ DEVELOPER_ID="Developer ID Application: ..." \
 NOTARY_PROFILE="nyxo-notary" \
 ./scripts/release_macos.sh --version v1.0.0
 ```
+
+---
+
+## Contributing & Security
+
+- Contributions, terminal compatibility reports, and original Community Egg Pool packs are welcome! Please read **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[COMMUNITY_POOL_POLICY.md](COMMUNITY_POOL_POLICY.md)**.
+- To report a security issue (sandbox escape, Zip Slip, trade signature flaw, or Keychain/token handling), please follow **[SECURITY.md](SECURITY.md)**.
 
 ---
 
