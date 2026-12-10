@@ -109,13 +109,13 @@ func PersonalityLabel(raw string) string {
 func DefaultPersonalityForSpecies(species string, _ time.Time) Personality {
 	slug := strings.ToLower(strings.TrimSpace(species))
 	switch slug {
-	case "astra":
+	case "astra", "luxprism":
 		return PersonalityPlayful
-	case "pyro":
+	case "pyro", "arcglow":
 		return PersonalityDriven
-	case "sylva":
-		return PersonalityCalm
-	case "lotus":
+	case "bitcrab":
+		return PersonalityFeisty
+	case "sylva", "lotus", "wisp", "bonsai", "tideray", "glowcap":
 		return PersonalityCalm
 	}
 	h := sha256.Sum256([]byte("nyxo:personality:" + slug))

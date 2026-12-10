@@ -9,6 +9,10 @@
   "rarity": "egg",
   "eggPool": [
     "sylva",
+    "wisp",
+    "bonsai",
+    "glowcap",
+    "tideray",
     "lotus",
     "astra",
     "pyro"

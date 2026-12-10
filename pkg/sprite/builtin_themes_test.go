@@ -6,7 +6,11 @@ import (
 )
 
 func TestAllBuiltinThemesStrictGridAndStates(t *testing.T) {
-	expectedNames := []string{"astra", "pyro", "sylva", "lotus", "egg_ember", "egg_pulse", "egg_shadow"}
+	expectedNames := []string{
+		"astra", "pyro", "sylva", "lotus",
+		"wisp", "bonsai", "arcglow", "bitcrab", "tideray", "luxprism", "glowcap",
+		"egg_ember", "egg_pulse", "egg_shadow",
+	}
 	themes := BuiltinThemes()
 
 	if len(themes) != len(expectedNames) {
@@ -191,5 +195,42 @@ func TestEmbeddedSpeciesPacksEvolutionsAndAtlas(t *testing.T) {
 	}
 	if got := len(lotus.AtlasEntries()); got != 1 {
 		t.Fatalf("lotus AtlasEntries = %d, want 1", got)
+	}
+
+	// Verify full Core Atlas coverage: all 11 species (#001..#025), all 5 habitats, all 8 elements!
+	species := reg.ListSpecies()
+	if len(species) != 11 {
+		t.Fatalf("ListSpecies() = %d, want 11 core species", len(species))
+	}
+	seenDex := make(map[int]string)
+	seenElements := make(map[string]bool)
+	seenHabitats := make(map[string]bool)
+	for _, sp := range species {
+		seenElements[sp.Element] = true
+		for _, entry := range sp.AtlasEntries() {
+			if prev, dup := seenDex[entry.DexNumber]; dup {
+				t.Fatalf("duplicate DexNumber #%03d between %q and %q", entry.DexNumber, prev, sp.Name)
+			}
+			seenDex[entry.DexNumber] = sp.Name
+			seenHabitats[sp.LocomotionForStage(entry.Stage)] = true
+		}
+	}
+	if len(seenDex) != 25 {
+		t.Fatalf("total Core Atlas Dex entries = %d, want 25 (#001..#025)", len(seenDex))
+	}
+	for dex := 1; dex <= 25; dex++ {
+		if _, ok := seenDex[dex]; !ok {
+			t.Fatalf("missing DexNumber #%03d in Core Atlas", dex)
+		}
+	}
+	for _, wantElem := range []string{"cosmic", "flame", "grass", "volt", "shadow", "cyber", "aqua", "light"} {
+		if !seenElements[wantElem] {
+			t.Fatalf("Core Atlas missing element %q", wantElem)
+		}
+	}
+	for _, wantLoc := range []string{"walker", "flier", "swimmer", "phaser", "rooted"} {
+		if !seenHabitats[wantLoc] {
+			t.Fatalf("Core Atlas missing locomotion habitat %q", wantLoc)
+		}
 	}
 }

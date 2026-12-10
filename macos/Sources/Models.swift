@@ -296,10 +296,10 @@ enum PersonalityKind: String, CaseIterable, Sendable {
 
     static func defaultFor(species: String) -> PersonalityKind {
         switch species.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "astra": return .playful
-        case "pyro": return .driven
-        case "sylva": return .calm
-        case "lotus": return .calm
+        case "astra", "luxprism": return .playful
+        case "pyro", "arcglow": return .driven
+        case "bitcrab": return .feisty
+        case "sylva", "lotus", "wisp", "bonsai", "tideray", "glowcap": return .calm
         default: return .calm
         }
     }
