@@ -341,6 +341,18 @@ func removeBackground(img *image.NRGBA, bgMode string, tolerance int) {
 			img.NRGBAAt(0, h-1),
 			img.NRGBAAt(w-1, h-1),
 		}
+		// Large AI-generated sprite sheets occasionally exhibit faint vignette
+		// triangles in the outermost corners; include slightly inset border
+		// samples so background consensus still locks onto the true canvas color.
+		if w >= 128 && h >= 128 {
+			inset := 16
+			corners = append(corners,
+				img.NRGBAAt(inset, inset),
+				img.NRGBAAt(w-1-inset, inset),
+				img.NRGBAAt(inset, h-1-inset),
+				img.NRGBAAt(w-1-inset, h-1-inset),
+			)
+		}
 		bestIdx := 0
 		bestMatches := -1
 		for i, c := range corners {
@@ -397,6 +409,13 @@ func removeBackground(img *image.NRGBA, bgMode string, tolerance int) {
 		tryPush(cur.x, cur.y-1)
 	}
 
+	// On large sprite sheets (>= 128x128), strip tiny border-attached corner
+	// vignette triangles or edge smudges left behind by image models so they
+	// never inflate globalTop/globalBot and shrink the sliced sprites.
+	if w >= 128 && h >= 128 {
+		stripBorderVignetteArtifacts(img, w, h)
+	}
+
 	// Strip washed-out anti-alias halo fringes bordering removed bright solid backgrounds.
 	if rgbLuma(target) >= 200 {
 		for pass := 0; pass < 2; pass++ {
@@ -420,6 +439,85 @@ func removeBackground(img *image.NRGBA, bgMode string, tolerance int) {
 			}
 		}
 	}
+}
+
+// stripBorderVignetteArtifacts removes small opaque connected components touching
+// the outermost image border (such as faint corner vignette triangles or 1-pixel
+// edge framing artifacts produced by generative image models) while preserving
+// any real sprite body.
+func stripBorderVignetteArtifacts(img *image.NRGBA, w, h int) {
+	maxArea := maxInt(256, (w*h)/350)
+	maxSpan := maxInt(24, minInt(w, h)/8)
+	visited := make([]bool, w*h)
+
+	type pt struct{ x, y int }
+	checkSeed := func(sx, sy int) {
+		idx := sy*w + sx
+		if visited[idx] || img.NRGBAAt(sx, sy).A < 128 {
+			return
+		}
+		visited[idx] = true
+		comp := []pt{{sx, sy}}
+		minX, maxX := sx, sx
+		minY, maxY := sy, sy
+		tooBig := false
+
+		for head := 0; head < len(comp); head++ {
+			cur := comp[head]
+			for _, d := range [4]pt{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				nx, ny := cur.x+d.x, cur.y+d.y
+				if nx < 0 || nx >= w || ny < 0 || ny >= h {
+					continue
+				}
+				nIdx := ny*w + nx
+				if visited[nIdx] || img.NRGBAAt(nx, ny).A < 128 {
+					continue
+				}
+				visited[nIdx] = true
+				comp = append(comp, pt{nx, ny})
+				if nx < minX {
+					minX = nx
+				}
+				if nx > maxX {
+					maxX = nx
+				}
+				if ny < minY {
+					minY = ny
+				}
+				if ny > maxY {
+					maxY = ny
+				}
+				if len(comp) > maxArea || (maxX-minX+1) > maxSpan || (maxY-minY+1) > maxSpan {
+					tooBig = true
+					// Keep scanning only up to a hard cap to avoid spending time on giant sprites.
+					if len(comp) > maxArea*2 {
+						return
+					}
+				}
+			}
+		}
+		if !tooBig {
+			for _, p := range comp {
+				img.SetNRGBA(p.x, p.y, color.NRGBA{0, 0, 0, 0})
+			}
+		}
+	}
+
+	for x := 0; x < w; x++ {
+		checkSeed(x, 0)
+		checkSeed(x, h-1)
+	}
+	for y := 0; y < h; y++ {
+		checkSeed(0, y)
+		checkSeed(w-1, y)
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 type frameBounds struct {
@@ -605,10 +703,10 @@ func quantizeFramesToGrid(frames []*image.NRGBA, pxW, pxH, maxColors int, bgMode
 						}
 						opaqueN++
 						c := rgbColor{p.R, p.G, p.B}
-						if c.R > 230 && c.G > 232 && c.B > 232 {
+						if c.R > 244 && c.G > 246 && c.B > 246 {
 							pureWhiteN++
 						}
-						if rgbLuma(c) < 78 {
+						if rgbLuma(c) < 64 {
 							deepPupilN++
 						}
 						counts[nearestPalIdx(c)]++
@@ -620,12 +718,20 @@ func quantizeFramesToGrid(frames []*image.NRGBA, pxW, pxH, maxColors int, bgMode
 				}
 
 				// Non-blurring mode winner with face-zone eye catchlight, pupil, and iris preservation!
-				isFaceZone := gy >= pxH/4 && gy <= (pxH*5)/8 && gx >= pxW/5 && gx <= (pxW*4)/5
+				// Cover rows [20%..78%] so both tall-hatted creatures (mushrooms, bonsai)
+				// and low-slung quadrupeds/crabs preserve crisp dark pupils and eye sparkles,
+				// while checking dark pupils BEFORE white catchlights so cream/white faces
+				// never erase thin `^ ^` smile lines or dark eye pupils!
+				isFaceZone := gy >= pxH/5 && gy <= (pxH*25)/32 && gx >= pxW/6 && gx <= (pxW*5)/6
 				chosenIdx := -1
-				if isFaceZone && hasBrightWhite && pureWhiteN >= maxInt(2, int(float64(opaqueN)*0.16)) {
+				if isFaceZone && deepPupilN >= maxInt(2, int(float64(opaqueN)*0.26)) {
+					if hasBrightWhite && pureWhiteN > deepPupilN && pureWhiteN >= maxInt(2, int(float64(opaqueN)*0.30)) {
+						chosenIdx = whiteIdx
+					} else {
+						chosenIdx = inkIdx
+					}
+				} else if isFaceZone && hasBrightWhite && pureWhiteN >= maxInt(2, int(float64(opaqueN)*0.28)) && counts[inkIdx] > 0 {
 					chosenIdx = whiteIdx
-				} else if isFaceZone && deepPupilN >= maxInt(2, int(float64(opaqueN)*0.28)) {
-					chosenIdx = inkIdx
 				} else if isFaceZone && len(vividAccentIdxs) > 0 {
 					bestAccent := -1
 					bestAccentCnt := 0

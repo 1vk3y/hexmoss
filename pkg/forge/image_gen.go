@@ -233,17 +233,46 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 	}
 
 	// Layer 2: Pre-Generation Concept Diverger (rewrites bare/trope-heavy prompts
-	// into an unmistakable original Nyxo visual brief + clean original name/slug).
+	// into an unmistakable original Nyxo visual brief + cohesive 1..3 stage briefs
+	// and clean bilingual original names/slug).
 	designPrompt := prompt
+	stagePrompts := make([]string, stages)
+	for i := range stagePrompts {
+		stagePrompts[i] = designPrompt
+	}
+	baseZH, baseEN := splitBilingualDisplayName(displayName)
+	stageTitles := []string{baseZH, baseZH + "·进阶", baseZH + "·究极"}
+	stageNames := []string{baseEN, baseEN + " II", baseEN + " III"}
 	if !opts.DisableIPGuard {
 		report("🛡 启动原创度守卫：正在重构防撞脸视觉设计稿...")
-		if div, derr := DivergeConceptForOriginality(ctx, cfg, prompt, elem, loco, client); derr == nil && div != nil {
+		div, derr := DivergeConceptForOriginalityStages(ctx, cfg, prompt, elem, loco, stages, client)
+		if derr == nil && div != nil {
 			designPrompt = div.OriginalBrief
+			for i := range stagePrompts {
+				stagePrompts[i] = designPrompt
+			}
 			if strings.TrimSpace(opts.DisplayName) == "" && div.SuggestedName != "" {
 				displayName = div.SuggestedName
+				baseZH, baseEN = splitBilingualDisplayName(displayName)
+				stageTitles = []string{baseZH, baseZH + "·进阶", baseZH + "·究极"}
+				stageNames = []string{baseEN, baseEN + " II", baseEN + " III"}
 			}
 			if strings.TrimSpace(opts.Slug) == "" && div.SuggestedSlug != "" {
 				slug = normalizeSlug(div.SuggestedSlug)
+			}
+			for _, sb := range div.StageBriefs {
+				idx := sb.Stage - 1
+				if idx >= 0 && idx < stages {
+					if sb.Brief != "" {
+						stagePrompts[idx] = sb.Brief
+					}
+					if sb.NameZH != "" {
+						stageTitles[idx] = sb.NameZH
+					}
+					if sb.NameEN != "" {
+						stageNames[idx] = sb.NameEN
+					}
+				}
 			}
 			if div.WasReframed {
 				note := div.ReframeNote
@@ -254,6 +283,8 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 			} else if div.ReframeNote != "" {
 				report(fmt.Sprintf("🛡 原创视觉蓝图就绪：%s（%s）", displayName, div.ReframeNote))
 			}
+		} else if derr != nil {
+			report(fmt.Sprintf("⚠ 原创概念重构暂不可用（%s），启用第 1/3 层守卫继续", summarizeGuardError(derr)))
 		}
 	}
 
@@ -264,8 +295,6 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 	defer os.RemoveAll(tmpDir)
 
 	stageInputs := make([]PNGImportStageInput, stages)
-	stageTitles := []string{displayName, displayName + "·进阶", displayName + "·究极"}
-	stageNames := []string{displayName, displayName + " II", displayName + " III"}
 	stageMinLevels := []int{1, 10, 25}
 
 	for s := 1; s <= stages; s++ {
@@ -304,7 +333,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 				} else {
 					report(fmt.Sprintf("🛡 Stage %d/%d 注入去雷同改造指令，第 %d/%d 轮重绘中...", stageNum, stages, round, maxLoops))
 				}
-				sheetPrompt := BuildChibiSpriteSheetPrompt(designPrompt, elem, loco, stageNum, stages, stripFrames, extraDirectives...)
+				sheetPrompt := BuildChibiSpriteSheetPrompt(stagePrompts[stageNum-1], elem, loco, stageNum, stages, stripFrames, extraDirectives...)
 				var gerr error
 				imgBytes, ext, gerr = generateSpriteSheetWithRetry(ctx, cfg, sheetPrompt, client, func(retry int, cause error) {
 					report(fmt.Sprintf("Stage %d/%d 遇到临时波动，正在自动第 %d 次重试...", stageNum, stages, retry))
@@ -328,7 +357,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 				audit, aerr := AuditSpriteSheetOriginality(ctx, cfg, imgBytes, ext, prompt, client)
 				if aerr != nil {
 					// Non-fatal if user's custom endpoint lacks vision support; proceed with Layer 1/2 protection.
-					report(fmt.Sprintf("ℹ Stage %d/%d 视觉审计暂不可用，保留前两层原创约束继续处理", stageNum, stages))
+					report(fmt.Sprintf("ℹ Stage %d/%d 视觉审计暂不可用（%s），保留前两层原创约束继续处理", stageNum, stages, summarizeGuardError(aerr)))
 					break
 				}
 				lastAudit = audit
@@ -947,4 +976,23 @@ func deriveDisplayNameFromPrompt(prompt, slug string) string {
 		return trimmed
 	}
 	return string(runes[:12])
+}
+
+// splitBilingualDisplayName separates "中文名 (EnglishName)" into clean CN/EN
+// labels so multi-stage fallback names never look like "晶甲海龟 (Prism)·进阶".
+func splitBilingualDisplayName(display string) (zh, en string) {
+	s := strings.TrimSpace(display)
+	if s == "" {
+		return "Nyxo", "Nyxo"
+	}
+	open := strings.IndexByte(s, '(')
+	close := strings.LastIndexByte(s, ')')
+	if open > 0 && close > open+1 {
+		left := strings.TrimSpace(s[:open])
+		right := strings.TrimSpace(s[open+1 : close])
+		if left != "" && right != "" {
+			return left, right
+		}
+	}
+	return s, s
 }

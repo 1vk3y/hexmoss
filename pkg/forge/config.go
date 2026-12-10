@@ -237,7 +237,7 @@ func (c ForgeConfig) EffectiveModel() string {
 	case ProviderAnthropic:
 		return "claude-sonnet-4-20250514"
 	case ProviderGemini:
-		return "gemini-2.5-flash"
+		return "gemini-3.5-flash-lite"
 	case ProviderOpenRouter:
 		return "openai/gpt-4o-mini"
 	case ProviderDeepSeek:

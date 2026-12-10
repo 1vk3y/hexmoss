@@ -211,3 +211,103 @@ func TestIPGuardHardRejectStubbornClone(t *testing.T) {
 		t.Fatalf("expected hard rejection on stubborn 88/100 clone, got err=%v", err)
 	}
 }
+
+func TestIPGuardModel404FallbackAndMultiStageBlueprints(t *testing.T) {
+	sheetBytes := makeSynthetic4FrameSheetPNG(t)
+	sheetB64 := base64.StdEncoding.EncodeToString(sheetBytes)
+
+	var saw404Fallback int32
+	var seenStagePrompts int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyRaw, _ := io.ReadAll(r.Body)
+		bodyStr := string(bodyRaw)
+		w.Header().Set("Content-Type", "application/json")
+
+		// Simulate primary guard model 404 sunset -> must seamlessly fall back to next candidate model!
+		if strings.Contains(r.URL.Path, "gemini-3.5-flash-lite") {
+			atomic.AddInt32(&saw404Fallback, 1)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"message":"model no longer available"}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "gemini-2.5-flash-image") {
+			if strings.Contains(bodyStr, "STAGE_ONE_BRIEF") || strings.Contains(bodyStr, "STAGE_TWO_BRIEF") || strings.Contains(bodyStr, "STAGE_THREE_BRIEF") {
+				atomic.AddInt32(&seenStagePrompts, 1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"candidates": []map[string]interface{}{
+					{"content": map[string]interface{}{"parts": []map[string]interface{}{
+						{"inlineData": map[string]string{"mimeType": "image/png", "data": sheetB64}},
+					}}},
+				},
+			})
+			return
+		}
+		if strings.Contains(bodyStr, `"inlineData"`) {
+			b, _ := json.Marshal(OriginalityAuditResult{RiskScore: 12})
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"candidates": []map[string]interface{}{
+					{"content": map[string]interface{}{"parts": []map[string]string{{"text": string(b)}}}},
+				},
+			})
+			return
+		}
+		divResp := ConceptDivergeResult{
+			OriginalBrief: "STAGE_ONE_BRIEF",
+			SuggestedName: "霓电跳鼠 (ArcJerboa)",
+			SuggestedSlug: "arc_jerboa",
+			WasReframed:   true,
+			ReframeNote:   "重构为青蓝双耳赛博跳鼠三阶演化",
+			StageBriefs: []StageBlueprint{
+				{Stage: 1, NameZH: "电跳芽", NameEN: "Sparkhop", Brief: "STAGE_ONE_BRIEF"},
+				{Stage: 2, NameZH: "弧影跳", NameEN: "Arcjerb", Brief: "STAGE_TWO_BRIEF"},
+				{Stage: 3, NameZH: "雷穹跃", NameEN: "Voltstride", Brief: "STAGE_THREE_BRIEF"},
+			},
+		}
+		b, _ := json.Marshal(divResp)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"candidates": []map[string]interface{}{
+				{"content": map[string]interface{}{"parts": []map[string]string{{"text": string(b)}}}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_IPGUARD_FALLBACK_KEY", "fake-key")
+	tmp := t.TempDir()
+	id, _ := EnsureCreatorIdentity(filepath.Join(tmp, "creator.key"))
+
+	res, err := ForgeWithImagePipeline(context.Background(), ImageForgeOptions{
+		Prompt:      "黄色电老鼠",
+		Element:     "volt",
+		Locomotion:  "walker",
+		PixelWidth:  32,
+		PixelHeight: 32,
+		StripFrames: 4,
+		Stages:      3,
+		Config: ForgeConfig{
+			ImageProvider:  ProviderGemini,
+			ImageBaseURL:   srv.URL,
+			ImageModel:     "gemini-2.5-flash-image",
+			ImageAPIKeyEnv: "TEST_IPGUARD_FALLBACK_KEY",
+		},
+		Identity:   id,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("ForgeWithImagePipeline 3-stage fallback failed: %v", err)
+	}
+	if atomic.LoadInt32(&saw404Fallback) < 4 {
+		t.Fatalf("expected 404 fallback across diverger + 3 vision audits, got %d", saw404Fallback)
+	}
+	if atomic.LoadInt32(&seenStagePrompts) != 3 {
+		t.Fatalf("expected all 3 stages to receive stage-specific briefs, got %d", seenStagePrompts)
+	}
+	if len(res.Theme.Evolutions) != 3 ||
+		res.Theme.Evolutions[0].Title != "电跳芽" ||
+		res.Theme.Evolutions[1].Title != "弧影跳" ||
+		res.Theme.Evolutions[2].Title != "雷穹跃" {
+		t.Fatalf("unexpected 3-stage bilingual titles: %+v", res.Theme.Evolutions)
+	}
+}

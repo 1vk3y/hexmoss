@@ -233,3 +233,121 @@ func TestBYOKHarnessAutoRepairLoop(t *testing.T) {
 		t.Fatalf("forged signature verify failed: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestPNGImportStripsCornerVignetteAndPreservesWhiteFaceEyes(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "sheet_with_vignette.png")
+
+	// 512x256 4-frame strip on pure white background with a dark top-left corner
+	// vignette triangle (mimicking generative image model border artifacts) AND
+	// a bright white-stemmed character with dark eyes at ~70% vertical height.
+	const w, h = 512, 256
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	white := color.NRGBA{255, 255, 255, 255}
+	darkVignette := color.NRGBA{135, 138, 132, 255}
+	purpleCap := color.NRGBA{96, 68, 178, 255}
+	creamStem := color.NRGBA{248, 240, 250, 255}
+	eyeInk := color.NRGBA{20, 18, 36, 255}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, white)
+		}
+	}
+	// Inject dark vignette triangle in top-left corner (0..8, 0..8)
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8-y; x++ {
+			img.SetNRGBA(x, y, darkVignette)
+		}
+	}
+	// Draw 4 evenly spaced mushroom-like sprites spanning y=[110..220] (bottom half)
+	for f := 0; f < 4; f++ {
+		cx := 64 + f*128
+		// Cap y=[110..160]
+		for y := 110; y <= 160; y++ {
+			for x := cx - 36; x <= cx+36; x++ {
+				img.SetNRGBA(x, y, purpleCap)
+			}
+		}
+		// Cream stem y=[161..220]
+		for y := 161; y <= 220; y++ {
+			for x := cx - 24; x <= cx+24; x++ {
+				img.SetNRGBA(x, y, creamStem)
+			}
+		}
+		// Dark eyes on bright cream stem around y=[182..194] (~70% of sprite height)
+		for y := 182; y <= 194; y++ {
+			for x := cx - 12; x <= cx-6; x++ {
+				img.SetNRGBA(x, y, eyeInk)
+			}
+			for x := cx + 6; x <= cx+12; x++ {
+				img.SetNRGBA(x, y, eyeInk)
+			}
+		}
+	}
+
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatalf("create vignette sheet: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatalf("encode vignette sheet: %v", err)
+	}
+	_ = f.Close()
+
+	th, err := ImportFromPNG(PNGImportOptions{
+		Slug:        "vignette_shroom",
+		DisplayName: "测试菇",
+		Element:     "shadow",
+		Locomotion:  "rooted",
+		PixelWidth:  32,
+		PixelHeight: 32,
+		StripFrames: 4,
+		Stages:      []PNGImportStageInput{{Stage: 1, ImagePath: imgPath}},
+	})
+	if err != nil {
+		t.Fatalf("ImportFromPNG(vignette sheet): %v", err)
+	}
+	grid := th.Evolutions[0].States["idle"].Frames[0].Pixels
+	// Verify corner vignette did NOT inflate globalTop and shrink sprite into bottom half:
+	// Sprite height should fill at least 24 of 32 rows (not ~14 rows!).
+	topRow, botRow := 32, -1
+	for y, row := range grid {
+		if strings.Trim(row, ".") != "" {
+			if y < topRow {
+				topRow = y
+			}
+			if y > botRow {
+				botRow = y
+			}
+		}
+	}
+	if span := botRow - topRow + 1; span < 24 {
+		t.Fatalf("vignette artifact shrank sprite vertical span to %d rows (top=%d bot=%d); want >= 24", span, topRow, botRow)
+	}
+	// Verify dark eye ink pixels survived on the bright cream stem in lower-middle rows!
+	inkKey := ""
+	darkestLuma := 999.0
+	for k, hex := range th.Palette {
+		if hex == "transparent" || len(hex) != 7 {
+			continue
+		}
+		if rgb, perr := parseHexRGB(hex); perr == nil {
+			if l := rgbLuma(rgb); l < darkestLuma {
+				darkestLuma = l
+				inkKey = k
+			}
+		}
+	}
+	darkEyePixels := 0
+	for y := 18; y <= 27; y++ {
+		for x := 8; x <= 23; x++ {
+			if string(grid[y][x]) == inkKey {
+				darkEyePixels++
+			}
+		}
+	}
+	if darkEyePixels < 4 {
+		t.Fatalf("expected >= 4 dark eye pixels preserved on bright stem, got %d (inkKey=%q)", darkEyePixels, inkKey)
+	}
+}

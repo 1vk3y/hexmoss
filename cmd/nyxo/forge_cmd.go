@@ -93,7 +93,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfgPath, "config", forge.DefaultForgeConfigPath(), "Forge config JSON path")
 	fs.StringVar(&keyPath, "key", forge.DefaultIdentityKeyPath(), "Creator Ed25519 key path")
 	fs.StringVar(&provider, "provider", "", "BYOK text provider: openai | anthropic | gemini | openrouter | deepseek | ollama | custom")
-	fs.StringVar(&model, "model", "", "Text model ID (e.g. gpt-4o-mini, claude-sonnet-4-20250514, gemini-2.5-flash)")
+	fs.StringVar(&model, "model", "", "Text model ID (e.g. gpt-4o-mini, claude-sonnet-4-20250514, gemini-3.5-flash-lite)")
 	fs.StringVar(&baseURL, "base-url", "", "Custom text API base URL override")
 	fs.StringVar(&apiKeyEnv, "api-key-env", "", "Environment variable name holding your text API key")
 	fs.StringVar(&defaultMode, "mode", "", "Default prompt forge mode: auto | image | text")
