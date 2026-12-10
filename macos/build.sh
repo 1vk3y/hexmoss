@@ -6,8 +6,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_DIR="$SCRIPT_DIR/build/Nyxo.app"
 MACOS_DIR="$APP_DIR/Contents/MacOS"
 RES_DIR="$APP_DIR/Contents/Resources"
+RES_BIN_DIR="$RES_DIR/bin"
 
-mkdir -p "$MACOS_DIR" "$RES_DIR"
+mkdir -p "$MACOS_DIR" "$RES_DIR" "$RES_BIN_DIR"
 
 HOST_ARCH="$(uname -m)"
 if [ "$HOST_ARCH" = "arm64" ]; then
@@ -16,10 +17,13 @@ else
   NATIVE_GOARCH="amd64"
 fi
 
-echo "1/3 Exporting bundled JSON species packs from Go core..."
-(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=0 go run ./cmd/nyxo list --json > "$RES_DIR/themes.json")
+VERSION="${VERSION:-v0.8.0}"
 
-echo "2/3 Compiling native Swift + AppKit Nyxo.app..."
+echo "1/4 Building bundled Go CLI & exporting bundled JSON species packs..."
+(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=0 go build -ldflags "-X main.Version=${VERSION}" -o "$RES_BIN_DIR/nyxo" ./cmd/nyxo)
+"$RES_BIN_DIR/nyxo" list --builtin-only --json > "$RES_DIR/themes.json"
+
+echo "2/4 Compiling native Swift + AppKit Nyxo.app..."
 swiftc -O \
   -parse-as-library \
   -framework AppKit \
@@ -39,12 +43,17 @@ swiftc -O \
   "$SCRIPT_DIR/Sources/main.swift" \
   -o "$MACOS_DIR/Nyxo"
 
+echo "3/4 Installing Info.plist & AppIcon..."
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
+if [ -f "$SCRIPT_DIR/Resources/AppIcon.icns" ]; then
+  cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+fi
 
-echo "3/3 Ad-hoc signing local bundle..."
+echo "4/4 Ad-hoc signing local bundle..."
 if command -v codesign >/dev/null 2>&1; then
+  codesign --force --sign - "$RES_BIN_DIR/nyxo" >/dev/null 2>&1 || true
   codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 fi
 
 echo "Built: $APP_DIR"
-ls -lh "$MACOS_DIR/Nyxo" "$RES_DIR/themes.json"
+ls -lh "$MACOS_DIR/Nyxo" "$RES_BIN_DIR/nyxo" "$RES_DIR/themes.json"

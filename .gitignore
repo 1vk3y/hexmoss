@@ -1,6 +1,7 @@
 # Built binaries
 /nyxo
 macos/build/
+dist/
 *.exe
 *.exe~
 *.dll

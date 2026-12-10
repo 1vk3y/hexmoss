@@ -1,60 +1,108 @@
 # nyxo · 霓索
 
-**Nyxo (霓索)** is an AI-era cyberpunk digital creature atlas & split-free terminal companion for **Antigravity CLI (`agy`)**, **Claude Code**, **Gemini CLI**, **Codex CLI**, and **OpenCode**.
+**Nyxo (霓索)** is an AI-era cyberpunk-naturalist digital creature atlas, pixel creative workshop, and split-free macOS desktop companion for **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **OpenCode**.
 
-Every turn, tool call, parallel subagent swarm, approval review, and error recovery feeds your active creature—leveling it up, unlocking bilingual **图鉴 / Atlas** evolution stages, and earning developer achievements—while rendering natively inside your terminal's right margin via a lightweight macOS Swift + AppKit transparent overlay (`Nyxo.app`) with **zero split panes** and **zero `statusLine` edits**.
+Every real coding turn, tool execution, parallel subagent swarm, approval review, and error recovery feeds your companion—leveling it up, unlocking bilingual **图鉴 / Atlas** evolutions, hatching Mystery Eggs, and earning developer achievements—while rendering natively inside your terminal window via a lightweight Swift + AppKit transparent overlay (`Nyxo.app`) with **zero split panes**, **zero `statusLine` edits**, and **zero Screen Recording permissions**.
 
-## Highlights
+---
 
-- **Single-Word CLI (`nyxo`)**: Clean commands (`start`, `hatch`, `config`, `stats`, `atlas`, `lock`, `emit`, `init`, `preview`, `list`, `watch`, `tmux`).
-- **Interactive Starter Trio & 3 Mystery Eggs (`nyxo start` / `nyxo hatch`)**:
-  - Data-driven starters (`"starter": true` in JSON, zero hardcoded IDs):
-    - `#001–#003` **`astra`** (`星 / Cosmic`): 星芽 Sprout → 星电 Volt (Lv.10) → 星龙 Astra (Lv.25)
-    - `#004–#006` **`pyro`** (`火 / Flame`): 火苗 Ember → 焰灵 Pyro (Lv.10) → 炎凤 Solar (Lv.25)
-    - `#007–#009` **`sylva`** (`草 / Grass`): 芽宝 Moss → 藤狐 Fern (Lv.10) → 森鹿 Sylva (Lv.25)
-  - 3 Candidate Mystery Eggs (`脉冲蛋 Pulse Egg`, `余烬蛋 Ember Egg`, `幽影蛋 Shadow Egg`) with anti-cheese dual-factor incubation (real companion time + AI coding heat) and 3-stage shell progression.
-- **5-Dimensional AI Feeding Nutrients & Rich Postures**: Feeds `算力 / Compute`, `工具 / Craft`, `协作 / Swarm`, `韧性 / Grit`, and `夜行 / Night` from real CLI turns, tools, context usage, subagents, approvals, recoveries, and late-night sessions; supports `idle`, `thinking`, `working`, `subagents_running`, `waiting_approval`, `error`, `sleeping` (`Zzz`), and `hatching`.
-- **Unified Behavior Switches (`~/.config/nyxo/config.json`)**: Interactive TUI (`nyxo config`) & `Nyxo.app` menu bar (`简体中文` / `English` switchable) with instant 2-way hot-sync, `⌃⌥N` global menu hotkey, and hold-`⌥` grab.
-- **Zero Hardcoded Creatures**: All species, eggs, and multi-stage evolution lines live in declarative, sandbox-validated JSON packs (`pkg/sprite/packs/*.json`, `~/.config/nyxo/packs/*.json`, `~/.cache/nyxo/packs/*.json`).
-- **Split-Free macOS Overlay (`Nyxo.app`)**:
-  - Anchors directly inside the active AI CLI terminal window/pane (supports iTerm2 tabs & `Cmd+D` / `Cmd+Shift+D` splits) and respects native macOS z-order (`occlusion_sync = true`).
-  - **Text-as-Terrain & 5 Habitat Locomotion Modes (`text_interaction = terrain | dodge | off`, zero Screen Recording permission)**:
-    - **`walker` (陆行)**: Walks, runs, and jumps on top of long terminal text lines; clings/hangs off right cliff edges and drops to lower lines.
-    - **`flier` (飞行)**: Glides gracefully through clear terminal pockets and occasionally perches briefly on text tops.
-    - **`swimmer` (游弋)**: Treats the terminal window as an ocean/river, swimming smoothly around text reefs with rising pixel bubbles.
-    - **`phaser` (跃迁)**: Blinks across dense output with cyber-glitch scanlines and enters stealth phase cloak when surrounded.
-    - **`rooted` (扎根)**: Anchors along the terminal window edge, spreading pixel roots and blooming fuller as level and coding activity grow.
+## Core Highlights
 
-## Quick Start
+- **Core Atlas — 11 Original Species · 25 Forms (`#001–#025`) · All 5 Habitats & 8 Elements**:
+  - **Starter Trio (`"starter": true`, pure data-driven JSON)**:
+    - `#001–#003` **`astra`** (`星 / Cosmic`): 星喵 Starcat (`flier`) → 星猞 Starlynx (`walker`, Lv.10) → 星虎 Startiger (`walker`, Lv.25)
+    - `#004–#006` **`pyro`** (`火 / Flame`): 火雏 Ember (`walker`) → 焰隼 Pyro (`flier`, Lv.10) → 炎凤 Solar (`flier`, Lv.25)
+    - `#007–#009` **`sylva`** (`草 / Grass`): 芽鹿 Sproutfawn → 花鹿 Fern (Lv.10) → 森鹿 Sylva (Lv.25) (`walker`)
+  - **Core Wild & Egg-Pool Roster (`#010–#025`)**:
+    - `#010` **`lotus`** (`草 / Grass` · `swimmer`): 莲灵 Loto
+    - `#011–#013` **`wisp`** (`暗 / Shadow` · `phaser`): 微荧 Mote → 影蛾 Vesper → 冥蝶 Eclipse
+    - `#014–#016` **`bonsai`** (`草 / Grass` · `rooted`): 芽苔 Mossling → 青枝 Bonsprout → 樱穹 Sakuracrown
+    - `#017–#018` **`arcglow`** (`电 / Volt` · `flier`): 电萤 Glint → 弧光 Arcwing
+    - `#019–#020` **`bitcrab`** (`机 / Cyber` · `walker`): 码蟹 Bitcrab → 晶钳 Hexclaw
+    - `#021–#022` **`tideray`** (`水 / Aqua` · `swimmer`): 汐鳐 Mantalet → 沧鳐 Abyssray
+    - `#023–#024` **`luxprism`** (`光 / Light` · `phaser`): 曦晶 Luxlet → 曜棱 Solprism
+    - `#025` **`glowcap`** (`暗 / Shadow` · `rooted`): 荧菇 Glowcap
+  - **3 Mystery Eggs** (`脉冲蛋 Pulse Egg`, `余烬蛋 Ember Egg`, `幽影蛋 Shadow Egg`) with anti-cheese dual-factor incubation (real wall-clock companion time + real AI coding heat).
+- **Text-as-Terrain & 5 Decoupled Habitat Locomotions (Zero Screen Recording)**:
+  - **`walker` (陆行)**: Walks, runs, and jumps on terminal text lines; cliff-hangs at line ends and drops to lower ledges.
+  - **`flier` (飞行)**: Glides serenely across clear pockets and occasionally perches briefly on text tops.
+  - **`swimmer` (游弋)**: Treats the terminal viewport as an ocean, swimming around text reefs with pixel bubbles.
+  - **`phaser` (跃迁)**: Blink-teleports with cyber-glitch scanlines and enters stealth phase cloak under dense output.
+  - **`rooted` (扎根)**: Anchors on the window edge, spreading roots, leaves, petals, and glowing spores as level and coding energy grow.
+- **Orthogonal Personality System**:
+  - `🌙 安静 Calm`, `🔥 进取 Driven` (ignites Hyper-Drive pixel aura during busy AI coding), `😸 调皮 Playful` (curious cursor peek & polite scamper), and `💢 暴躁 Feisty` (adorable bristled-fur pixel tantrum when poked). Inherited from incubation nutrients and preserved across trades.
+- **Creative Workshop (`nyxo forge` & Native macOS Workshop Window)**:
+  - **BYOK Image-to-Sprite Pipeline**: Connects directly to **Gemini Nano Banana 3 (`gemini-nano-banana-3`, native RGBA transparent background + automatic 503 failover to `gemini-3.1-flash-image` / `gemini-2.5-flash-image`)**, OpenAI (`gpt-image-1`), OpenRouter, or custom gateways to generate 1–3 stage 1×4 32×32 animated sprite sheets.
+  - **3-Layer IP Originality Guard**: De-biased prompt rules + pre-generation Concept Diverger (with cohesive 3-stage blueprints) + post-generation multimodal Vision lookalike audit with up to 2 automatic redesign loops and hard rejection (`>= 72/100`).
+  - **PNG / Sprite-Sheet Import (`--from-png`)**: Drag & drop local PNGs or 1×4 strips into `Nyxo.app`, complete with Ed25519 Creator Tag signing and Community Egg Pool (`pool-export` / `pool-sync`).
+- **Cryptographic P2P Trading & Chroma Mutations (`nyxo trade`)**:
+  - Serverless Ed25519 Commit-Reveal exchange codes (`NXO1` / `NXA1` / `NXF1`) or LAN direct rooms (`host` / `join`), automatic custom-species transfer, rare `✦ 棱彩 / Chroma` hue mutations, Original Trainer (`OT`) lineage, and 4-phase Cyber-Orb transfer VFX.
+- **Pluggable Themed Expansion Packs (`nyxo dlc`)**:
+  - Non-invasive `dlc-manifest.json` & `.nyxodlc.zip` bundles stored under `~/.config/nyxo/dlc/<id>/`, supporting sandboxed species/egg packs and optional pluggable progression-realm skins (`progression_theme`) without ever mutating core XP math or save files.
+
+---
+
+## Installation
+
+### Homebrew (macOS — Recommended Once Published)
 
 ```bash
-# Build & install the nyxo CLI
-go build -o ~/.local/bin/nyxo ./cmd/nyxo
+# CLI only
+brew install 1vk3y/nyxo/nyxo
 
-# Inspect config switches, growth profile, and bilingual Atlas
-nyxo config list
-nyxo stats
-nyxo atlas
-nyxo preview astra --stage 2
+# Native macOS menu-bar overlay app (Universal2 Apple Silicon + Intel, notarized DMG)
+brew install --cask 1vk3y/nyxo/nyxo-app
+```
 
-# Toggle behavior switches (hot-synced with Nyxo.app)
-nyxo config set placement attached
-nyxo config set terminal_only true
-nyxo config set occlusion_sync true
-nyxo config set avoid_text true
-nyxo config set click_through false
+### Build & Install from Source (macOS 13+)
 
-# Generate integration snippets for your AI CLI
+```bash
+# 1. Build & install CLI (~/.local/bin/nyxo) and native Nyxo.app (/Applications/Nyxo.app)
+make install
+
+# 2. Wire hooks for your AI coding CLI(s)
 nyxo init agy
 nyxo init claude
 nyxo init codex
 nyxo init opencode
 
-# Build & install the native macOS overlay
-./macos/build.sh
-./macos/install.sh --autostart
+# 3. Choose your starter or adopt a Mystery Egg
+nyxo start
 ```
 
-## License
+### Everyday CLI Commands
 
-Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for upstream attribution.
+```bash
+nyxo stats                          # Growth stats, 5-dim AI nutrients & achievements
+nyxo atlas                          # Browse full bilingual Atlas (#001-#025 + DLC + Forged)
+nyxo preview wisp --stage 2         # TrueColor terminal preview of any stage
+nyxo config                         # Interactive behavior switch & companion TUI
+nyxo personality driven             # Switch personality (calm | driven | playful | feisty)
+nyxo forge config --image-provider gemini --image-model gemini-nano-banana-3 --save-keychain
+nyxo forge "一只水晶外壳的深海小寄居蟹" --element aqua --locomotion swimmer --stages 3 --equip
+nyxo trade offer astra              # Generate signed Commit-Reveal trade code
+nyxo dlc list                       # Manage installed themed expansion packs
+```
+
+### Building a Universal2 Release DMG (Apple Silicon + Intel)
+
+```bash
+# Local unsigned Universal2 dry-run (verifies arm64 + x86_64 fat binaries + DMG)
+./scripts/release_macos.sh --version v0.8.0 --skip-sign --skip-notarize
+
+# Signed & Apple-notarized release (requires Apple Developer ID & Notary credentials)
+DEVELOPER_ID="Developer ID Application: ..." \
+NOTARY_PROFILE="nyxo-notary" \
+./scripts/release_macos.sh --version v1.0.0
+```
+
+---
+
+## Licensing & Asset Boundaries
+
+Nyxo follows a **Defensive Open-Source + Dual-License** model:
+
+- **Engine Source Code (`cmd/`, `pkg/`, `macos/Sources/`, `scripts/`)**: Licensed under **[GNU AGPL-3.0-only](LICENSE)**.
+- **Official Core Atlas Art, Mystery Eggs, Official DLC & Branding (`pkg/sprite/packs/*.json`, `AppIcon.icns`, `Nyxo` / `霓索` marks)**: Proprietary copyright — free for personal use and official builds, closed against unauthorized commercial repackaging. See **[ASSETS_LICENSE.md](ASSETS_LICENSE.md)**.
+- **Commercial / Enterprise Licensing**: Available for closed-source embedding, branded companions, or custom commercial packs. See **[COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md)**.
+- **Community Egg Pool Submissions**: Creators keep copyright with permanent Ed25519 attribution under strict zero-IP-infringement screening. See **[COMMUNITY_POOL_POLICY.md](COMMUNITY_POOL_POLICY.md)**.

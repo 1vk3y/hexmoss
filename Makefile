@@ -6,7 +6,7 @@ GOARCH_NATIVE := amd64
 endif
 
 BIN_DIR ?= $(HOME)/.local/bin
-VERSION ?= v0.7.0-m7
+VERSION ?= v0.8.0
 
 .PHONY: test test-race build-cli install-cli build-app install
 
