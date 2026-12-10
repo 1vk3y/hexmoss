@@ -340,12 +340,21 @@ func (c ForgeConfig) EffectiveImageModel() string {
 	}
 	switch c.EffectiveImageProvider() {
 	case ProviderGemini:
-		return "gemini-2.5-flash-image"
+		return "gemini-nano-banana-3"
 	case ProviderOpenRouter:
 		return "google/gemini-2.5-flash-image"
 	default:
 		return "gpt-image-1"
 	}
+}
+
+// SupportsNativeTransparentBG reports whether the provider+model natively emits
+// true RGBA transparent-background PNGs via imageConfig.background="transparent".
+func SupportsNativeTransparentBG(provider, model string) bool {
+	if strings.ToLower(strings.TrimSpace(provider)) != ProviderGemini {
+		return false
+	}
+	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "nano-banana-3")
 }
 
 // EffectiveImageAPIKeyEnv returns the env var name used for image generation.

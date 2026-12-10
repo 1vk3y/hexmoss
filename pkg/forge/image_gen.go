@@ -49,6 +49,13 @@ type ImageForgeOptions struct {
 // specification (strictly free of monster-catching franchise triggers) so
 // generated sheets slice cleanly into vivid, original 32x32 animations.
 func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, totalStages, stripFrames int, extraDirectives ...string) string {
+	return BuildChibiSpriteSheetPromptWithBG(userPrompt, element, locomotion, stage, totalStages, stripFrames, false, extraDirectives...)
+}
+
+// BuildChibiSpriteSheetPromptWithBG builds the sprite-sheet generation prompt,
+// optionally requesting native RGBA alpha transparency for models that support
+// true transparent PNG output (such as Gemini Nano Banana 3).
+func BuildChibiSpriteSheetPromptWithBG(userPrompt, element, locomotion string, stage, totalStages, stripFrames int, transparentBG bool, extraDirectives ...string) string {
 	concept := strings.TrimSpace(userPrompt)
 	if concept == "" {
 		concept = "cute original cyberpunk-naturalist pixel companion creature"
@@ -102,8 +109,19 @@ func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, 
 		divBlock = "\nMANDATORY ORIGINALITY REDESIGN DIRECTIVES (must follow every item strictly):\n" + strings.Join(cleanDirs, "\n") + "\n"
 	}
 
+	bgLead := "on a solid flat pure white (#FFFFFF) background"
+	bgGap := "generous empty white space"
+	bgRule1 := "Solid flat pure white (#FFFFFF) background ONLY. Zero checkerboard, zero shadows underneath feet, zero text, zero borders, zero grid lines."
+	bgRule2 := "Keep all 4 poses cleanly separated with generous white gaps between each frame so an automated horizontal alpha slicer can extract 4 exact frames."
+	if transparentBG {
+		bgLead = "on a 100% fully transparent RGBA alpha background (NO solid backdrop box, NO painted checkerboard)"
+		bgGap = "generous empty transparent space"
+		bgRule1 = "100% true transparent RGBA background ONLY. Zero painted checkerboard, zero white backdrop halo, zero shadows underneath feet, zero text, zero borders, zero grid lines."
+		bgRule2 = "Keep all 4 poses cleanly separated with generous empty transparent gaps between each frame so an automated horizontal alpha slicer can extract 4 exact frames."
+	}
+
 	if stripFrames == 1 {
-		return fmt.Sprintf(`Generate a single clean 16-bit indie pixel-art desktop companion sprite centered on a solid flat pure white (#FFFFFF) background.
+		return fmt.Sprintf(`Generate a single clean 16-bit indie pixel-art desktop companion sprite centered %s.
 Subject: %s
 Element theme: %s. Habitat: %s %s%s
 Visual requirements:
@@ -111,10 +129,10 @@ Visual requirements:
 - BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlights.
 - 100%% ORIGINAL silhouette, anatomy, and color palette — strictly AVOID imitating any existing commercial game, anime, or cartoon franchise mascot.
 - NO blurry anti-aliasing, NO white glow halo, NO floor shadow, NO ground line, NO text, NO borders.`,
-			concept, elem, locoHint, stageNote, divBlock)
+			bgLead, concept, elem, locoHint, stageNote, divBlock)
 	}
 
-	return fmt.Sprintf(`Generate a single clean 16-bit indie pixel-art desktop companion sprite sheet image (wide 16:9 horizontal strip containing EXACTLY 4 separate animation frames arranged left-to-right in a single horizontal row, evenly spaced with generous empty white space between them).
+	return fmt.Sprintf(`Generate a single clean 16-bit indie pixel-art desktop companion sprite sheet image (wide 16:9 horizontal strip containing EXACTLY 4 separate animation frames arranged left-to-right in a single horizontal row, evenly spaced with %s between them) %s.
 Subject: %s
 Element theme: %s. Habitat: %s %s%s
 
@@ -131,9 +149,9 @@ The 4 horizontal frames (left to right, EXACT same character size and color pale
 4. Friendly greeting / cheerful salute pose with bright sparkling eyes.
 
 CRITICAL technical constraints:
-- Solid flat pure white (#FFFFFF) background ONLY. Zero checkerboard, zero shadows underneath feet, zero text, zero borders, zero grid lines.
-- Keep all 4 poses cleanly separated with generous white gaps between each frame so an automated horizontal alpha slicer can extract 4 exact frames.`,
-		concept, elem, locoHint, stageNote, divBlock)
+- %s
+- %s`,
+		bgGap, bgLead, concept, elem, locoHint, stageNote, divBlock, bgRule1, bgRule2)
 }
 
 // ForgeWithImagePipeline calls the user's configured BYOK image-generation model
@@ -296,6 +314,10 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 
 	stageInputs := make([]PNGImportStageInput, stages)
 	stageMinLevels := []int{1, 10, 25}
+	var (
+		usedModelMu sync.Mutex
+		usedModel   = imgModel
+	)
 
 	for s := 1; s <= stages; s++ {
 		stageNum := s
@@ -329,15 +351,23 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 
 			for round := 1; round <= maxLoops; round++ {
 				if round == 1 {
-					report(fmt.Sprintf("调用 %s / %s 生成 Stage %d/%d (%d 帧像素精灵表)...", imgProv, imgModel, stageNum, stages, stripFrames))
+					bgTag := ""
+					if SupportsNativeTransparentBG(imgProv, imgModel) {
+						bgTag = " · 真透明底"
+					}
+					report(fmt.Sprintf("调用 %s / %s 生成 Stage %d/%d (%d 帧像素精灵表%s)...", imgProv, imgModel, stageNum, stages, stripFrames, bgTag))
 				} else {
 					report(fmt.Sprintf("🛡 Stage %d/%d 注入去雷同改造指令，第 %d/%d 轮重绘中...", stageNum, stages, round, maxLoops))
 				}
-				sheetPrompt := BuildChibiSpriteSheetPrompt(stagePrompts[stageNum-1], elem, loco, stageNum, stages, stripFrames, extraDirectives...)
-				var gerr error
-				imgBytes, ext, gerr = generateSpriteSheetWithRetry(ctx, cfg, sheetPrompt, client, func(retry int, cause error) {
-					report(fmt.Sprintf("Stage %d/%d 遇到临时波动，正在自动第 %d 次重试...", stageNum, stages, retry))
-				})
+				var (
+					actualModel string
+					gerr        error
+				)
+				imgBytes, ext, actualModel, gerr = generateStageSheetWithFallback(
+					ctx, cfg, imgProv, imgModel,
+					stagePrompts[stageNum-1], elem, loco, stageNum, stages, stripFrames, extraDirectives,
+					client, report,
+				)
 				if gerr != nil {
 					errMu.Lock()
 					if firstErr == nil {
@@ -345,6 +375,11 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 					}
 					errMu.Unlock()
 					return
+				}
+				if actualModel != "" {
+					usedModelMu.Lock()
+					usedModel = actualModel
+					usedModelMu.Unlock()
 				}
 				if ext == "" {
 					ext = ".png"
@@ -461,7 +496,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 
 	// Stamp accurate image-pipeline provenance & refresh Ed25519 signature.
 	if opts.Identity != nil {
-		forgedWith := fmt.Sprintf("image:%s/%s", imgProv, imgModel)
+		forgedWith := fmt.Sprintf("image:%s/%s", imgProv, usedModel)
 		if err := StampTheme(th, opts.Identity, cfg.CreatorHandle, cfg.CreatorTag, forgedWith, time.Now()); err != nil {
 			return nil, fmt.Errorf("sign forged image pack: %w", err)
 		}
@@ -517,14 +552,104 @@ func resolveGeminiEndpoints(baseURL string, customBase bool, model, action, apiK
 	return []string{primary}
 }
 
-func generateSpriteSheetWithRetry(ctx context.Context, cfg ForgeConfig, prompt string, client *http.Client, onRetry func(int, error)) ([]byte, string, error) {
+func resolveGeminiImageFallbackModels(provider, primary string) []string {
+	primary = strings.TrimSpace(primary)
+	if strings.ToLower(strings.TrimSpace(provider)) != ProviderGemini {
+		return []string{primary}
+	}
+	var out []string
+	seen := make(map[string]bool)
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m != "" && !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	add(primary)
+	low := strings.ToLower(primary)
+	if strings.Contains(low, "nano-banana-3") {
+		add("gemini-3.1-flash-image")
+		add("gemini-2.5-flash-image")
+	} else if strings.Contains(low, "3.1-flash-image") || strings.Contains(low, "nano-banana-2") {
+		add("gemini-2.5-flash-image")
+	}
+	return out
+}
+
+func shouldFallbackImageModel(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "http 503") ||
+		strings.Contains(m, "http 429") ||
+		strings.Contains(m, "http 404") ||
+		strings.Contains(m, "unavailable") ||
+		strings.Contains(m, "no capacity") ||
+		strings.Contains(m, "not_found") ||
+		strings.Contains(m, "no longer available")
+}
+
+func generateStageSheetWithFallback(
+	ctx context.Context,
+	cfg ForgeConfig,
+	imgProv, primaryModel string,
+	stagePrompt, elem, loco string,
+	stageNum, totalStages, stripFrames int,
+	extraDirectives []string,
+	client *http.Client,
+	report func(string),
+) ([]byte, string, string, error) {
+	candidates := resolveGeminiImageFallbackModels(imgProv, primaryModel)
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for idx, candModel := range candidates {
+		candCfg := cfg
+		candCfg.ImageModel = candModel
+		transparentBG := SupportsNativeTransparentBG(imgProv, candModel)
+		sheetPrompt := BuildChibiSpriteSheetPromptWithBG(stagePrompt, elem, loco, stageNum, totalStages, stripFrames, transparentBG, extraDirectives...)
+
+		// When fallback models are available, retry primary at most once before
+		// swiftly failing over so users aren't stuck waiting on 503 capacity spikes.
+		maxAttempts := 3
+		if idx+1 < len(candidates) {
+			maxAttempts = 2
+		}
+		data, ext, err := generateSpriteSheetWithRetryMax(ctx, candCfg, sheetPrompt, client, maxAttempts, func(retry int, cause error) {
+			if report != nil {
+				report(fmt.Sprintf("Stage %d/%d 遇到临时波动，正在自动第 %d 次重试...", stageNum, totalStages, retry))
+			}
+		})
+		if err == nil {
+			return data, ext, candModel, nil
+		}
+		lastErr = err
+		if idx+1 < len(candidates) && shouldFallbackImageModel(err) {
+			if report != nil {
+				report(fmt.Sprintf("⚠ Stage %d/%d %s 算力暂满，自动回退至 %s...", stageNum, totalStages, candModel, candidates[idx+1]))
+			}
+			continue
+		}
+		break
+	}
+	return nil, "", primaryModel, lastErr
+}
+
+func generateSpriteSheetWithRetry(ctx context.Context, cfg ForgeConfig, prompt string, client *http.Client, onRetry func(int, error)) ([]byte, string, error) {
+	return generateSpriteSheetWithRetryMax(ctx, cfg, prompt, client, 3, onRetry)
+}
+
+func generateSpriteSheetWithRetryMax(ctx context.Context, cfg ForgeConfig, prompt string, client *http.Client, maxAttempts int, onRetry func(int, error)) ([]byte, string, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
 			if onRetry != nil {
 				onRetry(attempt, lastErr)
 			}
-			backoff := time.Duration(attempt) * 4 * time.Second
+			backoff := time.Duration(attempt) * 2 * time.Second
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
@@ -586,6 +711,12 @@ func postGeminiWithFallback(ctx context.Context, client *http.Client, endpoints 
 
 func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, baseURL string, customBase bool, model, apiKey, prompt string) ([]byte, string, error) {
 	endpoints := resolveGeminiEndpoints(baseURL, customBase, model, "generateContent", apiKey)
+	imageConfig := map[string]string{
+		"aspectRatio": "16:9",
+	}
+	if SupportsNativeTransparentBG(ProviderGemini, model) {
+		imageConfig["background"] = "transparent"
+	}
 	payload := map[string]interface{}{
 		"contents": []map[string]interface{}{
 			{
@@ -597,9 +728,7 @@ func callGeminiImageGenerateContent(ctx context.Context, client *http.Client, ba
 		},
 		"generationConfig": map[string]interface{}{
 			"responseModalities": []string{"TEXT", "IMAGE"},
-			"imageConfig": map[string]string{
-				"aspectRatio": "16:9",
-			},
+			"imageConfig":        imageConfig,
 		},
 	}
 	bodyBytes, err := postGeminiWithFallback(ctx, client, endpoints, apiKey, payload)

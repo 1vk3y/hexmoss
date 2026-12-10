@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -342,5 +343,86 @@ func TestForgeWithImagePipeline3StagesConcurrentAndChineseSlug(t *testing.T) {
 	}
 	if err := SaveThemePack(filepath.Join(tmp, res.Theme.Name+".json"), res.Theme); err != nil {
 		t.Fatalf("SaveThemePack for 3-stage pack failed: %v", err)
+	}
+}
+
+func TestNanoBanana3TransparentBackgroundAnd503Fallback(t *testing.T) {
+	sheetBytes := makeSynthetic4FrameSheetPNG(t)
+	sheetB64 := base64.StdEncoding.EncodeToString(sheetBytes)
+
+	var nb3SawTransparentBG bool
+	var fallbackSawWhitePrompt bool
+	var sawFallbackModel bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyRaw, _ := io.ReadAll(r.Body)
+		bodyStr := string(bodyRaw)
+		w.Header().Set("Content-Type", "application/json")
+
+		// 1. Primary Nano Banana 3 must request native transparent background,
+		// then simulate a 503 capacity spike to verify seamless failover.
+		if strings.Contains(r.URL.Path, "gemini-nano-banana-3") {
+			if strings.Contains(bodyStr, `"background":"transparent"`) && strings.Contains(bodyStr, "transparent RGBA") {
+				nb3SawTransparentBG = true
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":503,"status":"UNAVAILABLE","message":"No capacity available for model gemini-nano-banana-3"}}`))
+			return
+		}
+		// 2. Fallback model gemini-3.1-flash-image must automatically switch back to
+		// pure white background prompt (no unsupported background field) and succeed!
+		if strings.Contains(r.URL.Path, "gemini-3.1-flash-image") {
+			sawFallbackModel = true
+			if !strings.Contains(bodyStr, `"background"`) && strings.Contains(bodyStr, "#FFFFFF") {
+				fallbackSawWhitePrompt = true
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"candidates": []map[string]interface{}{
+					{"content": map[string]interface{}{"parts": []map[string]interface{}{
+						{"inlineData": map[string]string{"mimeType": "image/png", "data": sheetB64}},
+					}}},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_NB3_KEY", "fake-nb3-key")
+	tmp := t.TempDir()
+	id, _ := EnsureCreatorIdentity(filepath.Join(tmp, "creator.key"))
+
+	res, err := ForgeWithImagePipeline(context.Background(), ImageForgeOptions{
+		Prompt:         "一只雪白赛博小狐狸",
+		Slug:           "snow_fox",
+		DisplayName:    "雪狐 (SnowFox)",
+		Element:        "light",
+		Locomotion:     "walker",
+		PixelWidth:     32,
+		PixelHeight:    32,
+		StripFrames:    4,
+		Stages:         1,
+		DisableIPGuard: true,
+		Config: ForgeConfig{
+			ImageProvider:  ProviderGemini,
+			ImageBaseURL:   srv.URL,
+			ImageModel:     "gemini-nano-banana-3",
+			ImageAPIKeyEnv: "TEST_NB3_KEY",
+		},
+		Identity:   id,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("ForgeWithImagePipeline(nb3 fallback): %v", err)
+	}
+	if !nb3SawTransparentBG {
+		t.Fatalf("expected gemini-nano-banana-3 request to set imageConfig.background=transparent + transparent prompt")
+	}
+	if !sawFallbackModel || !fallbackSawWhitePrompt {
+		t.Fatalf("expected 503 failover to gemini-3.1-flash-image with white-BG prompt: fallback=%v whitePrompt=%v", sawFallbackModel, fallbackSawWhitePrompt)
+	}
+	if res.Theme.Creator == nil || res.Theme.Creator.ForgedWith != "image:gemini/gemini-3.1-flash-image" {
+		t.Fatalf("expected ForgedWith to record actual fallback model, got %+v", res.Theme.Creator)
 	}
 }

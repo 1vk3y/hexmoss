@@ -182,7 +182,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
     // Tab 2: BYOK AI Forge controls
     private let aiStatusLabel = NSTextField(wrappingLabelWithString: "正在读取 BYOK 配置...")
     private let aiProviderPop = NSPopUpButton()
-    private let aiModelField = NSTextField(string: "gemini-2.5-flash-image")
+    private let aiModelField = NSTextField(string: "gemini-nano-banana-3")
     private let aiHandleField = NSTextField(string: "")
     private let aiKeyField = NSSecureTextField(string: "")
     private let aiSaveBYOKBtn = NSButton(title: "🔐 保存配置 & 钥匙串", target: nil, action: nil)
@@ -217,7 +217,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
         ("rooted", "🌿 扎根 / Rooted"),
     ]
     private let providerOptions: [(slug: String, defaultModel: String, label: String)] = [
-        ("gemini", "gemini-2.5-flash-image", "Gemini (推荐 · gemini-2.5-flash-image)"),
+        ("gemini", "gemini-nano-banana-3", "Gemini (推荐 · Nano Banana 3 真透明底)"),
         ("openai", "gpt-image-1", "OpenAI (gpt-image-1)"),
         ("openrouter", "google/gemini-2.5-flash-image", "OpenRouter (多模型聚合)"),
         ("custom", "gpt-image-1", "Custom / Flux OpenAI 兼容网关"),
@@ -440,7 +440,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
         aiProviderPop.target = self
         aiProviderPop.action = #selector(aiProviderChanged)
 
-        aiModelField.placeholderString = "例如 gemini-2.5-flash-image 或 gpt-image-1"
+        aiModelField.placeholderString = "例如 gemini-nano-banana-3 / gemini-3.1-flash-image / gpt-image-1"
         aiHandleField.placeholderString = "创作者署名（如 @yourname）"
         aiKeyField.placeholderString = "粘贴 API-KEY（安全存入 macOS 钥匙串，不写明文）"
 
@@ -578,7 +578,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
                 return
             }
             let prov = (obj["image_provider"] as? String) ?? "gemini"
-            let model = (obj["image_model"] as? String) ?? "gemini-2.5-flash-image"
+            let model = (obj["image_model"] as? String) ?? "gemini-nano-banana-3"
             let ready = (obj["image_api_key_ready"] as? Bool) ?? false
             let src = (obj["image_key_source"] as? String) ?? ""
             let envName = (obj["image_api_key_env"] as? String) ?? "GEMINI_API_KEY"
@@ -772,13 +772,16 @@ final class ForgeWorkshopWindowController: NSWindowController {
         completion: @escaping @MainActor (Int32, String, String) -> Void
     ) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [
+        var candidates = [
             "\(home)/.local/bin/nyxo",
             "/opt/homebrew/bin/nyxo",
             "/usr/local/bin/nyxo",
         ]
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/nyxo").path {
+            candidates.append(bundled)
+        }
         guard let binPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            completion(127, "", "nyxo binary not found in ~/.local/bin/nyxo")
+            completion(127, "", "nyxo binary not found in ~/.local/bin/nyxo, Homebrew, or Nyxo.app/Contents/Resources/bin/nyxo")
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {

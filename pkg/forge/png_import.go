@@ -703,7 +703,7 @@ func quantizeFramesToGrid(frames []*image.NRGBA, pxW, pxH, maxColors int, bgMode
 						}
 						opaqueN++
 						c := rgbColor{p.R, p.G, p.B}
-						if c.R > 244 && c.G > 246 && c.B > 246 {
+						if c.R > 235 && c.G > 238 && c.B > 240 {
 							pureWhiteN++
 						}
 						if rgbLuma(c) < 64 {
@@ -724,12 +724,11 @@ func quantizeFramesToGrid(frames []*image.NRGBA, pxW, pxH, maxColors int, bgMode
 				// never erase thin `^ ^` smile lines or dark eye pupils!
 				isFaceZone := gy >= pxH/5 && gy <= (pxH*25)/32 && gx >= pxW/6 && gx <= (pxW*5)/6
 				chosenIdx := -1
-				if isFaceZone && deepPupilN >= maxInt(2, int(float64(opaqueN)*0.26)) {
-					if hasBrightWhite && pureWhiteN > deepPupilN && pureWhiteN >= maxInt(2, int(float64(opaqueN)*0.30)) {
-						chosenIdx = whiteIdx
-					} else {
-						chosenIdx = inkIdx
-					}
+				if isFaceZone && hasBrightWhite && deepPupilN >= maxInt(3, int(float64(opaqueN)*0.45)) && pureWhiteN >= maxInt(2, int(float64(opaqueN)*0.07)) && pureWhiteN <= int(float64(opaqueN)*0.42) {
+					// Compact bright specular catchlight inside a deep dark pupil (gives life to dark eyes!)
+					chosenIdx = whiteIdx
+				} else if isFaceZone && deepPupilN >= maxInt(2, int(float64(opaqueN)*0.26)) {
+					chosenIdx = inkIdx
 				} else if isFaceZone && hasBrightWhite && pureWhiteN >= maxInt(2, int(float64(opaqueN)*0.28)) && counts[inkIdx] > 0 {
 					chosenIdx = whiteIdx
 				} else if isFaceZone && len(vividAccentIdxs) > 0 {

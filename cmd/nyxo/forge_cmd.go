@@ -59,7 +59,7 @@ Usage:
   nyxo forge pool-sync <url-or-file>        同步社区共享蛋池物种包（自动校验 SHA-256 与沙箱）
 
 Examples:
-  nyxo forge config --image-provider gemini --image-model gemini-2.5-flash-image --handle @1vk3y --tag CyberLab
+  nyxo forge config --image-provider gemini --image-model gemini-nano-banana-3 --handle @1vk3y --tag CyberLab
   nyxo forge "一只背着发光星云壳的水晶寄居蟹" --mode image --element aqua --locomotion swimmer --register --equip
   nyxo forge --from-png crane_sheet.png --frames 4 --name cyber_crane --title "霓虹纸鹤" --element cyber --locomotion flier --size 32x32 --register --equip
   nyxo forge validate ./cyber_crane.json
@@ -98,7 +98,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&apiKeyEnv, "api-key-env", "", "Environment variable name holding your text API key")
 	fs.StringVar(&defaultMode, "mode", "", "Default prompt forge mode: auto | image | text")
 	fs.StringVar(&imageProvider, "image-provider", "", "BYOK image-sheet provider: gemini | openai | openrouter | custom")
-	fs.StringVar(&imageModel, "image-model", "", "Image model ID (e.g. gemini-2.5-flash-image, imagen-3.0-generate-002, gpt-image-1)")
+	fs.StringVar(&imageModel, "image-model", "", "Image model ID (e.g. gemini-nano-banana-3, gemini-3.1-flash-image, gemini-2.5-flash-image, gpt-image-1)")
 	fs.StringVar(&imageBaseURL, "image-base-url", "", "Custom image API base URL override (e.g. Flux/ComfyUI OpenAI gateway)")
 	fs.StringVar(&imageAPIKeyEnv, "image-api-key-env", "", "Optional separate env var holding your image API key")
 	fs.StringVar(&proxyURL, "proxy", "", "Optional outbound HTTP/SOCKS5 proxy URL (e.g. http://127.0.0.1:1087; auto-detects macOS system/PAC proxy when empty)")
