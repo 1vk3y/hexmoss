@@ -75,14 +75,16 @@ Every real coding turn, tool execution, parallel subagent swarm, approval review
 
 ## Installation
 
-### Homebrew (macOS — Recommended Once Published)
+### Homebrew (macOS — Recommended)
+
+Choose **one** of the two options below (the Cask already bundles the `nyxo` CLI into your `PATH`):
 
 ```bash
-# CLI only
-brew install 1vk3y/nyxo/nyxo
-
-# Native macOS menu-bar overlay app (Universal2 Apple Silicon + Intel, notarized DMG)
+# Option 1 (Recommended): Native macOS Nyxo.app + bundled `nyxo` CLI (Universal2, notarized DMG)
 brew install --cask 1vk3y/nyxo/nyxo-app
+
+# Option 2 (CLI only — headless / tmux watch without desktop overlay)
+brew install 1vk3y/nyxo/nyxo
 ```
 
 ### Build & Install from Source (macOS 13+)

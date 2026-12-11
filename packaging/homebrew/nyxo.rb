@@ -19,8 +19,8 @@ class Nyxo < Formula
         nyxo init agy       # or: claude | codex | opencode
         nyxo start          # choose your starter or adopt a Mystery Egg
 
-      For the native macOS menu-bar overlay app (zero split panes):
-        brew install --cask 1vk3y/nyxo/nyxo-app
+      For the native macOS menu-bar overlay app (which already bundles the `nyxo` CLI):
+        brew uninstall nyxo && brew install --cask 1vk3y/nyxo/nyxo-app
     EOS
   end
 

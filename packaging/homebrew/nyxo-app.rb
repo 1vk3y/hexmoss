@@ -12,6 +12,13 @@ cask "nyxo-app" do
   app "Nyxo.app"
   binary "#{appdir}/Nyxo.app/Contents/Resources/bin/nyxo"
 
+  caveats <<~EOS
+    Nyxo.app already bundles the `nyxo` CLI into your PATH (no need to install the `nyxo` formula separately).
+    Wire your AI coding CLI hooks and choose your first partner:
+      nyxo init claude   # or: agy | codex | gemini | opencode
+      nyxo start
+  EOS
+
   zap trash: [
     "~/Library/LaunchAgents/dev.nyxo.app.plist",
     "~/.cache/nyxo",

@@ -61,14 +61,14 @@ jobs:
           security create-keychain -p "$KC_PASS" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
-          echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/devid.p12"
+          printf '%s' "$P12_B64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/devid.p12"
           curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
           security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN" || true
           security import "$RUNNER_TEMP/devid.p12" -P "$P12_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
           security find-identity -v -p codesigning
-          echo "$NOTARY_KEY_B64" | base64 --decode > "$RUNNER_TEMP/notary_key.p8"
+          printf '%s' "$NOTARY_KEY_B64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/notary_key.p8"
           echo "APPLE_NOTARY_KEY_PATH=$RUNNER_TEMP/notary_key.p8" >> "$GITHUB_ENV"
 
       - name: Build Universal2 CLI tarball & macOS DMG
