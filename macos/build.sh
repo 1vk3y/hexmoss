@@ -20,7 +20,7 @@ fi
 VERSION="${VERSION:-v0.8.0}"
 
 echo "1/4 Building bundled Go CLI & exporting bundled JSON species packs..."
-(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=0 go build -ldflags "-X main.Version=${VERSION}" -o "$RES_BIN_DIR/nyxo" ./cmd/nyxo)
+(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=${VERSION}" -o "$RES_BIN_DIR/nyxo" ./cmd/nyxo)
 "$RES_BIN_DIR/nyxo" list --builtin-only --json > "$RES_DIR/themes.json"
 
 echo "2/4 Compiling native Swift + AppKit Nyxo.app..."

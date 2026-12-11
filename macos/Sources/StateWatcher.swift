@@ -83,20 +83,83 @@ final class StateWatcher {
         sessionsSource = nil
     }
 
+    private static let maxProfileBytes = 128 * 1024
+    private static let maxEventBytes = 64 * 1024
+
+    /// Acquires the same cross-process lockfile (.<profile>.lock) used by the Go CLI
+    /// so desktop preference patches and CLI hooks/trades never clobber each other.
+    private func acquireProfileLock(timeoutSeconds: TimeInterval = 2.5) -> String? {
+        let lockPath = profileURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(profileURL.lastPathComponent).lock").path
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while true {
+            let fd = open(lockPath, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            if fd >= 0 {
+                let info = "pid=\(getpid()) ts=\(Int(Date().timeIntervalSince1970))\n"
+                _ = info.withCString { ptr in write(fd, ptr, strlen(ptr)) }
+                close(fd)
+                return lockPath
+            }
+            if errno != EEXIST {
+                return nil
+            }
+            var st = stat()
+            if lstat(lockPath, &st) == 0 {
+                let mtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+                if Date().timeIntervalSince(mtime) > 30.0 {
+                    unlink(lockPath)
+                    continue
+                }
+            }
+            if Date() >= deadline {
+                return nil
+            }
+            Thread.sleep(forTimeInterval: 0.015)
+        }
+    }
+
     /// Safely mutates selected trainer preference fields inside profile.json
     /// while preserving all Go-owned statistics and session edge fields verbatim.
+    /// Acquires the shared cross-process profile lock and NEVER overwrites an
+    /// existing unreadable or corrupt profile.json.
     func patchProfilePreferences(activeSpecies: String? = nil, speciesKey: String? = nil, locked: Bool? = nil, displayStageOverride: Int? = nil, nickname: String?? = nil, personality: String? = nil) {
         ensureDirectories()
+        guard let lockPath = acquireProfileLock() else {
+            return
+        }
+        defer { unlink(lockPath) }
+
         var root: [String: Any] = [:]
-        if let data = try? Data(contentsOf: profileURL),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        var st = stat()
+        if lstat(profileURL.path, &st) == 0 {
+            // File exists: MUST be a readable regular file within size limits and valid JSON.
+            // Any read/parse error preserves the original file untouched!
+            guard (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_size >= 0,
+                  st.st_size <= Int64(Self.maxProfileBytes) else {
+                return
+            }
+            let fd = open(profileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { return }
+            defer { close(fd) }
+            var fst = stat()
+            guard fstat(fd, &fst) == 0, (fst.st_mode & S_IFMT) == S_IFREG else { return }
+            let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+            guard let data = try? fh.read(upToCount: Self.maxProfileBytes + 1),
+                  data.count <= Self.maxProfileBytes,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return
+            }
             root = obj
-        } else {
+        } else if errno == ENOENT {
             root["version"] = 1
             root["active_species"] = activeSpecies ?? "astra"
             root["species"] = [String: Any]()
             root["achievements"] = [String: Any]()
             root["cli_counts"] = [String: Any]()
+        } else {
+            // Permission or I/O error inspecting existing profile: preserve original.
+            return
         }
 
         if let active = activeSpecies, !active.isEmpty {
@@ -137,7 +200,8 @@ final class StateWatcher {
             root["species"] = spMap
         }
 
-        guard let outData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+        guard let outData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
+              outData.count <= Self.maxProfileBytes else {
             return
         }
         let tmpURL = profileURL.deletingLastPathComponent().appendingPathComponent(".profile-mac-\(UUID().uuidString).tmp")
@@ -223,19 +287,29 @@ final class StateWatcher {
 
     private func readCachedEvent(at url: URL) -> StateEvent? {
         let key = url.path
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: key),
-              let modDate = attrs[.modificationDate] as? Date else {
+        var lst = stat()
+        guard lstat(key, &lst) == 0 else {
             fileModCache.removeValue(forKey: key)
             parsedFiles.removeValue(forKey: key)
             return nil
         }
-        let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
-        guard size <= 64 * 1024 else { return nil }
-
+        guard (lst.st_mode & S_IFMT) == S_IFREG,
+              lst.st_size >= 0,
+              lst.st_size <= Int64(Self.maxEventBytes) else {
+            return nil
+        }
+        let modDate = Date(timeIntervalSince1970: TimeInterval(lst.st_mtimespec.tv_sec) + TimeInterval(lst.st_mtimespec.tv_nsec) / 1_000_000_000.0)
         if fileModCache[key] == modDate, let cached = parsedFiles[key] {
             return cached
         }
-        guard let data = try? Data(contentsOf: url),
+        let fd = open(key, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var fst = stat()
+        guard fstat(fd, &fst) == 0, (fst.st_mode & S_IFMT) == S_IFREG else { return nil }
+        let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? fh.read(upToCount: Self.maxEventBytes + 1),
+              data.count <= Self.maxEventBytes,
               let ev = try? decoder.decode(StateEvent.self, from: data) else {
             return nil
         }

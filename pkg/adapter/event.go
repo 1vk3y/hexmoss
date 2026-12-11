@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -138,7 +139,7 @@ func (e *Event) Sanitize() {
 	e.TerminalProgram = cleanField(e.TerminalProgram, 32)
 	e.TerminalSessionID = cleanField(e.TerminalSessionID, 96)
 	e.TerminalTTY = cleanField(e.TerminalTTY, 48)
-	if e.HostPID < 0 {
+	if e.HostPID < 0 || e.HostPID > math.MaxInt32 {
 		e.HostPID = 0
 	}
 	e.RawEvent = cleanField(e.RawEvent, 48)

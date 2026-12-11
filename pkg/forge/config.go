@@ -1,19 +1,18 @@
 package forge
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 )
 
-var safeKeychainAccountRe = regexp.MustCompile(`^[a-z0-9._:-]{1,64}$`)
+var safeKeychainAccountRe = regexp.MustCompile(`^[a-z0-9._:@-]{1,128}$`)
 
 const (
 	ForgeConfigVersion   = 1
@@ -38,22 +37,24 @@ const (
 // API keys are NEVER written in plaintext to this file: they are resolved from
 // an environment variable or the macOS Keychain.
 type ForgeConfig struct {
-	Version        int      `json:"version"`
-	Provider       string   `json:"provider"`                    // openai | anthropic | gemini | openrouter | deepseek | ollama | custom
-	BaseURL        string   `json:"base_url,omitempty"`          // optional endpoint override
-	Model          string   `json:"model,omitempty"`             // text model ID
-	APIKeyEnv      string   `json:"api_key_env,omitempty"`       // env var holding API key
-	DefaultMode    string   `json:"default_mode,omitempty"`      // auto | image | text
-	ImageProvider  string   `json:"image_provider,omitempty"`    // gemini | openai | openrouter | custom
-	ImageBaseURL   string   `json:"image_base_url,omitempty"`    // optional image endpoint override (e.g. ComfyUI/Flux proxy)
-	ImageModel     string   `json:"image_model,omitempty"`       // image model ID (e.g. gemini-2.5-flash-image, gpt-image-1)
-	ImageAPIKeyEnv string   `json:"image_api_key_env,omitempty"` // optional separate env var for image provider
-	ProxyURL       string   `json:"proxy_url,omitempty"`         // optional outbound HTTP/SOCKS5 proxy override
-	UseKeychain    bool     `json:"use_keychain,omitempty"`      // read key from macOS Keychain
-	CreatorHandle  string   `json:"creator_handle,omitempty"`    // e.g. "@1vk3y"
-	CreatorTag     string   `json:"creator_tag,omitempty"`       // short signature badge
-	DefaultSize    string   `json:"default_size,omitempty"`      // "32x32" | "24x24" | "22x16"
-	PoolSources    []string `json:"pool_sources,omitempty"`      // subscribed community egg pool URLs/paths
+	Version              int      `json:"version"`
+	Provider             string   `json:"provider"`                          // openai | anthropic | gemini | openrouter | deepseek | ollama | custom
+	BaseURL              string   `json:"base_url,omitempty"`                // optional endpoint override
+	BaseURLProvider      string   `json:"base_url_provider,omitempty"`       // provider bound to BaseURL override
+	Model                string   `json:"model,omitempty"`                   // text model ID
+	APIKeyEnv            string   `json:"api_key_env,omitempty"`             // env var holding API key
+	DefaultMode          string   `json:"default_mode,omitempty"`            // auto | image | text
+	ImageProvider        string   `json:"image_provider,omitempty"`          // gemini | openai | openrouter | custom
+	ImageBaseURL         string   `json:"image_base_url,omitempty"`          // optional image endpoint override (e.g. ComfyUI/Flux proxy)
+	ImageBaseURLProvider string   `json:"image_base_url_provider,omitempty"` // provider bound to ImageBaseURL override
+	ImageModel           string   `json:"image_model,omitempty"`             // image model ID (e.g. gemini-2.5-flash-image, gpt-image-1)
+	ImageAPIKeyEnv       string   `json:"image_api_key_env,omitempty"`       // optional separate env var for image provider
+	ProxyURL             string   `json:"proxy_url,omitempty"`               // optional outbound HTTP/SOCKS5 proxy override
+	UseKeychain          bool     `json:"use_keychain,omitempty"`            // read key from macOS Keychain
+	CreatorHandle        string   `json:"creator_handle,omitempty"`          // e.g. "@1vk3y"
+	CreatorTag           string   `json:"creator_tag,omitempty"`             // short signature badge
+	DefaultSize          string   `json:"default_size,omitempty"`            // "32x32" | "24x24" | "22x16"
+	PoolSources          []string `json:"pool_sources,omitempty"`            // subscribed community egg pool URLs/paths
 }
 
 // DefaultForgeConfig returns sensible defaults ready for BYOK configuration.
@@ -132,6 +133,10 @@ func (c *ForgeConfig) Normalize() {
 		c.Provider = ProviderOpenAI
 	}
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	c.BaseURLProvider = normalizeKnownProvider(c.BaseURLProvider)
+	if c.BaseURL == "" {
+		c.BaseURLProvider = ""
+	}
 	c.Model = strings.TrimSpace(c.Model)
 	c.APIKeyEnv = strings.TrimSpace(c.APIKeyEnv)
 	switch strings.ToLower(strings.TrimSpace(c.DefaultMode)) {
@@ -148,6 +153,10 @@ func (c *ForgeConfig) Normalize() {
 		c.ImageProvider = ""
 	}
 	c.ImageBaseURL = strings.TrimRight(strings.TrimSpace(c.ImageBaseURL), "/")
+	c.ImageBaseURLProvider = normalizeKnownImageProvider(c.ImageBaseURLProvider)
+	if c.ImageBaseURL == "" {
+		c.ImageBaseURLProvider = ""
+	}
 	c.ImageModel = strings.TrimSpace(c.ImageModel)
 	c.ImageAPIKeyEnv = strings.TrimSpace(c.ImageAPIKeyEnv)
 	c.ProxyURL = strings.TrimSpace(c.ProxyURL)
@@ -207,12 +216,26 @@ func SaveForgeConfigAtomic(path string, cfg ForgeConfig) error {
 	return nil
 }
 
-// EffectiveBaseURL returns the configured or default API endpoint for c.Provider.
-func (c ForgeConfig) EffectiveBaseURL() string {
-	if c.BaseURL != "" {
-		return c.BaseURL
+func normalizeKnownProvider(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ProviderOpenAI, ProviderAnthropic, ProviderGemini, ProviderOpenRouter, ProviderDeepSeek, ProviderOllama, ProviderCustom:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
 	}
-	switch c.Provider {
+}
+
+func normalizeKnownImageProvider(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ProviderGemini, ProviderOpenAI, ProviderOpenRouter, ProviderCustom:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func defaultBaseURLForProvider(provider string) string {
+	switch provider {
 	case ProviderOpenAI:
 		return "https://api.openai.com/v1"
 	case ProviderAnthropic:
@@ -228,6 +251,171 @@ func (c ForgeConfig) EffectiveBaseURL() string {
 	default:
 		return "https://api.openai.com/v1"
 	}
+}
+
+func defaultImageBaseURLForProvider(provider string) string {
+	switch provider {
+	case ProviderGemini:
+		return "https://generativelanguage.googleapis.com/v1beta"
+	case ProviderOpenRouter:
+		return "https://openrouter.ai/api/v1"
+	default:
+		return "https://api.openai.com/v1"
+	}
+}
+
+func knownProviderForHost(host string) string {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "api.openai.com":
+		return ProviderOpenAI
+	case "api.anthropic.com":
+		return ProviderAnthropic
+	case "generativelanguage.googleapis.com", "aiplatform.googleapis.com":
+		return ProviderGemini
+	case "openrouter.ai":
+		return ProviderOpenRouter
+	case "api.deepseek.com":
+		return ProviderDeepSeek
+	default:
+		return ""
+	}
+}
+
+func isMismatchedKnownProviderHost(provider, rawBaseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawBaseURL))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	hostProv := knownProviderForHost(u.Hostname())
+	return hostProv != "" && hostProv != provider
+}
+
+func sameEndpointOrigin(rawA, rawB string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(rawA))
+	ub, errB := url.Parse(strings.TrimSpace(rawB))
+	if errA != nil || errB != nil {
+		return false
+	}
+	return sameOrigin(ua, ub)
+}
+
+// EndpointOriginKey returns a normalized host[:port] token suitable for scoping
+// Keychain credentials to a specific non-default API origin.
+func EndpointOriginKey(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port != "" &&
+		!(strings.EqualFold(u.Scheme, "https") && port == "443") &&
+		!(strings.EqualFold(u.Scheme, "http") && port == "80") {
+		host = host + ":" + port
+	}
+	var b strings.Builder
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' || r == ':' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 80 {
+			break
+		}
+	}
+	return b.String()
+}
+
+// SetProvider switches the text BYOK provider and clears stale provider-bound
+// overrides (BaseURL, Model, APIKeyEnv) when the provider changes so credentials
+// for the new provider are never dispatched to an old endpoint.
+func (c *ForgeConfig) SetProvider(provider string) {
+	c.Normalize()
+	next := normalizeKnownProvider(provider)
+	if next == "" {
+		next = ProviderOpenAI
+	}
+	if next != c.Provider {
+		c.Provider = next
+		c.BaseURL = ""
+		c.BaseURLProvider = ""
+		c.Model = ""
+		c.APIKeyEnv = ""
+	}
+}
+
+// SetBaseURL sets or clears the custom text endpoint override, binding it to
+// the currently active text provider.
+func (c *ForgeConfig) SetBaseURL(raw string) {
+	c.Normalize()
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
+		c.BaseURL = ""
+		c.BaseURLProvider = ""
+		return
+	}
+	c.BaseURL = trimmed
+	c.BaseURLProvider = c.Provider
+}
+
+// SetImageProvider switches the image BYOK provider and clears stale
+// image-provider-bound overrides (ImageBaseURL, ImageModel, ImageAPIKeyEnv).
+func (c *ForgeConfig) SetImageProvider(provider string) {
+	c.Normalize()
+	prev := c.EffectiveImageProvider()
+	next := normalizeKnownImageProvider(provider)
+	if next == "" {
+		return
+	}
+	if next != prev || (c.ImageProvider != "" && next != c.ImageProvider) {
+		c.ImageBaseURL = ""
+		c.ImageBaseURLProvider = ""
+		c.ImageModel = ""
+		c.ImageAPIKeyEnv = ""
+	}
+	c.ImageProvider = next
+}
+
+// SetImageBaseURL sets or clears the custom image endpoint override, binding it
+// to the active image provider.
+func (c *ForgeConfig) SetImageBaseURL(raw string) {
+	c.Normalize()
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
+		c.ImageBaseURL = ""
+		c.ImageBaseURLProvider = ""
+		return
+	}
+	c.ImageBaseURL = trimmed
+	c.ImageBaseURLProvider = c.EffectiveImageProvider()
+}
+
+// EffectiveBaseURL returns the configured or default API endpoint for c.Provider.
+// Stale base URLs bound to a different provider or pointing to another known
+// provider's official host are ignored to prevent credential leakage.
+func (c ForgeConfig) EffectiveBaseURL() string {
+	if c.BaseURL != "" {
+		if (c.BaseURLProvider == "" || c.BaseURLProvider == c.Provider) && !isMismatchedKnownProviderHost(c.Provider, c.BaseURL) {
+			return c.BaseURL
+		}
+	}
+	return defaultBaseURLForProvider(c.Provider)
+}
+
+// HasCustomBaseURL reports whether the effective text endpoint differs from
+// c.Provider's default official origin.
+func (c ForgeConfig) HasCustomBaseURL() bool {
+	return !sameEndpointOrigin(c.EffectiveBaseURL(), defaultBaseURLForProvider(c.Provider))
+}
+
+// KeychainAccountForText returns the macOS Keychain account identifier scoped
+// to c.Provider (and custom endpoint origin when a non-default base_url is active).
+func (c ForgeConfig) KeychainAccountForText() string {
+	if c.HasCustomBaseURL() {
+		if origin := EndpointOriginKey(c.EffectiveBaseURL()); origin != "" {
+			return c.Provider + "@" + origin
+		}
+	}
+	return c.Provider
 }
 
 // EffectiveModel returns the configured or recommended default model for c.Provider.
@@ -296,9 +484,10 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 		return v, "env:NYXO_FORGE_API_KEY", nil
 	}
 	if c.UseKeychain && runtime.GOOS == "darwin" {
-		v, kerr := ReadKeychainSecret(c.Provider)
+		acct := c.KeychainAccountForText()
+		v, kerr := ReadKeychainSecret(acct)
 		if kerr == nil && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v), "keychain:" + c.Provider, nil
+			return strings.TrimSpace(v), "keychain:" + acct, nil
 		}
 	}
 	return "", "", fmt.Errorf("未检测到 %s API Key：请先设置环境变量 %s，或运行 `nyxo forge config --save-keychain` 安全写入 macOS 钥匙串", c.Provider, c.EffectiveAPIKeyEnv())
@@ -319,22 +508,40 @@ func (c ForgeConfig) EffectiveImageProvider() string {
 }
 
 // EffectiveImageBaseURL returns the endpoint base URL for image generation.
+// Stale base URLs bound to another provider or another known provider's host
+// are ignored to prevent sending image credentials to the wrong origin.
 func (c ForgeConfig) EffectiveImageBaseURL() string {
-	if c.ImageBaseURL != "" {
-		return c.ImageBaseURL
-	}
 	prov := c.EffectiveImageProvider()
+	if c.ImageBaseURL != "" {
+		if (c.ImageBaseURLProvider == "" || c.ImageBaseURLProvider == prov) && !isMismatchedKnownProviderHost(prov, c.ImageBaseURL) {
+			return c.ImageBaseURL
+		}
+	}
 	if c.ImageProvider == "" && c.BaseURL != "" && prov == c.Provider {
-		return c.BaseURL
+		if (c.BaseURLProvider == "" || c.BaseURLProvider == prov) && !isMismatchedKnownProviderHost(prov, c.BaseURL) {
+			return c.BaseURL
+		}
 	}
-	switch prov {
-	case ProviderGemini:
-		return "https://generativelanguage.googleapis.com/v1beta"
-	case ProviderOpenRouter:
-		return "https://openrouter.ai/api/v1"
-	default:
-		return "https://api.openai.com/v1"
+	return defaultImageBaseURLForProvider(prov)
+}
+
+// HasCustomImageBaseURL reports whether the effective image endpoint differs
+// from the active image provider's default official origin.
+func (c ForgeConfig) HasCustomImageBaseURL() bool {
+	prov := c.EffectiveImageProvider()
+	return !sameEndpointOrigin(c.EffectiveImageBaseURL(), defaultImageBaseURLForProvider(prov))
+}
+
+// KeychainAccountForImage returns the macOS Keychain account identifier scoped
+// to the active image provider (and custom origin when a non-default URL is active).
+func (c ForgeConfig) KeychainAccountForImage() string {
+	prov := c.EffectiveImageProvider()
+	if c.HasCustomImageBaseURL() {
+		if origin := EndpointOriginKey(c.EffectiveImageBaseURL()); origin != "" {
+			return "image:" + prov + "@" + origin
+		}
 	}
+	return "image:" + prov
 }
 
 // EffectiveImageModel returns the configured or default image generation model.
@@ -398,11 +605,22 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 		return v, "env:NYXO_FORGE_API_KEY", nil
 	}
 	if c.UseKeychain && runtime.GOOS == "darwin" {
-		if v, kerr := ReadKeychainSecret("image:" + prov); kerr == nil && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v), "keychain:image:" + prov, nil
+		imgAcct := c.KeychainAccountForImage()
+		if v, kerr := ReadKeychainSecret(imgAcct); kerr == nil && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), "keychain:" + imgAcct, nil
 		}
-		if v, kerr := ReadKeychainSecret(prov); kerr == nil && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v), "keychain:" + prov, nil
+		// Only fall back to the shared text keychain entry when it is bound to the
+		// exact same provider AND endpoint origin (never send a default-origin key
+		// to an arbitrary third-party custom gateway).
+		if !c.HasCustomImageBaseURL() {
+			if v, kerr := ReadKeychainSecret(prov); kerr == nil && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), "keychain:" + prov, nil
+			}
+		} else if prov == c.Provider && sameEndpointOrigin(c.EffectiveImageBaseURL(), c.EffectiveBaseURL()) {
+			textAcct := c.KeychainAccountForText()
+			if v, kerr := ReadKeychainSecret(textAcct); kerr == nil && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), "keychain:" + textAcct, nil
+			}
 		}
 	}
 	return "", "", fmt.Errorf("未检测到 %s 生图 API Key：请设置环境变量 %s，或运行 `nyxo forge config --image-provider %s --save-keychain`", prov, c.EffectiveImageAPIKeyEnv(), prov)
@@ -437,48 +655,15 @@ func (c ForgeConfig) ShouldUseImagePipeline(requestedMode string) bool {
 	}
 }
 
-// SaveKeychainSecret stores an API key securely inside the macOS login Keychain
-// by feeding a hex-encoded payload over stdin to `/usr/bin/security -i` so the
-// secret NEVER appears in process command-line arguments (`ps`).
-func SaveKeychainSecret(provider, secret string) error {
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("macOS Keychain is only supported on darwin")
-	}
+func normalizeKeychainAccount(provider string) (string, error) {
 	account := strings.ToLower(strings.TrimSpace(provider))
 	if account == "" {
 		account = KeychainAccountField
 	}
 	if !safeKeychainAccountRe.MatchString(account) {
-		return fmt.Errorf("invalid keychain account name %q", account)
+		return "", fmt.Errorf("invalid keychain account name %q", account)
 	}
-	cleanSecret := strings.TrimSpace(secret)
-	if cleanSecret == "" {
-		return fmt.Errorf("secret must not be empty")
-	}
-	hexSecret := hex.EncodeToString([]byte(cleanSecret))
-	cmd := exec.Command("/usr/bin/security", "-i")
-	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", KeychainServiceName, account, hexSecret))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("keychain save failed: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// ReadKeychainSecret retrieves an API key from the macOS login Keychain.
-func ReadKeychainSecret(provider string) (string, error) {
-	if runtime.GOOS != "darwin" {
-		return "", fmt.Errorf("macOS Keychain is only supported on darwin")
-	}
-	account := strings.ToLower(strings.TrimSpace(provider))
-	if account == "" {
-		account = KeychainAccountField
-	}
-	cmd := exec.Command("/usr/bin/security", "find-generic-password", "-s", KeychainServiceName, "-a", account, "-w")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return account, nil
 }
 
 func sanitizeCreatorHandle(raw string) string {

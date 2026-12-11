@@ -121,3 +121,100 @@ func TestCreatorSignatureBindsHandleAndTag(t *testing.T) {
 		t.Fatalf("expected signature verification to fail after handle tamper")
 	}
 }
+
+func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
+	// 1. Text provider switch MUST clear stale custom base_url so new provider's
+	//    key is never sent to the old endpoint.
+	cfg := DefaultForgeConfig()
+	cfg.SetProvider(ProviderOpenAI)
+	cfg.SetBaseURL("https://old-openai-gateway.example.com/v1")
+	cfg.Model = "gpt-4o-mini"
+	cfg.APIKeyEnv = "CUSTOM_OLD_KEY"
+	if cfg.EffectiveBaseURL() != "https://old-openai-gateway.example.com/v1" {
+		t.Fatalf("unexpected custom text base_url: %q", cfg.EffectiveBaseURL())
+	}
+	if acct := cfg.KeychainAccountForText(); acct != "openai@old-openai-gateway.example.com" {
+		t.Fatalf("expected origin-scoped text keychain account, got %q", acct)
+	}
+
+	cfg.SetProvider(ProviderAnthropic)
+	if cfg.BaseURL != "" || cfg.BaseURLProvider != "" || cfg.Model != "" || cfg.APIKeyEnv != "" {
+		t.Fatalf("expected provider switch to clear stale overrides, got %+v", cfg)
+	}
+	if got := cfg.EffectiveBaseURL(); got != "https://api.anthropic.com/v1" {
+		t.Fatalf("expected Anthropic default URL after switch, got %q", got)
+	}
+	if acct := cfg.KeychainAccountForText(); acct != "anthropic" {
+		t.Fatalf("expected official anthropic keychain account, got %q", acct)
+	}
+
+	// Even if a legacy forge.json manually has a mismatched base_url_provider or
+	// another provider's official host, EffectiveBaseURL MUST refuse to send to it!
+	stale := ForgeConfig{
+		Provider:        ProviderAnthropic,
+		BaseURL:         "https://old-proxy.example.com/v1",
+		BaseURLProvider: ProviderOpenAI,
+	}
+	if got := stale.EffectiveBaseURL(); got != "https://api.anthropic.com/v1" {
+		t.Fatalf("stale BaseURLProvider leaked URL: %q", got)
+	}
+	crossHost := ForgeConfig{
+		Provider: ProviderAnthropic,
+		BaseURL:  "https://api.openai.com/v1",
+	}
+	if got := crossHost.EffectiveBaseURL(); got != "https://api.anthropic.com/v1" {
+		t.Fatalf("cross-provider official host leaked URL: %q", got)
+	}
+
+	// 2. Image provider switch MUST clear stale custom image_base_url too.
+	imgCfg := DefaultForgeConfig()
+	imgCfg.SetImageProvider(ProviderGemini)
+	imgCfg.SetImageBaseURL("https://old-img-proxy.example.com/v1beta")
+	imgCfg.ImageModel = "gemini-nano-banana-3"
+	imgCfg.ImageAPIKeyEnv = "OLD_IMG_KEY"
+	if acct := imgCfg.KeychainAccountForImage(); acct != "image:gemini@old-img-proxy.example.com" {
+		t.Fatalf("expected origin-scoped image keychain account, got %q", acct)
+	}
+
+	imgCfg.SetImageProvider(ProviderOpenAI)
+	if imgCfg.ImageBaseURL != "" || imgCfg.ImageBaseURLProvider != "" || imgCfg.ImageModel != "" || imgCfg.ImageAPIKeyEnv != "" {
+		t.Fatalf("expected image provider switch to clear stale overrides, got %+v", imgCfg)
+	}
+	if got := imgCfg.EffectiveImageBaseURL(); got != "https://api.openai.com/v1" {
+		t.Fatalf("expected OpenAI default image URL after switch, got %q", got)
+	}
+	if acct := imgCfg.KeychainAccountForImage(); acct != "image:openai" {
+		t.Fatalf("expected official image:openai keychain account, got %q", acct)
+	}
+}
+
+func TestPoolSyncBlocksCrossHostRedirect(t *testing.T) {
+	evilHit := false
+	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHit = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"evil","displayName":"Evil","element":"grass","renderMode":"pixel","width":4,"height":2,"palette":{".":"transparent","G":"#4CE0C5"},"states":{"idle":{"fps":2,"frames":[{"pixels":["....",".GG.",".GG.","...."]}]}}}`))
+	}))
+	defer evilSrv.Close()
+
+	poolSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "pool-index.json") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":1,"entries":[{"name":"redirected","pack_file":"packs/evil.json"}]}`))
+			return
+		}
+		http.Redirect(w, r, evilSrv.URL+"/packs/evil.json", http.StatusFound)
+	}))
+	defer poolSrv.Close()
+
+	installed, warns, err := SyncPoolSource(poolSrv.URL+"/pool-index.json", filepath.Join(t.TempDir(), "packs"), poolSrv.Client())
+	if err != nil {
+		t.Fatalf("SyncPoolSource unexpected fatal err: %v", err)
+	}
+	if len(installed) != 0 || len(warns) == 0 {
+		t.Fatalf("expected cross-origin redirect in remote pool to be blocked: installed=%v warns=%v", installed, warns)
+	}
+	if evilHit {
+		t.Fatalf("evil redirect target should never have been contacted")
+	}
+}

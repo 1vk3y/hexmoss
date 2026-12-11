@@ -417,6 +417,7 @@ func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, of
 			// Idempotent repeat accept for the exact same offer returns the already-bound NXA1 code.
 			return existing.AcceptCode, &offer, existing, nil
 		}
+		return "", nil, nil, fmt.Errorf("trade %s already exists with a different offer or role (refusing to overwrite)", offer.TradeID)
 	}
 
 	cleanHandle := normalizeHandle(handle)
@@ -483,6 +484,127 @@ func CompleteTrade(acceptCode string, prof *growth.Profile, reg *sprite.Registry
 	return completeTradeInternal(acceptCode, prof, reg, packsDir, id, tradesDir, now, true)
 }
 
+// CompleteTradeToProfile executes Step 3 (Alice) with unified crash-safe two-phase
+// settlement and cross-process profile locking:
+//  1. Verifies acceptCode and stages the trade session as "settling" with the
+//     deterministic signed FinalCode persisted.
+//  2. Acquires the cross-process profile lock, reloads the LATEST profile.json,
+//     applies the trade idempotently (guarded by Profile.AppliedTradeIDs so a
+//     retry after profile save never double-credits nutrients/XP/TotalTrades),
+//     and saves profile.json atomically.
+//  3. Marks the trade session "completed" ONLY after profile.json is durably saved.
+func CompleteTradeToProfile(acceptCode, profilePath string, reg *sprite.Registry, packsDir string, id *forge.CreatorIdentity, tradesDir string, now time.Time) (string, *TradeResult, *growth.Profile, error) {
+	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize {
+		return "", nil, nil, fmt.Errorf("missing Ed25519 identity")
+	}
+	if strings.TrimSpace(profilePath) == "" {
+		return "", nil, nil, fmt.Errorf("profile path is empty")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if strings.TrimSpace(tradesDir) == "" {
+		tradesDir = DefaultTradesDir()
+	}
+
+	var accept AcceptEnvelope
+	if err := decodeTradeCode(acceptCode, PrefixAccept, &accept); err != nil {
+		return "", nil, nil, fmt.Errorf("invalid accept code: %w", err)
+	}
+	if err := verifyAcceptEnvelope(&accept, now); err != nil {
+		return "", nil, nil, err
+	}
+	acceptDigest, err := envelopeDigest(accept)
+	if err != nil {
+		return "", nil, nil, err
+	}
+
+	unlock, err := acquireTradeLock(tradesDir, accept.TradeID)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	defer unlock()
+
+	sess, err := loadTradeSession(tradesDir, accept.TradeID)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("no matching local offer session for trade %s: %w", accept.TradeID, err)
+	}
+	if sess.Role != "initiator" {
+		return "", nil, nil, fmt.Errorf("trade %s belongs to role %q, expected initiator", accept.TradeID, sess.Role)
+	}
+	if sess.Status == "completed" {
+		return "", nil, nil, fmt.Errorf("trade %s is already completed (replay blocked)", accept.TradeID)
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.CommitA), []byte(accept.CommitA)) != 1 {
+		return "", nil, nil, fmt.Errorf("commit_a mismatch for trade %s", accept.TradeID)
+	}
+
+	seed := DeriveTradeSeed(sess.TradeID, sess.NonceA, accept.NonceB, sess.MyCreature.GenomeHash, accept.Creature.GenomeHash)
+	mut := EvaluateTradeMutation(seed, accept.Creature, sess.MyCreature, "for-initiator")
+
+	if sess.Status == "settling" {
+		if subtle.ConstantTimeCompare([]byte(sess.AcceptDigest), []byte(acceptDigest)) != 1 || sess.FinalCode == "" {
+			return "", nil, nil, fmt.Errorf("trade %s is already settling with a different accept envelope (replay blocked)", accept.TradeID)
+		}
+	} else {
+		fin := FinalizeEnvelope{
+			Version:         ProtocolVersion,
+			TradeID:         sess.TradeID,
+			NonceA:          sess.NonceA,
+			NonceB:          accept.NonceB,
+			OfferDigest:     sess.OfferDigest,
+			AcceptDigest:    acceptDigest,
+			FromHandle:      sess.MyHandle,
+			FromPubKey:      id.PubKeyB64,
+			ResponderPubKey: accept.FromPubKey,
+			CreatedAt:       now.UTC().Format(time.RFC3339),
+		}
+		sig, err := signEnvelope(id.PrivateKey, fin)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		fin.Signature = sig
+
+		finCode, err := encodeTradeCode(PrefixFinalize, fin)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		sess.Status = "settling"
+		sess.NonceB = accept.NonceB
+		sess.AcceptDigest = acceptDigest
+		sess.FinalCode = finCode
+		sess.PeerHandle = accept.FromHandle
+		sess.PeerPubKey = accept.FromPubKey
+		sess.PeerCreature = accept.Creature
+		sess.TradeSeedHex = mut.TradeSeedHex
+		sess.CompletedAt = now.UTC()
+		if err := saveTradeSession(tradesDir, sess); err != nil {
+			return "", nil, nil, err
+		}
+	}
+
+	var settledRes *TradeResult
+	updatedProf, err := growth.UpdateProfileAtomic(profilePath, func(prof *growth.Profile) (bool, error) {
+		alreadyApplied := prof.HasAppliedTrade(sess.TradeID)
+		res, aerr := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "initiator", sess.MyCreature.Species, accept.FromHandle, accept.Creature, mut, sess.SettledResult, now)
+		if aerr != nil {
+			return false, aerr
+		}
+		settledRes = res
+		return !alreadyApplied, nil
+	})
+	if err != nil {
+		return "", nil, nil, err
+	}
+
+	sess.Status = "completed"
+	sess.SettledResult = settledRes
+	if err := saveTradeSession(tradesDir, sess); err != nil {
+		return "", nil, nil, err
+	}
+	return sess.FinalCode, settledRes, updatedProf, nil
+}
+
 // CompleteTradeStaged executes Step 3 (Alice) in crash-safe two-phase mode:
 // it transitions the session to "settling" with the signed FinalCode persisted
 // so the caller can atomically save profile.json before calling CommitTradeSession.
@@ -544,7 +666,7 @@ func completeTradeInternal(acceptCode string, prof *growth.Profile, reg *sprite.
 		}
 		seed := DeriveTradeSeed(sess.TradeID, sess.NonceA, accept.NonceB, sess.MyCreature.GenomeHash, accept.Creature.GenomeHash)
 		mut := EvaluateTradeMutation(seed, accept.Creature, sess.MyCreature, "for-initiator")
-		res, err := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "initiator", sess.MyCreature.Species, accept.FromHandle, accept.Creature, mut, now)
+		res, err := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "initiator", sess.MyCreature.Species, accept.FromHandle, accept.Creature, mut, sess.SettledResult, now)
 		if err != nil {
 			return "", nil, err
 		}
@@ -560,7 +682,7 @@ func completeTradeInternal(acceptCode string, prof *growth.Profile, reg *sprite.
 	seed := DeriveTradeSeed(sess.TradeID, sess.NonceA, accept.NonceB, sess.MyCreature.GenomeHash, accept.Creature.GenomeHash)
 	mut := EvaluateTradeMutation(seed, accept.Creature, sess.MyCreature, "for-initiator")
 
-	res, err := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "initiator", sess.MyCreature.Species, accept.FromHandle, accept.Creature, mut, now)
+	res, err := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "initiator", sess.MyCreature.Species, accept.FromHandle, accept.Creature, mut, nil, now)
 	if err != nil {
 		return "", nil, err
 	}
@@ -611,6 +733,101 @@ func completeTradeInternal(acceptCode string, prof *growth.Profile, reg *sprite.
 // FinishTrade executes Step 4 (Bob) and immediately commits the trade session.
 func FinishTrade(finalizeCode string, prof *growth.Profile, reg *sprite.Registry, packsDir, tradesDir string, now time.Time) (*TradeResult, error) {
 	return finishTradeInternal(finalizeCode, prof, reg, packsDir, tradesDir, now, true)
+}
+
+// FinishTradeToProfile executes Step 4 (Bob) with unified crash-safe two-phase
+// settlement and cross-process profile locking: stages "settling", reloads and
+// atomically updates profile.json idempotently via AppliedTradeIDs, and only
+// marks the trade session "completed" after profile.json is durably persisted.
+func FinishTradeToProfile(finalizeCode, profilePath string, reg *sprite.Registry, packsDir, tradesDir string, now time.Time) (*TradeResult, *growth.Profile, error) {
+	if strings.TrimSpace(profilePath) == "" {
+		return nil, nil, fmt.Errorf("profile path is empty")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if strings.TrimSpace(tradesDir) == "" {
+		tradesDir = DefaultTradesDir()
+	}
+
+	var fin FinalizeEnvelope
+	if err := decodeTradeCode(finalizeCode, PrefixFinalize, &fin); err != nil {
+		return nil, nil, fmt.Errorf("invalid finalize code: %w", err)
+	}
+	if err := verifyFinalizeEnvelope(&fin, now); err != nil {
+		return nil, nil, err
+	}
+
+	unlock, err := acquireTradeLock(tradesDir, fin.TradeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+
+	sess, err := loadTradeSession(tradesDir, fin.TradeID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("no matching local accepted session for trade %s: %w", fin.TradeID, err)
+	}
+	if sess.Role != "responder" {
+		return nil, nil, fmt.Errorf("trade %s belongs to role %q, expected responder", fin.TradeID, sess.Role)
+	}
+	if sess.Status == "completed" {
+		return nil, nil, fmt.Errorf("trade %s is already completed (replay blocked)", fin.TradeID)
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.PeerPubKey), []byte(fin.FromPubKey)) != 1 {
+		return nil, nil, fmt.Errorf("finalize signer public key does not match original offer sender")
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.MyPubKey), []byte(fin.ResponderPubKey)) != 1 {
+		return nil, nil, fmt.Errorf("finalize code is bound to a different responder public key")
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.NonceB), []byte(fin.NonceB)) != 1 {
+		return nil, nil, fmt.Errorf("finalize nonce_b does not match local accepted session")
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.OfferDigest), []byte(fin.OfferDigest)) != 1 {
+		return nil, nil, fmt.Errorf("finalize offer_digest does not match local accepted offer")
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.AcceptDigest), []byte(fin.AcceptDigest)) != 1 {
+		return nil, nil, fmt.Errorf("finalize accept_digest does not match local accept response")
+	}
+	gotCommit := ComputeCommit(fin.NonceA)
+	if subtle.ConstantTimeCompare([]byte(gotCommit), []byte(sess.CommitA)) != 1 {
+		return nil, nil, fmt.Errorf("anti-cheat verification FAILED: revealed nonce_a does not match commit_a (tampered trade rejected)")
+	}
+
+	seed := DeriveTradeSeed(sess.TradeID, fin.NonceA, sess.NonceB, sess.PeerCreature.GenomeHash, sess.MyCreature.GenomeHash)
+	mut := EvaluateTradeMutation(seed, sess.PeerCreature, sess.MyCreature, "for-responder")
+
+	if sess.Status != "settling" {
+		sess.Status = "settling"
+		sess.NonceA = fin.NonceA
+		sess.FinalCode = stripCodeWhitespace(finalizeCode)
+		sess.TradeSeedHex = mut.TradeSeedHex
+		sess.CompletedAt = now.UTC()
+		if err := saveTradeSession(tradesDir, sess); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var settledRes *TradeResult
+	updatedProf, err := growth.UpdateProfileAtomic(profilePath, func(prof *growth.Profile) (bool, error) {
+		alreadyApplied := prof.HasAppliedTrade(sess.TradeID)
+		res, aerr := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "responder", sess.MyCreature.Species, sess.PeerHandle, sess.PeerCreature, mut, sess.SettledResult, now)
+		if aerr != nil {
+			return false, aerr
+		}
+		settledRes = res
+		return !alreadyApplied, nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	sess.Status = "completed"
+	sess.SettledResult = settledRes
+	if err := saveTradeSession(tradesDir, sess); err != nil {
+		return nil, nil, err
+	}
+	return settledRes, updatedProf, nil
 }
 
 // FinishTradeStaged executes Step 4 (Bob) in crash-safe two-phase mode so the
@@ -679,7 +896,7 @@ func finishTradeInternal(finalizeCode string, prof *growth.Profile, reg *sprite.
 	seed := DeriveTradeSeed(sess.TradeID, fin.NonceA, sess.NonceB, sess.PeerCreature.GenomeHash, sess.MyCreature.GenomeHash)
 	mut := EvaluateTradeMutation(seed, sess.PeerCreature, sess.MyCreature, "for-responder")
 
-	res, err := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "responder", sess.MyCreature.Species, sess.PeerHandle, sess.PeerCreature, mut, now)
+	res, err := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "responder", sess.MyCreature.Species, sess.PeerHandle, sess.PeerCreature, mut, sess.SettledResult, now)
 	if err != nil {
 		return nil, err
 	}
@@ -877,11 +1094,39 @@ func applyReceivedCreature(
 	tradeID, role, sentSpecies, peerHandle string,
 	recv CreatureSnapshot,
 	mut MutationOutcome,
+	cachedResult *TradeResult,
 	now time.Time,
 ) (*TradeResult, error) {
 	slug := strings.ToLower(strings.TrimSpace(recv.Species))
 	if err := sprite.ValidateThemeName(slug); err != nil {
 		return nil, fmt.Errorf("invalid received species slug %q: %w", recv.Species, err)
+	}
+
+	// Idempotent recovery guard: if profile.json already recorded this tradeID
+	// (e.g. crash occurred between profile save and session commit), return the
+	// settled outcome without double-crediting Nutrients, XP, or TotalTrades!
+	if prof.HasAppliedTrade(tradeID) {
+		if cachedResult != nil {
+			cp := *cachedResult
+			return &cp, nil
+		}
+		displayName := recv.DisplayName
+		if displayName == "" {
+			displayName = slug
+		}
+		sp := prof.EnsureSpecies(slug)
+		return &TradeResult{
+			TradeID:          tradeID,
+			Role:             role,
+			SentSpecies:      sentSpecies,
+			ReceivedSpecies:  slug,
+			ReceivedName:     displayName,
+			OriginalTrainer:  sp.OriginalTrainer,
+			PeerHandle:       peerHandle,
+			Mutation:         mut,
+			NewLevel:         sp.Level,
+			PendingEvolution: sp.PendingEvolutionStage,
+		}, nil
 	}
 
 	var installedPack string
@@ -911,7 +1156,9 @@ func applyReceivedCreature(
 			packsDir = forge.DefaultUserPacksDir()
 		}
 		dst := filepath.Join(packsDir, loaded.Name+".json")
-		// Avoid clobbering an existing local custom pack with a different genome!
+		// Avoid clobbering an existing local custom pack with a different genome,
+		// while preserving the cryptographically signed loaded.Name untouched by
+		// storing the conflict-disambiguation slug in LocalAlias!
 		if existing, lerr := sprite.LoadThemeFile(dst); lerr == nil && existing != nil {
 			existingHash, _ := forge.ComputeGenomeHash(existing)
 			incomingHash, _ := forge.ComputeGenomeHash(loaded)
@@ -925,9 +1172,9 @@ func applyReceivedCreature(
 					disambigSlug = disambigSlug[:32-1-len(suffix)]
 				}
 				disambigSlug = strings.TrimRight(disambigSlug, "-_") + "-" + suffix
-				loaded.Name = disambigSlug
-				slug = disambigSlug
-				dst = filepath.Join(packsDir, loaded.Name+".json")
+				loaded.LocalAlias = disambigSlug
+				slug = loaded.EffectiveSlug()
+				dst = filepath.Join(packsDir, slug+".json")
 			}
 		}
 		if err := forge.SaveThemePack(dst, loaded); err != nil {
@@ -1055,6 +1302,7 @@ func applyReceivedCreature(
 	}
 
 	newAchs := growth.EvaluateTradeAchievements(prof, sp, theme, now)
+	prof.MarkAppliedTrade(tradeID)
 	prof.UpdatedAt = now.UTC()
 
 	return &TradeResult{

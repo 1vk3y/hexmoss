@@ -270,18 +270,21 @@ func runStartCmd(args []string, stdout, stderr io.Writer) int {
 		fastDemo = fm.fastDemo
 	}
 
-	prof, _ := growth.LoadProfile(profileFile)
 	now := time.Now().UTC()
 	r := newUIRenderer(stdout)
 
 	if chosen.IsEgg() {
-		egg, err := growth.AdoptEgg(prof, chosen, fastDemo, now)
+		var egg *growth.ActiveEgg
+		_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+			e, aerr := growth.AdoptEgg(prof, chosen, fastDemo, now)
+			if aerr != nil {
+				return false, aerr
+			}
+			egg = e
+			return true, nil
+		})
 		if err != nil {
 			fmt.Fprintf(stderr, "error adopting egg: %v\n", err)
-			return 1
-		}
-		if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-			fmt.Fprintf(stderr, "error saving profile: %v\n", err)
 			return 1
 		}
 		ok := r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render("🥚")
@@ -292,18 +295,19 @@ func runStartCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	// Adopting a starter / species directly clears any unhatched egg? Keep egg optional,
-	// or switch active partner cleanly while preserving egg if user prefers? Better:
-	// adopting a starter via `nyxo start` switches ActiveSpecies and marks AdoptedAt + Onboarded.
-	sp := prof.EnsureSpecies(chosen.Name)
-	if sp.AdoptedAt.IsZero() {
-		sp.AdoptedAt = now
-	}
-	prof.ActiveSpecies = chosen.Name
-	prof.ActiveEgg = nil
-	prof.Onboarded = true
-	prof.UpdatedAt = now
-	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
+	// Adopting a starter via `nyxo start` switches ActiveSpecies and marks AdoptedAt + Onboarded.
+	_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+		sp := prof.EnsureSpecies(chosen.Name)
+		if sp.AdoptedAt.IsZero() {
+			sp.AdoptedAt = now
+		}
+		prof.ActiveSpecies = chosen.Name
+		prof.ActiveEgg = nil
+		prof.Onboarded = true
+		prof.UpdatedAt = now
+		return true, nil
+	})
+	if err != nil {
 		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
 		return 1
 	}
@@ -349,7 +353,6 @@ func runHatchCmd(args []string, stdout, stderr io.Writer) int {
 		_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
 	}
 	reg, _ := loadRegistry(customDir)
-	prof, _ := growth.LoadProfile(profileFile)
 	now := time.Now().UTC()
 	r := newUIRenderer(stdout)
 
@@ -359,13 +362,17 @@ func runHatchCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: unknown mystery egg %q (available: %s)\n", adoptFlag, strings.Join(themeNames(reg.Eggs()), ", "))
 			return 1
 		}
-		egg, err := growth.AdoptEgg(prof, th, fastDemo, now)
+		var egg *growth.ActiveEgg
+		_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+			e, aerr := growth.AdoptEgg(prof, th, fastDemo, now)
+			if aerr != nil {
+				return false, aerr
+			}
+			egg = e
+			return true, nil
+		})
 		if err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
-			return 1
-		}
-		if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-			fmt.Fprintf(stderr, "error saving profile: %v\n", err)
 			return 1
 		}
 		fmt.Fprintf(stdout, "🥚 已领养 %s（需真实陪伴 ≥ %d 分钟 + AI 协作热量 ≥ %d）\n",
@@ -374,9 +381,12 @@ func runHatchCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if cancelFlag {
-		prof.ActiveEgg = nil
-		prof.UpdatedAt = now
-		if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
+		_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+			prof.ActiveEgg = nil
+			prof.UpdatedAt = now
+			return true, nil
+		})
+		if err != nil {
 			fmt.Fprintf(stderr, "error saving profile: %v\n", err)
 			return 1
 		}
@@ -384,7 +394,47 @@ func runHatchCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if prof.ActiveEgg == nil {
+	var (
+		activeEgg *growth.ActiveEgg
+		hatched   *sprite.Theme
+		hatchedSP *growth.SpeciesProgress
+		hatchedID string
+	)
+	_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+		if prof.ActiveEgg == nil {
+			return false, nil
+		}
+		changed := growth.SyncEggProgress(prof.ActiveEgg, now)
+		if prof.ActiveEgg.ReadyToHatch {
+			eggID := prof.ActiveEgg.EggID
+			ch, sp, herr := growth.HatchActiveEgg(prof, reg, now)
+			if herr != nil {
+				return false, herr
+			}
+			hatched = ch
+			hatchedSP = sp
+			hatchedID = eggID
+			return true, nil
+		}
+		cp := *prof.ActiveEgg
+		activeEgg = &cp
+		return changed, nil
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading/updating profile: %v\n", err)
+		return 1
+	}
+
+	if hatched != nil {
+		if cfg, err := config.Load(configFile); err == nil {
+			cfg.ActiveSpecies = hatched.Name
+			_ = config.SaveAtomic(configFile, cfg)
+		}
+		renderHatchCelebration(stdout, r, hatched, hatchedSP, hatchedID)
+		return 0
+	}
+
+	if activeEgg == nil {
 		fmt.Fprintln(stdout, renderBrandHeader(r, "神秘蛋孵化屋 / Mystery Egg Hatchery"))
 		fmt.Fprintln(stdout)
 		fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Render("  当前没有正在孵化的神秘蛋。以下 3 枚候选神秘蛋可供挑选："))
@@ -403,29 +453,7 @@ func runHatchCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	egg := prof.ActiveEgg
-	if growth.SyncEggProgress(egg, now) {
-		_ = growth.SaveProfileAtomic(profileFile, prof)
-	}
-
-	// Auto-hatch if ready (either bare `nyxo hatch` when ready or `nyxo hatch --now`)!
-	if egg.ReadyToHatch {
-		chosen, sp, err := growth.HatchActiveEgg(prof, reg, now)
-		if err != nil {
-			fmt.Fprintf(stderr, "error hatching egg: %v\n", err)
-			return 1
-		}
-		if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-			fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-			return 1
-		}
-		if cfg, err := config.Load(configFile); err == nil {
-			cfg.ActiveSpecies = chosen.Name
-			_ = config.SaveAtomic(configFile, cfg)
-		}
-		renderHatchCelebration(stdout, r, chosen, sp, egg.EggID)
-		return 0
-	}
+	egg := activeEgg
 
 	if nowFlag {
 		elapsed, tPct := egg.TimeProgress(now)

@@ -3,11 +3,14 @@ package trade
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/1vk3y/nyxo/pkg/adapter"
 	"github.com/1vk3y/nyxo/pkg/forge"
 	"github.com/1vk3y/nyxo/pkg/growth"
 	"github.com/1vk3y/nyxo/pkg/sprite"
@@ -450,5 +453,325 @@ func TestStagedSettlementRecoversAfterInterruptedSaveAndBlocksOversizedProfile(t
 	huge.EnsureSpecies("astra").MutationTag = strings.Repeat("A", growth.MaxProfileBytes+1024)
 	if err := growth.SaveProfileAtomic(filepath.Join(tmp, "huge.json"), huge); err == nil {
 		t.Fatalf("expected SaveProfileAtomic to reject oversized profile")
+	}
+}
+
+func TestUnifiedSettlementIdempotentWhenProfileAlreadySaved(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	reg := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+
+	profAlicePath := filepath.Join(tmp, "alice-profile.json")
+	profBobPath := filepath.Join(tmp, "bob-profile.json")
+	profAlice := growth.NewProfile()
+	profAlice.ActiveSpecies = "astra"
+	profBob := growth.NewProfile()
+	profBob.ActiveSpecies = "pyro"
+	profBob.EnsureSpecies("pyro").Nutrients = growth.Nutrients{Compute: 10, Craft: 5}
+	if err := growth.SaveProfileAtomic(profAlicePath, profAlice); err != nil {
+		t.Fatal(err)
+	}
+	if err := growth.SaveProfileAtomic(profBobPath, profBob); err != nil {
+		t.Fatal(err)
+	}
+
+	astra, _ := reg.Get("astra")
+	pyro, _ := reg.Get("pyro")
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	offerCode, _, err := CreateOffer(profAlice, "astra", astra, idAlice, "@alice", ta, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptCode, _, _, err := AcceptOffer(offerCode, profBob, "pyro", pyro, idBob, "@bob", tb, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate crash AFTER profile.json was saved with the applied trade, while
+	// trade session remained in "settling" status!
+	fin1, res1, err := CompleteTradeStaged(acceptCode, profAlice, reg, filepath.Join(tmp, "pa"), idAlice, ta, now)
+	if err != nil {
+		t.Fatalf("CompleteTradeStaged: %v", err)
+	}
+	if err := growth.SaveProfileAtomic(profAlicePath, profAlice); err != nil {
+		t.Fatal(err)
+	}
+	xpBeforeRetry := profAlice.EnsureSpecies("pyro").TotalXP
+	nutrientsBeforeRetry := profAlice.EnsureSpecies("pyro").Nutrients.Compute
+	tradesBeforeRetry := profAlice.TotalTrades
+
+	// Retry via CompleteTradeToProfile MUST return the exact same FinalCode,
+	// commit the session, and NOT double-credit TotalTrades, XP, or Nutrients!
+	fin2, _, updatedAlice, err := CompleteTradeToProfile(acceptCode, profAlicePath, reg, filepath.Join(tmp, "pa"), idAlice, ta, now)
+	if err != nil {
+		t.Fatalf("CompleteTradeToProfile recovery: %v", err)
+	}
+	if fin2 != fin1 {
+		t.Fatalf("expected original finalize code on recovery: got %q != %q", fin2, fin1)
+	}
+	if updatedAlice.TotalTrades != tradesBeforeRetry ||
+		updatedAlice.EnsureSpecies("pyro").TotalXP != xpBeforeRetry ||
+		updatedAlice.EnsureSpecies("pyro").Nutrients.Compute != nutrientsBeforeRetry {
+		t.Fatalf("recovery double-credited profile! trades=%d(want %d) xp=%d(want %d) compute=%d(want %d)",
+			updatedAlice.TotalTrades, tradesBeforeRetry,
+			updatedAlice.EnsureSpecies("pyro").TotalXP, xpBeforeRetry,
+			updatedAlice.EnsureSpecies("pyro").Nutrients.Compute, nutrientsBeforeRetry)
+	}
+	if !updatedAlice.HasAppliedTrade(res1.TradeID) {
+		t.Fatalf("expected AppliedTradeIDs to record %s", res1.TradeID)
+	}
+
+	// Same recovery guarantee on Bob's side via FinishTradeToProfile!
+	if _, _, err := FinishTradeToProfile(fin2, profBobPath, reg, filepath.Join(tmp, "pb"), tb, now); err != nil {
+		t.Fatalf("FinishTradeToProfile: %v", err)
+	}
+	reloadedBob, err := growth.LoadProfile(profBobPath)
+	if err != nil || reloadedBob.TotalTrades != 1 || !reloadedBob.HasAppliedTrade(res1.TradeID) {
+		t.Fatalf("unexpected Bob profile after FinishTradeToProfile: %+v err=%v", reloadedBob, err)
+	}
+}
+
+func TestLANTradePreservesConcurrentHookXPAndEnforcesTLSPinning(t *testing.T) {
+	tmp := t.TempDir()
+	regAlice := sprite.NewRegistry()
+	regBob := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+
+	profAlicePath := filepath.Join(tmp, "alice-prof.json")
+	profBobPath := filepath.Join(tmp, "bob-prof.json")
+	profAlice := growth.NewProfile()
+	profAlice.ActiveSpecies = "astra"
+	profBob := growth.NewProfile()
+	profBob.ActiveSpecies = "sylva"
+	_ = growth.SaveProfileAtomic(profAlicePath, profAlice)
+	_ = growth.SaveProfileAtomic(profBobPath, profBob)
+
+	type readyInfo struct {
+		addr  string
+		token string
+	}
+	readyCh := make(chan readyInfo, 1)
+	hostDone := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	go func() {
+		_, err := HostLANTrade(ctx, LANHostOptions{
+			ListenAddr:  "127.0.0.1:0",
+			Profile:     profAlice,
+			ProfilePath: profAlicePath,
+			Registry:    regAlice,
+			Species:     "astra",
+			Identity:    idAlice,
+			Handle:      "@alice",
+			PacksDir:    filepath.Join(tmp, "pa"),
+			TradesDir:   filepath.Join(tmp, "ta"),
+			Timeout:     8 * time.Second,
+			OnReady: func(connectAddr, roomToken, _ string) {
+				readyCh <- readyInfo{addr: connectAddr, token: roomToken}
+			},
+		})
+		hostDone <- err
+	}()
+
+	info := <-readyCh
+
+	// While LAN host is waiting, simulate a hook writing new XP/turns to Alice's profile.json!
+	astra, _ := regAlice.Get("astra")
+	if _, err := growth.UpdateProfileAtomic(profAlicePath, func(p *growth.Profile) (bool, error) {
+		t0 := time.Now()
+		growth.RecordEvent(p, adapter.Event{Source: adapter.SourceClaude, State: sprite.StateWorking, TerminalSessionID: "s1"}, astra, t0)
+		growth.RecordEvent(p, adapter.Event{Source: adapter.SourceClaude, State: sprite.StateIdle, TerminalSessionID: "s1"}, astra, t0.Add(10*time.Second))
+		return true, nil
+	}); err != nil {
+		t.Fatalf("concurrent hook UpdateProfileAtomic: %v", err)
+	}
+
+	// Plaintext http:// and tampered cert fingerprint MUST both be rejected!
+	if _, err := JoinLANTrade(ctx, LANJoinOptions{
+		PeerAddr:    "http://" + info.addr,
+		RoomToken:   info.token,
+		ProfilePath: profBobPath,
+		Registry:    regBob,
+		Species:     "sylva",
+		Identity:    idBob,
+		Handle:      "@bob",
+		PacksDir:    filepath.Join(tmp, "pb"),
+		TradesDir:   filepath.Join(tmp, "tb"),
+	}); err == nil {
+		t.Fatalf("expected plaintext http:// LAN trade to be rejected")
+	}
+	parts := strings.SplitN(info.token, "-", 2)
+	wrongPinToken := parts[0] + "-" + strings.Repeat("0", lanCertPinHexLen)
+	if _, err := JoinLANTrade(ctx, LANJoinOptions{
+		PeerAddr:    info.addr,
+		RoomToken:   wrongPinToken,
+		ProfilePath: profBobPath,
+		Registry:    regBob,
+		Species:     "sylva",
+		Identity:    idBob,
+		Handle:      "@bob",
+		PacksDir:    filepath.Join(tmp, "pb"),
+		TradesDir:   filepath.Join(tmp, "tb"),
+	}); err == nil {
+		t.Fatalf("expected mismatched TLS cert fingerprint to be rejected")
+	}
+
+	// Redirect server must NEVER receive redirected room token!
+	evilHit := false
+	evilSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evilSrv.Close()
+	redirSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilSrv.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redirSrv.Close()
+	// Check redirect policy directly on buildPinnedLANHTTPClient.
+	pinnedClient := buildPinnedLANHTTPClient(nil, make([]byte, lanCertPinBytes))
+	if err := pinnedClient.CheckRedirect(&http.Request{}, []*http.Request{{}}); err == nil {
+		t.Fatalf("expected LAN HTTP client to refuse redirects")
+	}
+	_ = evilHit
+
+	// Real pinned TLS 1.3 handshake completes cleanly AND preserves Alice's concurrent hook XP!
+	if _, err := JoinLANTrade(ctx, LANJoinOptions{
+		PeerAddr:    info.addr,
+		RoomToken:   info.token,
+		Profile:     profBob,
+		ProfilePath: profBobPath,
+		Registry:    regBob,
+		Species:     "sylva",
+		Identity:    idBob,
+		Handle:      "@bob",
+		PacksDir:    filepath.Join(tmp, "pb"),
+		TradesDir:   filepath.Join(tmp, "tb"),
+	}); err != nil {
+		t.Fatalf("JoinLANTrade: %v", err)
+	}
+	if err := <-hostDone; err != nil {
+		t.Fatalf("HostLANTrade: %v", err)
+	}
+
+	reloadedAlice, err := growth.LoadProfile(profAlicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedAlice.TotalTurns < 1 || reloadedAlice.EnsureSpecies("astra").TotalXP == 0 {
+		t.Fatalf("concurrent hook progress was clobbered by LAN trade host! profile=%+v", reloadedAlice)
+	}
+	if reloadedAlice.TotalTrades != 1 || reloadedAlice.ActiveSpecies != "sylva" {
+		t.Fatalf("expected LAN trade applied on top of latest profile: %+v", reloadedAlice)
+	}
+}
+
+func TestAcceptOfferRejectsDifferentOfferAndPackCollisionKeepsSignature(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	regAlice := sprite.NewRegistry()
+	regBob := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+	idOther, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "other.key"))
+
+	// 1. AcceptOffer must refuse overwriting a pending session with a different offer for the same TradeID!
+	astra, _ := regAlice.Get("astra")
+	pyro, _ := regBob.Get("pyro")
+	profA, profB := growth.NewProfile(), growth.NewProfile()
+	offer1, sessA, err := CreateOffer(profA, "astra", astra, idAlice, "@alice", filepath.Join(tmp, "ta"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb := filepath.Join(tmp, "tb")
+	if _, _, _, err := AcceptOffer(offer1, profB, "pyro", pyro, idBob, "@bob", tb, now); err != nil {
+		t.Fatalf("first AcceptOffer: %v", err)
+	}
+	// Craft a different signed offer reusing the exact same TradeID!
+	evilEnv := OfferEnvelope{
+		Version:    ProtocolVersion,
+		TradeID:    sessA.TradeID,
+		CommitA:    ComputeCommit("different-nonce"),
+		FromHandle: "@other",
+		FromPubKey: idOther.PubKeyB64,
+		Creature:   sessA.MyCreature,
+		CreatedAt:  now.UTC().Format(time.RFC3339),
+	}
+	sig, _ := signEnvelope(idOther.PrivateKey, evilEnv)
+	evilEnv.Signature = sig
+	evilOffer, _ := encodeTradeCode(PrefixOffer, evilEnv)
+	if _, _, _, err := AcceptOffer(evilOffer, profB, "pyro", pyro, idBob, "@bob", tb, now); err == nil {
+		t.Fatalf("expected AcceptOffer to refuse overwriting existing session with different offer")
+	}
+
+	// 2. Custom pack slug collision stores LocalAlias without mutating signed Name!
+	makeCustom := func(pixelChar, hexColor string, id *forge.CreatorIdentity, handle string) *sprite.Theme {
+		th := &sprite.Theme{
+			ThemeMetadata: sprite.ThemeMetadata{
+				Name:        "shared_fox",
+				DisplayName: "SharedFox",
+				Element:     "volt",
+				Locomotion:  "walker",
+				RenderMode:  sprite.RenderModePixel,
+				Width:       4,
+				Height:      2,
+			},
+			Palette: map[string]string{".": "transparent", pixelChar: hexColor},
+			States: map[sprite.BuddyState]sprite.StateAnimation{
+				sprite.StateIdle: {FPS: 2, Frames: []sprite.Frame{{Pixels: []string{"....", "." + pixelChar + pixelChar + ".", "." + pixelChar + pixelChar + ".", "...."}}}},
+			},
+		}
+		norm, err := sprite.NormalizeTheme(th)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := forge.StampTheme(norm, id, handle, "Lab", "test", now); err != nil {
+			t.Fatal(err)
+		}
+		return norm
+	}
+
+	bobPacksDir := filepath.Join(tmp, "bob-packs")
+	localFox := makeCustom("A", "#FF5500", idBob, "@bob")
+	if err := forge.SaveThemePack(filepath.Join(bobPacksDir, "shared_fox.json"), localFox); err != nil {
+		t.Fatal(err)
+	}
+	aliceFox := makeCustom("B", "#4CE0C5", idAlice, "@alice")
+	_ = regAlice.Register(aliceFox)
+	profA2, profB2 := growth.NewProfile(), growth.NewProfile()
+	profA2.ActiveSpecies = "shared_fox"
+	ta2, tb2 := filepath.Join(tmp, "ta2"), filepath.Join(tmp, "tb2")
+
+	offC, _, err := CreateOffer(profA2, "shared_fox", aliceFox, idAlice, "@alice", ta2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accC, _, _, err := AcceptOffer(offC, profB2, "pyro", pyro, idBob, "@bob", tb2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finC, _, err := CompleteTrade(accC, profA2, regAlice, filepath.Join(tmp, "alice-packs"), idAlice, ta2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resB, err := FinishTrade(finC, profB2, regBob, bobPacksDir, tb2, now)
+	if err != nil {
+		t.Fatalf("FinishTrade custom collision: %v", err)
+	}
+	if resB.InstalledPack == "" || !strings.HasPrefix(filepath.Base(resB.InstalledPack), "shared_fox-") {
+		t.Fatalf("expected disambiguated pack filename, got %q", resB.InstalledPack)
+	}
+	reloaded, err := sprite.LoadThemeFile(resB.InstalledPack)
+	if err != nil {
+		t.Fatalf("reload disambiguated pack: %v", err)
+	}
+	if reloaded.Name != "shared_fox" || reloaded.LocalAlias == "" || reloaded.EffectiveSlug() != resB.ReceivedSpecies {
+		t.Fatalf("expected signed Name intact and LocalAlias set: name=%q alias=%q recv=%q", reloaded.Name, reloaded.LocalAlias, resB.ReceivedSpecies)
+	}
+	if ok, verr := forge.VerifyThemeSignature(reloaded); verr != nil || !ok {
+		t.Fatalf("reloaded colliding custom pack signature FAILED: ok=%v err=%v", ok, verr)
 	}
 }

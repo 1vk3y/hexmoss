@@ -213,6 +213,10 @@ func SyncPoolSource(source, packsDir string, client *http.Client) (installed []s
 			Timeout:       30 * time.Second,
 			CheckRedirect: safePoolCheckRedirect,
 		}
+	} else if client.CheckRedirect == nil {
+		cloned := *client
+		cloned.CheckRedirect = safePoolCheckRedirect
+		client = &cloned
 	}
 
 	rawIdx, isHTTP, baseRef, err := readSourceBytes(source, client, true, "")
@@ -283,8 +287,14 @@ func safePoolCheckRedirect(req *http.Request, via []*http.Request) error {
 	if _, err := validateRemotePoolURL(req.URL.String()); err != nil {
 		return err
 	}
-	if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-		return fmt.Errorf("refusing https->http redirect")
+	if len(via) > 0 {
+		orig := via[0].URL
+		if strings.EqualFold(orig.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refusing https->http redirect")
+		}
+		if !sameOrigin(orig, req.URL) {
+			return fmt.Errorf("refusing cross-origin redirect for remote pool (%s -> %s)", orig.Host, req.URL.Host)
+		}
 	}
 	return nil
 }

@@ -202,8 +202,45 @@ type Profile struct {
 	LastAchievement      *NoticeEvent                `json:"last_achievement,omitempty"`
 	LastHatch            *NoticeEvent                `json:"last_hatch,omitempty"`
 	LastTrade            *NoticeEvent                `json:"last_trade,omitempty"`
+	AppliedTradeIDs      []string                    `json:"applied_trade_ids,omitempty"`
 	UpdatedAt            time.Time                   `json:"updated_at"`
 	SessionEdges         map[string]*SessionEdge     `json:"session_edges,omitempty"`
+}
+
+const maxAppliedTradeIDs = 256
+
+// HasAppliedTrade reports whether tradeID has already been applied to this profile.
+func (p *Profile) HasAppliedTrade(tradeID string) bool {
+	if p == nil {
+		return false
+	}
+	id := strings.TrimSpace(tradeID)
+	if id == "" {
+		return false
+	}
+	for _, existing := range p.AppliedTradeIDs {
+		if existing == id {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkAppliedTrade atomically records tradeID in AppliedTradeIDs (deduplicated
+// and bounded to the most recent 256 trades) so crash-recovery retries never
+// double-credit nutrients, XP, or TotalTrades.
+func (p *Profile) MarkAppliedTrade(tradeID string) {
+	if p == nil {
+		return
+	}
+	id := strings.TrimSpace(tradeID)
+	if id == "" || p.HasAppliedTrade(id) {
+		return
+	}
+	p.AppliedTradeIDs = append(p.AppliedTradeIDs, id)
+	if len(p.AppliedTradeIDs) > maxAppliedTradeIDs {
+		p.AppliedTradeIDs = p.AppliedTradeIDs[len(p.AppliedTradeIDs)-maxAppliedTradeIDs:]
+	}
 }
 
 // NewProfile initializes a clean Level 1 trainer profile.
@@ -1073,4 +1110,64 @@ func SaveProfileAtomic(path string, p *Profile) error {
 		return err
 	}
 	return nil
+}
+
+// AcquireProfileLock acquires a cross-process advisory lockfile adjacent to
+// profilePath (.<base>.lock, shared with the macOS app) so concurrent hooks,
+// trades, CLI commands, and desktop preferences never clobber newer progress.
+func AcquireProfileLock(profilePath string) (func(), error) {
+	if strings.TrimSpace(profilePath) == "" {
+		return func() {}, fmt.Errorf("profile path is empty")
+	}
+	dir := filepath.Dir(profilePath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return func() {}, fmt.Errorf("create profile dir: %w", err)
+	}
+	lockPath := filepath.Join(dir, "."+filepath.Base(profilePath)+".lock")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "pid=%d ts=%d\n", os.Getpid(), time.Now().Unix())
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !os.IsExist(err) {
+			return func() {}, fmt.Errorf("acquire profile lock: %w", err)
+		}
+		if info, serr := os.Stat(lockPath); serr == nil && time.Since(info.ModTime()) > 30*time.Second {
+			_ = os.Remove(lockPath)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return func() {}, fmt.Errorf("timed out waiting for profile lock %s", lockPath)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+// UpdateProfileAtomic serializes read-modify-write updates to profilePath across
+// processes. If an existing profile file cannot be read or parsed (anything other
+// than os.ErrNotExist), UpdateProfileAtomic aborts without overwriting the file.
+func UpdateProfileAtomic(profilePath string, mutate func(p *Profile) (changed bool, err error)) (*Profile, error) {
+	unlock, err := AcquireProfileLock(profilePath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	prof, err := LoadProfile(profilePath)
+	if err != nil {
+		return nil, fmt.Errorf("load profile (preserving existing file): %w", err)
+	}
+	changed, err := mutate(prof)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if err := SaveProfileAtomic(profilePath, prof); err != nil {
+			return nil, err
+		}
+	}
+	return prof, nil
 }

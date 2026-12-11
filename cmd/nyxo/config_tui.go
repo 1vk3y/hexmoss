@@ -142,11 +142,11 @@ func (m *configTUIModel) persist(okMsg string, changedKey string) {
 	if (changedKey == "active_species" || changedKey == "") && m.configPath == config.DefaultConfigPath() {
 		profPath := growth.DefaultProfilePath()
 		_, _ = growth.MigrateLegacyProfileIfNeeded(profPath)
-		if prof, err := growth.LoadProfile(profPath); err == nil && prof != nil {
+		_, _ = growth.UpdateProfileAtomic(profPath, func(prof *growth.Profile) (bool, error) {
 			prof.ActiveSpecies = m.cfg.ActiveSpecies
 			prof.EnsureSpecies(m.cfg.ActiveSpecies)
-			_ = growth.SaveProfileAtomic(profPath, prof)
-		}
+			return true, nil
+		})
 	}
 	m.statusMsg = okMsg
 	m.statusErr = false

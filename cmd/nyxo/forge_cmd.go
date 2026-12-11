@@ -124,7 +124,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 
 	mutated := false
 	if strings.TrimSpace(provider) != "" {
-		cfg.Provider = provider
+		cfg.SetProvider(provider)
 		mutated = true
 	}
 	if strings.TrimSpace(model) != "" {
@@ -132,7 +132,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if strings.TrimSpace(baseURL) != "" {
-		cfg.BaseURL = baseURL
+		cfg.SetBaseURL(baseURL)
 		mutated = true
 	}
 	if strings.TrimSpace(apiKeyEnv) != "" {
@@ -144,7 +144,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if strings.TrimSpace(imageProvider) != "" {
-		cfg.ImageProvider = imageProvider
+		cfg.SetImageProvider(imageProvider)
 		mutated = true
 	}
 	if strings.TrimSpace(imageModel) != "" {
@@ -152,7 +152,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if strings.TrimSpace(imageBaseURL) != "" {
-		cfg.ImageBaseURL = imageBaseURL
+		cfg.SetImageBaseURL(imageBaseURL)
 		mutated = true
 	}
 	if strings.TrimSpace(imageAPIKeyEnv) != "" {
@@ -183,9 +183,9 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	cfg.Normalize()
 
 	if saveKeychain {
-		kcTarget := cfg.Provider
-		if strings.TrimSpace(imageProvider) != "" {
-			kcTarget = "image:" + cfg.EffectiveImageProvider()
+		kcTarget := cfg.KeychainAccountForText()
+		if strings.TrimSpace(imageProvider) != "" || strings.TrimSpace(imageBaseURL) != "" {
+			kcTarget = cfg.KeychainAccountForImage()
 		}
 		fmt.Fprintf(stdout, "请输入 %s API Key（无回显输入，安全存入 macOS 钥匙串，不写入任何明文文件）：", kcTarget)
 		var secret string
@@ -458,13 +458,13 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if strings.TrimSpace(imageProvider) != "" {
-			cfg.ImageProvider = imageProvider
+			cfg.SetImageProvider(imageProvider)
 		}
 		if strings.TrimSpace(imageModel) != "" {
 			cfg.ImageModel = imageModel
 		}
 		if strings.TrimSpace(imageBaseURL) != "" {
-			cfg.ImageBaseURL = imageBaseURL
+			cfg.SetImageBaseURL(imageBaseURL)
 		}
 		cfg.Normalize()
 
@@ -548,7 +548,7 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 			_ = config.SaveAtomic(cfgFile, appCfg)
 		}
 		profFile := growth.DefaultProfilePath()
-		if prof, perr := growth.LoadProfile(profFile); perr == nil && prof != nil {
+		_, _ = growth.UpdateProfileAtomic(profFile, func(prof *growth.Profile) (bool, error) {
 			prof.ActiveSpecies = theme.Name
 			sp := prof.EnsureSpecies(theme.Name)
 			if theme.Creator != nil {
@@ -556,8 +556,8 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 				sp.CreatorTag = theme.Creator.Tag
 			}
 			sp.GenomeHash = theme.GenomeHash
-			_ = growth.SaveProfileAtomic(profFile, prof)
-		}
+			return true, nil
+		})
 	}
 
 	printForgedCard(stdout, theme, outPath, registeredPath, attempts, equipFlag)

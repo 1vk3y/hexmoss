@@ -156,6 +156,7 @@ type CreatorMeta struct {
 // ThemeMetadata describes the identity, dimensions, and provenance of a theme.
 type ThemeMetadata struct {
 	Name        string       `json:"name"`
+	LocalAlias  string       `json:"local_alias,omitempty"` // local conflict-disambiguation slug (excluded from signed genome)
 	DisplayName string       `json:"displayName"`
 	Description string       `json:"description,omitempty"`
 	Author      string       `json:"author,omitempty"`
@@ -198,6 +199,19 @@ type Theme struct {
 	States          map[BuddyState]StateAnimation `json:"states,omitempty"`
 	Evolutions      []EvolutionStage              `json:"evolutions,omitempty"`
 	compiledPalette map[rune]RGB
+}
+
+// EffectiveSlug returns the local registry slug (honoring LocalAlias when a
+// traded custom pack collided with an existing local slug without mutating the
+// cryptographically signed Name).
+func (t *Theme) EffectiveSlug() string {
+	if t == nil {
+		return ""
+	}
+	if alias := strings.ToLower(strings.TrimSpace(t.LocalAlias)); alias != "" && ValidateThemeName(alias) == nil {
+		return alias
+	}
+	return strings.ToLower(strings.TrimSpace(t.Name))
 }
 
 // EffectiveRenderMode resolves a theme's render mode ("pixel" when renderMode is
@@ -479,6 +493,11 @@ func ValidateTheme(t *Theme) error {
 			return fmt.Errorf("invalid genome_hash: %w", err)
 		}
 	}
+	if strings.TrimSpace(t.LocalAlias) != "" {
+		if err := ValidateThemeName(strings.ToLower(strings.TrimSpace(t.LocalAlias))); err != nil {
+			return fmt.Errorf("invalid local_alias: %w", err)
+		}
+	}
 	if t.Width < 1 || t.Width > MaxBoxWidth {
 		return fmt.Errorf("theme %q width %d out of bounds [1, %d]", t.Name, t.Width, MaxBoxWidth)
 	}
@@ -649,6 +668,7 @@ func NormalizeTheme(t *Theme) (*Theme, error) {
 		cp := *t.Creator
 		out.Creator = &cp
 	}
+	out.LocalAlias = strings.ToLower(strings.TrimSpace(t.LocalAlias))
 	out.RenderMode = mode
 	if strings.TrimSpace(out.DisplayName) == "" {
 		out.DisplayName = out.Name
@@ -797,7 +817,7 @@ func (r *Registry) Register(t *Theme) error {
 	if err != nil {
 		return err
 	}
-	r.themes[norm.Name] = norm
+	r.themes[norm.EffectiveSlug()] = norm
 	return nil
 }
 

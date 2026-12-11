@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func writeSampleDLCDir(t *testing.T, dir string) {
@@ -276,5 +278,31 @@ func TestDLCPackSecurityVersionSymlinkAndNoTruncate(t *testing.T) {
 		if strings.Contains(f.Name, ".git") {
 			t.Fatalf("hidden directory file leaked into zip: %s", f.Name)
 		}
+	}
+}
+
+func TestDLCPackRejectsFIFOWithoutBlocking(t *testing.T) {
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "fifo_src")
+	if err := os.MkdirAll(filepath.Join(srcDir, "packs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	fifoPath := filepath.Join(srcDir, DLCManifestFilename)
+	if err := syscall.Mkfifo(fifoPath, 0600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := PackageDLCDirToZipWithOptions(srcDir, filepath.Join(tmp, "out.nyxodlc.zip"), false)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("expected FIFO inside DLC source dir to be rejected")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("PackageDLCDirToZipWithOptions hung attempting to open FIFO")
 	}
 }

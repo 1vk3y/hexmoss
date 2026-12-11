@@ -3,13 +3,22 @@ package trade
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -19,34 +28,42 @@ import (
 	"github.com/1vk3y/nyxo/pkg/sprite"
 )
 
-const roomTokenHeader = "X-Nyxo-Room-Token"
+const (
+	roomTokenHeader      = "X-Nyxo-Room-Token"
+	lanCertPinBytes      = 12 // 96-bit SHA-256 fingerprint of ephemeral TLS cert
+	lanCertPinHexLen     = lanCertPinBytes * 2
+	lanRoomSecretLen     = 6
+	lanRedirectBlockText = "refusing redirect on authenticated LAN trade request"
+)
 
 // LANHostOptions configures an ephemeral zero-dependency LAN direct trade room.
 type LANHostOptions struct {
-	ListenAddr string // e.g. ":0" (auto-pick ephemeral port) or "127.0.0.1:0"
-	Profile    *growth.Profile
-	Registry   *sprite.Registry
-	Species    string
-	Identity   *forge.CreatorIdentity
-	Handle     string
-	PacksDir   string
-	TradesDir  string
-	Timeout    time.Duration
-	OnReady    func(connectAddr, roomToken, tradeID string)
+	ListenAddr  string // e.g. ":0" (auto-pick ephemeral port) or "127.0.0.1:0"
+	Profile     *growth.Profile
+	ProfilePath string // when set, reloads & atomically saves profile.json under lock BEFORE committing/replying
+	Registry    *sprite.Registry
+	Species     string
+	Identity    *forge.CreatorIdentity
+	Handle      string
+	PacksDir    string
+	TradesDir   string
+	Timeout     time.Duration
+	OnReady     func(connectAddr, roomToken, tradeID string)
 }
 
 // LANJoinOptions configures joining a peer's LAN direct trade room.
 type LANJoinOptions struct {
-	PeerAddr   string // "host:port"
-	RoomToken  string
-	Profile    *growth.Profile
-	Registry   *sprite.Registry
-	Species    string
-	Identity   *forge.CreatorIdentity
-	Handle     string
-	PacksDir   string
-	TradesDir  string
-	HTTPClient *http.Client
+	PeerAddr    string // "host:port"
+	RoomToken   string // "<6-char-secret>-<24-hex-cert-pin>" printed by HostLANTrade
+	Profile     *growth.Profile
+	ProfilePath string // when set, reloads & atomically saves profile.json under lock BEFORE committing session
+	Registry    *sprite.Registry
+	Species     string
+	Identity    *forge.CreatorIdentity
+	Handle      string
+	PacksDir    string
+	TradesDir   string
+	HTTPClient  *http.Client
 }
 
 type lanOfferResponse struct {
@@ -61,27 +78,144 @@ type lanAcceptResponse struct {
 	FinalizeCode string `json:"finalize_code"`
 }
 
-// HostLANTrade opens a single-use authenticated LAN HTTP trade room that runs
+func generateEphemeralLANTLS(hostIP string) (tls.Certificate, []byte, error) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("generate ephemeral LAN TLS key: %w", err)
+	}
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("generate TLS serial: %w", err)
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName: "nyxo-lan-trade",
+		},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	if ip := net.ParseIP(hostIP); ip != nil {
+		tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+	}
+	if hostIP != "127.0.0.1" {
+		tmpl.IPAddresses = append(tmpl.IPAddresses, net.ParseIP("127.0.0.1"))
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("create ephemeral LAN TLS cert: %w", err)
+	}
+	sum := sha256.Sum256(der)
+	pin := make([]byte, lanCertPinBytes)
+	copy(pin, sum[:lanCertPinBytes])
+	cert := tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  priv,
+	}
+	return cert, pin, nil
+}
+
+// ParseLANPairingToken splits "<ROOM_SECRET>-<CERT_FP_HEX>" into its room
+// secret and pinned TLS server certificate fingerprint bytes.
+func parseLANPairingToken(raw string) (secret string, pin []byte, err error) {
+	cleaned := strings.ToUpper(strings.TrimSpace(raw))
+	parts := strings.SplitN(cleaned, "-", 2)
+	if len(parts) != 2 || len(parts[0]) < 4 || len(parts[1]) != lanCertPinHexLen {
+		return "", nil, fmt.Errorf("invalid LAN pairing code format (expected <SECRET>-<24-HEX-FINGERPRINT>)")
+	}
+	fp, decErr := hex.DecodeString(parts[1])
+	if decErr != nil || len(fp) != lanCertPinBytes {
+		return "", nil, fmt.Errorf("invalid LAN pairing code certificate fingerprint")
+	}
+	return parts[0], fp, nil
+}
+
+func refuseLANRedirect(req *http.Request, via []*http.Request) error {
+	return fmt.Errorf("%s", lanRedirectBlockText)
+}
+
+func buildPinnedLANHTTPClient(base *http.Client, expectedPin []byte) *http.Client {
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		// Self-signed ephemeral peer certificate is authenticated exclusively by
+		// constant-time pinning against the out-of-band pairing code fingerprint.
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return fmt.Errorf("LAN peer presented no TLS certificate")
+			}
+			sum := sha256.Sum256(rawCerts[0])
+			if subtle.ConstantTimeCompare(sum[:lanCertPinBytes], expectedPin) != 1 {
+				return fmt.Errorf("LAN peer TLS certificate fingerprint mismatch (possible MITM rejected)")
+			}
+			return nil
+		},
+	}
+	if base != nil {
+		cloned := *base
+		cloned.CheckRedirect = refuseLANRedirect
+		if tr, ok := base.Transport.(*http.Transport); ok && tr != nil {
+			trCopy := tr.Clone()
+			trCopy.TLSClientConfig = tlsCfg
+			cloned.Transport = trCopy
+		} else if base.Transport == nil {
+			cloned.Transport = &http.Transport{
+				TLSClientConfig:     tlsCfg,
+				TLSHandshakeTimeout: 10 * time.Second,
+			}
+		}
+		return &cloned
+	}
+	return &http.Client{
+		Timeout:       20 * time.Second,
+		CheckRedirect: refuseLANRedirect,
+		Transport: &http.Transport{
+			TLSClientConfig:     tlsCfg,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+	}
+}
+
+// HostLANTrade opens a single-use TLS 1.3 authenticated LAN trade room that runs
 // the full Ed25519 Commit-Reveal 3-step protocol automatically with one peer.
+// When opts.ProfilePath is set, the host reloads the latest profile.json under
+// the cross-process lock, applies & persists the trade atomically, and commits
+// the session BEFORE sending the FinalizeCode response.
 func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error) {
-	if opts.Profile == nil || opts.Registry == nil || opts.Identity == nil {
+	if opts.Registry == nil || opts.Identity == nil {
 		return nil, fmt.Errorf("missing required LAN host dependencies")
+	}
+	initialProf := opts.Profile
+	if initialProf == nil && strings.TrimSpace(opts.ProfilePath) != "" {
+		loaded, err := growth.LoadProfile(opts.ProfilePath)
+		if err != nil {
+			return nil, fmt.Errorf("load host profile: %w", err)
+		}
+		initialProf = loaded
+	}
+	if initialProf == nil {
+		return nil, fmt.Errorf("missing required LAN host profile")
 	}
 	species := strings.TrimSpace(opts.Species)
 	if species == "" {
-		species = opts.Profile.ActiveSpecies
+		species = initialProf.ActiveSpecies
 	}
 	theme, ok := opts.Registry.Get(species)
 	if !ok {
 		return nil, fmt.Errorf("unknown species %q", species)
 	}
 	now := time.Now().UTC()
-	offerCode, sess, err := CreateOffer(opts.Profile, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
+	offerCode, sess, err := CreateOffer(initialProf, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
 	if err != nil {
 		return nil, err
 	}
 
-	roomToken, err := generateRoomToken(6)
+	roomSecret, err := generateRoomToken(lanRoomSecretLen)
 	if err != nil {
 		return nil, err
 	}
@@ -89,18 +223,28 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 	if listenAddr == "" {
 		listenAddr = ":0"
 	}
-	ln, err := net.Listen("tcp", listenAddr)
+	rawLn, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return nil, fmt.Errorf("listen LAN trade room: %w", err)
 	}
-	defer ln.Close()
+	defer rawLn.Close()
 
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	_, port, _ := net.SplitHostPort(rawLn.Addr().String())
 	hostIP := detectLANIPv4()
 	if strings.HasPrefix(listenAddr, "127.0.0.1:") {
 		hostIP = "127.0.0.1"
 	}
 	connectAddr := net.JoinHostPort(hostIP, port)
+
+	cert, certPin, err := generateEphemeralLANTLS(hostIP)
+	if err != nil {
+		return nil, err
+	}
+	pairingToken := fmt.Sprintf("%s-%s", roomSecret, strings.ToUpper(hex.EncodeToString(certPin)))
+	tlsLn := tls.NewListener(rawLn, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+	})
 
 	var (
 		mu            sync.Mutex
@@ -112,7 +256,7 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 
 	checkAuth := func(r *http.Request) bool {
 		got := strings.ToUpper(strings.TrimSpace(r.Header.Get(roomTokenHeader)))
-		return subtle.ConstantTimeCompare([]byte(got), []byte(roomToken)) == 1
+		return subtle.ConstantTimeCompare([]byte(got), []byte(roomSecret)) == 1
 	}
 
 	mux := http.NewServeMux()
@@ -170,11 +314,26 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			http.Error(w, "trade already finalized", http.StatusConflict)
 			return
 		}
-		finCode, res, cerr := CompleteTrade(req.AcceptCode, opts.Profile, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
+
+		var (
+			finCode string
+			res     *TradeResult
+			cerr    error
+		)
+		if strings.TrimSpace(opts.ProfilePath) != "" {
+			var updatedProf *growth.Profile
+			finCode, res, updatedProf, cerr = CompleteTradeToProfile(req.AcceptCode, opts.ProfilePath, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
+			if cerr == nil && opts.Profile != nil && updatedProf != nil {
+				*opts.Profile = *updatedProf
+			}
+		} else {
+			finCode, res, cerr = CompleteTrade(req.AcceptCode, opts.Profile, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
+		}
 		if cerr != nil {
 			http.Error(w, cerr.Error(), http.StatusBadRequest)
 			return
 		}
+
 		completed = true
 		cachedAccHash = accDigest
 		cachedFinCode = finCode
@@ -193,13 +352,13 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 
 	errCh := make(chan error, 1)
 	go func() {
-		if serr := srv.Serve(ln); serr != nil && serr != http.ErrServerClosed {
+		if serr := srv.Serve(tlsLn); serr != nil && serr != http.ErrServerClosed {
 			errCh <- serr
 		}
 	}()
 
 	if opts.OnReady != nil {
-		opts.OnReady(connectAddr, roomToken, sess.TradeID)
+		opts.OnReady(connectAddr, pairingToken, sess.TradeID)
 	}
 
 	timeout := opts.Timeout
@@ -217,7 +376,7 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 
 	select {
 	case res := <-resultCh:
-		// Give the HTTP response a brief moment to flush cleanly before closing.
+		// Give the TLS HTTP response a brief moment to flush cleanly before closing.
 		time.Sleep(150 * time.Millisecond)
 		shutdown()
 		return res, nil
@@ -233,46 +392,65 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 	}
 }
 
-// JoinLANTrade connects to a peer's LAN direct trade room and executes the
-// full Ed25519 Commit-Reveal exchange in a single automated round-trip.
+// JoinLANTrade connects to a peer's TLS 1.3 LAN direct trade room, verifies the
+// peer's ephemeral TLS certificate fingerprint from RoomToken before transmitting
+// the room secret, refuses any HTTP redirects, and executes the full Ed25519
+// Commit-Reveal exchange with atomic profile persistence.
 func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error) {
-	if opts.Profile == nil || opts.Registry == nil || opts.Identity == nil {
+	if opts.Registry == nil || opts.Identity == nil {
 		return nil, fmt.Errorf("missing required LAN join dependencies")
 	}
+	initialProf := opts.Profile
+	if initialProf == nil && strings.TrimSpace(opts.ProfilePath) != "" {
+		loaded, err := growth.LoadProfile(opts.ProfilePath)
+		if err != nil {
+			return nil, fmt.Errorf("load joiner profile: %w", err)
+		}
+		initialProf = loaded
+	}
+	if initialProf == nil {
+		return nil, fmt.Errorf("missing required LAN join profile")
+	}
+
 	peerAddr := strings.TrimSpace(opts.PeerAddr)
 	if peerAddr == "" {
 		return nil, fmt.Errorf("peer address is required (e.g. 192.168.1.10:51234)")
 	}
-	baseURL := peerAddr
-	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		baseURL = "http://" + baseURL
+	if strings.HasPrefix(strings.ToLower(peerAddr), "http://") {
+		return nil, fmt.Errorf("plaintext http:// LAN trade rooms are not allowed; use TLS peer host:port")
 	}
-	baseURL = strings.TrimRight(baseURL, "/")
-	token := strings.ToUpper(strings.TrimSpace(opts.RoomToken))
-	if token == "" {
-		return nil, fmt.Errorf("room token (--code) is required")
+	baseURL := peerAddr
+	if !strings.HasPrefix(strings.ToLower(baseURL), "https://") {
+		baseURL = "https://" + baseURL
+	}
+	parsedBase, err := url.Parse(baseURL)
+	if err != nil || parsedBase.Host == "" || !strings.EqualFold(parsedBase.Scheme, "https") {
+		return nil, fmt.Errorf("invalid LAN peer address %q", peerAddr)
+	}
+	baseURL = strings.TrimRight(parsedBase.String(), "/")
+
+	roomSecret, expectedPin, err := parseLANPairingToken(opts.RoomToken)
+	if err != nil {
+		return nil, err
 	}
 
 	species := strings.TrimSpace(opts.Species)
 	if species == "" {
-		species = opts.Profile.ActiveSpecies
+		species = initialProf.ActiveSpecies
 	}
 	theme, ok := opts.Registry.Get(species)
 	if !ok {
 		return nil, fmt.Errorf("unknown species %q", species)
 	}
 
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
-	}
+	client := buildPinnedLANHTTPClient(opts.HTTPClient, expectedPin)
 
-	// 1. Fetch Alice's signed NXO1 offer code.
+	// 1. Fetch Alice's signed NXO1 offer code over pinned TLS 1.3.
 	reqOffer, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/offer", nil)
 	if err != nil {
 		return nil, err
 	}
-	reqOffer.Header.Set(roomTokenHeader, token)
+	reqOffer.Header.Set(roomTokenHeader, roomSecret)
 	respOffer, err := client.Do(reqOffer)
 	if err != nil {
 		return nil, fmt.Errorf("connect to LAN trade room %s: %w", peerAddr, err)
@@ -289,7 +467,7 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 
 	// 2. Verify Alice's offer & generate Bob's signed NXA1 accept code.
 	now := time.Now().UTC()
-	acceptCode, _, _, err := AcceptOffer(offerResp.OfferCode, opts.Profile, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
+	acceptCode, _, _, err := AcceptOffer(offerResp.OfferCode, initialProf, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +479,7 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 		return nil, err
 	}
 	reqAcc.Header.Set("Content-Type", "application/json")
-	reqAcc.Header.Set(roomTokenHeader, token)
+	reqAcc.Header.Set(roomTokenHeader, roomSecret)
 	respAcc, err := client.Do(reqAcc)
 	if err != nil {
 		return nil, fmt.Errorf("submit accept code to %s: %w", peerAddr, err)
@@ -316,7 +494,17 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 		return nil, fmt.Errorf("decode finalize response: %w", err)
 	}
 
-	// 4. Cryptographically verify SHA256(nonce_a) == commit_a and finish trade locally!
+	// 4. Cryptographically verify SHA256(nonce_a) == commit_a and finish trade atomically!
+	if strings.TrimSpace(opts.ProfilePath) != "" {
+		res, updatedProf, ferr := FinishTradeToProfile(accResp.FinalizeCode, opts.ProfilePath, opts.Registry, opts.PacksDir, opts.TradesDir, time.Now().UTC())
+		if ferr != nil {
+			return nil, ferr
+		}
+		if opts.Profile != nil && updatedProf != nil {
+			*opts.Profile = *updatedProf
+		}
+		return res, nil
+	}
 	return FinishTrade(accResp.FinalizeCode, opts.Profile, opts.Registry, opts.PacksDir, opts.TradesDir, time.Now().UTC())
 }
 

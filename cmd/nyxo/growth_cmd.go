@@ -571,69 +571,89 @@ func runLockCmd(args []string, stdout, stderr io.Writer) int {
 	if profileFile == growth.DefaultProfilePath() {
 		_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
 	}
-	prof, _ := growth.LoadProfile(profileFile)
 	reg, _ := loadRegistry(customDir)
-
-	target := strings.ToLower(strings.TrimSpace(speciesFlag))
-	if target == "" {
-		target = prof.ActiveSpecies
-	}
-	th, ok := reg.Get(target)
-	if !ok {
-		fmt.Fprintf(stderr, "error: %s\n", sprite.FormatUnknownThemeMessage(target, reg.Suggest(target, 3)))
-		return 1
-	}
-
-	if selectFlag {
-		prof.ActiveSpecies = th.Name
-		if cfg, err := config.Load(configFile); err == nil {
-			cfg.ActiveSpecies = th.Name
-			_ = config.SaveAtomic(configFile, cfg)
+	var (
+		updatedSP *growth.SpeciesProgress
+		isActive  bool
+		selected  string
+		exitCode  int
+	)
+	_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+		target := strings.ToLower(strings.TrimSpace(speciesFlag))
+		if target == "" {
+			target = prof.ActiveSpecies
 		}
-	}
-	sp := prof.EnsureSpecies(th.Name)
-
-	if strings.TrimSpace(lockFlag) != "" {
-		switch strings.ToLower(strings.TrimSpace(lockFlag)) {
-		case "on", "true", "1", "yes":
-			sp.Locked = true
-		case "off", "false", "0", "no":
-			sp.Locked = false
-		default:
-			fmt.Fprintf(stderr, "error: invalid --lock %q (expected on or off)\n", lockFlag)
-			return 2
+		th, ok := reg.Get(target)
+		if !ok {
+			fmt.Fprintf(stderr, "error: %s\n", sprite.FormatUnknownThemeMessage(target, reg.Suggest(target, 3)))
+			exitCode = 1
+			return false, nil
 		}
-	}
 
-	if strings.TrimSpace(stageFlag) != "" {
-		sf := strings.ToLower(strings.TrimSpace(stageFlag))
-		if sf == "auto" || sf == "0" {
-			sp.DisplayStageOverride = 0
-		} else {
-			n, err := strconv.Atoi(sf)
-			if err != nil || n < 1 || n > th.StageCount() {
-				fmt.Fprintf(stderr, "error: invalid --stage %q (expected 1..%d or auto)\n", stageFlag, th.StageCount())
-				return 2
+		if selectFlag {
+			prof.ActiveSpecies = th.Name
+			selected = th.Name
+		}
+		sp := prof.EnsureSpecies(th.Name)
+
+		if strings.TrimSpace(lockFlag) != "" {
+			switch strings.ToLower(strings.TrimSpace(lockFlag)) {
+			case "on", "true", "1", "yes":
+				sp.Locked = true
+			case "off", "false", "0", "no":
+				sp.Locked = false
+			default:
+				fmt.Fprintf(stderr, "error: invalid --lock %q (expected on or off)\n", lockFlag)
+				exitCode = 2
+				return false, nil
 			}
-			if !sp.HasUnlockedStage(n) {
-				minLv := 1
-				if st := th.StageFor(n); st != nil {
-					minLv = st.MinLevel
+		}
+
+		if strings.TrimSpace(stageFlag) != "" {
+			sf := strings.ToLower(strings.TrimSpace(stageFlag))
+			if sf == "auto" || sf == "0" {
+				sp.DisplayStageOverride = 0
+			} else {
+				n, err := strconv.Atoi(sf)
+				if err != nil || n < 1 || n > th.StageCount() {
+					fmt.Fprintf(stderr, "error: invalid --stage %q (expected 1..%d or auto)\n", stageFlag, th.StageCount())
+					exitCode = 2
+					return false, nil
 				}
-				fmt.Fprintf(stderr, "error: stage %d for %q is locked (requires Lv.%d; current Lv.%d)\n", n, th.Name, minLv, sp.Level)
-				return 1
+				if !sp.HasUnlockedStage(n) {
+					minLv := 1
+					if st := th.StageFor(n); st != nil {
+						minLv = st.MinLevel
+					}
+					fmt.Fprintf(stderr, "error: stage %d for %q is locked (requires Lv.%d; current Lv.%d)\n", n, th.Name, minLv, sp.Level)
+					exitCode = 1
+					return false, nil
+				}
+				sp.DisplayStageOverride = n
 			}
-			sp.DisplayStageOverride = n
 		}
-	}
 
-	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
+		cp := *sp
+		updatedSP = &cp
+		isActive = prof.ActiveSpecies == sp.Species
+		return true, nil
+	})
+	if err != nil {
 		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
 		return 1
 	}
+	if exitCode != 0 {
+		return exitCode
+	}
+	if selected != "" {
+		if cfg, cerr := config.Load(configFile); cerr == nil {
+			cfg.ActiveSpecies = selected
+			_ = config.SaveAtomic(configFile, cfg)
+		}
+	}
 
 	fmt.Fprintf(stdout, "Updated %s: Lv.%d, Stage %d (display=%d, lock=%v, active=%v)\n",
-		sp.Species, sp.Level, sp.Stage, sp.EffectiveDisplayStage(), sp.Locked, prof.ActiveSpecies == sp.Species)
+		updatedSP.Species, updatedSP.Level, updatedSP.Stage, updatedSP.EffectiveDisplayStage(), updatedSP.Locked, isActive)
 	return 0
 }
 
@@ -658,35 +678,44 @@ func runEvolveCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
-	prof, err := growth.LoadProfile(profileFile)
-	if err != nil {
-		fmt.Fprintf(stderr, "error loading profile: %v\n", err)
-		return 1
-	}
-
 	reg, _ := loadRegistry(customDir)
-	target := strings.TrimSpace(speciesFlag)
-	if target == "" {
-		target = prof.ActiveSpecies
-	}
-	th, ok := reg.Get(target)
-	if !ok {
-		fmt.Fprintf(stderr, "error: unknown species %q\n", target)
-		return 2
-	}
-
-	fromStage, toStage, stageName, err := growth.ConfirmEvolution(prof, th.Name, th, time.Now())
+	var (
+		fromStage int
+		toStage   int
+		stageName string
+		evolvedTh *sprite.Theme
+		exitCode  int
+	)
+	_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+		target := strings.TrimSpace(speciesFlag)
+		if target == "" {
+			target = prof.ActiveSpecies
+		}
+		th, ok := reg.Get(target)
+		if !ok {
+			fmt.Fprintf(stderr, "error: unknown species %q\n", target)
+			exitCode = 2
+			return false, nil
+		}
+		fsStage, tsStage, sName, cerr := growth.ConfirmEvolution(prof, th.Name, th, time.Now())
+		if cerr != nil {
+			fmt.Fprintf(stderr, "提示：%v\n", cerr)
+			exitCode = 1
+			return false, nil
+		}
+		fromStage, toStage, stageName, evolvedTh = fsStage, tsStage, sName, th
+		return true, nil
+	})
 	if err != nil {
-		fmt.Fprintf(stderr, "提示：%v\n", err)
+		fmt.Fprintf(stderr, "error loading/saving profile: %v\n", err)
 		return 1
 	}
-	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-		return 1
+	if exitCode != 0 {
+		return exitCode
 	}
 
 	fromName := fmt.Sprintf("Stage %d", fromStage)
-	if st := th.StageFor(fromStage); st != nil && st.Title != "" {
+	if st := evolvedTh.StageFor(fromStage); st != nil && st.Title != "" {
 		fromName = st.Title
 	}
 	fmt.Fprintf(stdout, "✨ 进化仪式完成！%s (Stage %d) ──▶ %s (Stage %d)\n", fromName, fromStage, stageName, toStage)
@@ -716,71 +745,81 @@ func runNicknameCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
-	prof, err := growth.LoadProfile(profileFile)
+	reg, _ := loadRegistry(customDir)
+	rest := fs.Args()
+
+	var (
+		dexTag      string
+		defaultName string
+		currentNick string
+		cleanNick   string
+		exitCode    int
+	)
+	_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+		target := strings.TrimSpace(speciesFlag)
+		if target == "" {
+			target = prof.ActiveSpecies
+		}
+		th, ok := reg.Get(target)
+		if !ok {
+			fmt.Fprintf(stderr, "error: unknown species %q\n", target)
+			exitCode = 2
+			return false, nil
+		}
+		sp := prof.EnsureSpecies(th.Name)
+		st := th.StageFor(sp.EffectiveDisplayStage())
+		defaultName = th.DisplayName
+		if st != nil {
+			dexTag = formatDexNum(st.DexNumber)
+			if st.Title != "" {
+				defaultName = st.Title
+			} else if st.Name != "" {
+				defaultName = st.Name
+			}
+		}
+		if clearFlag {
+			sp.Nickname = ""
+			return true, nil
+		}
+		if len(rest) == 0 {
+			currentNick = sp.Nickname
+			return false, nil
+		}
+		rawNick := strings.Join(rest, " ")
+		clean, serr := prof.SetNickname(th.Name, rawNick)
+		if serr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", serr)
+			exitCode = 2
+			return false, nil
+		}
+		cleanNick = clean
+		return true, nil
+	})
 	if err != nil {
-		fmt.Fprintf(stderr, "error loading profile: %v\n", err)
+		fmt.Fprintf(stderr, "error loading/saving profile: %v\n", err)
 		return 1
 	}
-
-	reg, _ := loadRegistry(customDir)
-	target := strings.TrimSpace(speciesFlag)
-	if target == "" {
-		target = prof.ActiveSpecies
+	if exitCode != 0 {
+		return exitCode
 	}
-	th, ok := reg.Get(target)
-	if !ok {
-		fmt.Fprintf(stderr, "error: unknown species %q\n", target)
-		return 2
-	}
-	sp := prof.EnsureSpecies(th.Name)
-	st := th.StageFor(sp.EffectiveDisplayStage())
-	dexTag := ""
-	defaultName := th.DisplayName
-	if st != nil {
-		dexTag = formatDexNum(st.DexNumber)
-		if st.Title != "" {
-			defaultName = st.Title
-		} else if st.Name != "" {
-			defaultName = st.Name
-		}
-	}
-
 	if clearFlag {
-		sp.Nickname = ""
-		if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-			fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-			return 1
-		}
 		fmt.Fprintf(stdout, "✓ 已恢复默认名称：%s %s\n", dexTag, defaultName)
 		return 0
 	}
-
-	rest := fs.Args()
 	if len(rest) == 0 {
 		current := defaultName + " (默认)"
-		if sp.Nickname != "" {
-			current = sp.Nickname + " (自定义昵称，默认：" + defaultName + ")"
+		if currentNick != "" {
+			current = currentNick + " (自定义昵称，默认：" + defaultName + ")"
 		}
 		fmt.Fprintf(stdout, "当前伙伴：%s %s\n", dexTag, current)
 		fmt.Fprintf(stdout, "规则：最多 6 个汉字或 12 个英文/数字（视觉宽度 ≤ %d），仅支持常用汉字、A-Z、0-9 及 - _ · 空格。\n", growth.MaxNicknameDisplayWidth)
 		fmt.Fprintf(stdout, "用法：nyxo nickname <新昵称>  |  nyxo nickname --clear\n")
 		return 0
 	}
-
-	rawNick := strings.Join(rest, " ")
-	clean, err := prof.SetNickname(th.Name, rawNick)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
-		return 2
-	}
-	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-		return 1
-	}
-	if clean == "" {
+	if cleanNick == "" {
 		fmt.Fprintf(stdout, "✓ 已恢复默认名称：%s %s\n", dexTag, defaultName)
 	} else {
-		fmt.Fprintf(stdout, "✓ 昵称已更新：%s %s  (已实时同步至 Nyxo.app)\n", dexTag, clean)
+		fmt.Fprintf(stdout, "✓ 昵称已更新：%s %s  (已实时同步至 Nyxo.app)\n", dexTag, cleanNick)
 	}
 	return 0
 }
@@ -809,37 +848,59 @@ func runPersonalityCmd(args []string, stdout, stderr io.Writer) int {
 	if profileFile == growth.DefaultProfilePath() {
 		_, _ = growth.MigrateLegacyProfileIfNeeded(profileFile)
 	}
-	prof, err := growth.LoadProfile(profileFile)
-	if err != nil {
-		fmt.Fprintf(stderr, "error loading profile: %v\n", err)
-		return 1
-	}
-
 	reg, _ := loadRegistry(customDir)
-	target := strings.TrimSpace(speciesFlag)
-	if target == "" {
-		target = prof.ActiveSpecies
-	}
-	th, ok := reg.Get(target)
-	if !ok {
-		fmt.Fprintf(stderr, "error: unknown species %q\n", target)
-		return 2
-	}
-	sp := prof.EnsureSpecies(th.Name)
-
 	rest := fs.Args()
 	if len(rest) > 0 && strings.EqualFold(rest[0], "set") {
 		rest = rest[1:]
 	}
+
+	var (
+		targetTh *sprite.Theme
+		curPers  growth.Personality
+		newPers  growth.Personality
+		exitCode int
+	)
+	_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
+		target := strings.TrimSpace(speciesFlag)
+		if target == "" {
+			target = prof.ActiveSpecies
+		}
+		th, ok := reg.Get(target)
+		if !ok {
+			fmt.Fprintf(stderr, "error: unknown species %q\n", target)
+			exitCode = 2
+			return false, nil
+		}
+		targetTh = th
+		sp := prof.EnsureSpecies(th.Name)
+		if len(rest) == 0 {
+			curPers = sp.EffectivePersonality()
+			return false, nil
+		}
+		_, pers, serr := growth.SetSpeciesPersonality(prof, th.Name, rest[0], time.Now())
+		if serr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", serr)
+			exitCode = 2
+			return false, nil
+		}
+		newPers = pers
+		return true, nil
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading/saving profile: %v\n", err)
+		return 1
+	}
+	if exitCode != 0 {
+		return exitCode
+	}
 	if len(rest) == 0 {
-		cur := sp.EffectivePersonality()
-		info := growth.PersonalityMetadata(string(cur))
-		fmt.Fprintf(stdout, "当前伙伴：%s (%s)\n", th.DisplayName, th.Name)
+		info := growth.PersonalityMetadata(string(curPers))
+		fmt.Fprintf(stdout, "当前伙伴：%s (%s)\n", targetTh.DisplayName, targetTh.Name)
 		fmt.Fprintf(stdout, "当前性格：%s %s / %s — %s\n\n", info.Icon, info.TitleZh, info.TitleEn, info.DescZh)
 		fmt.Fprintf(stdout, "全部性格一览：\n")
 		for _, p := range growth.AllPersonalities() {
 			mark := " "
-			if p.ID == cur {
+			if p.ID == curPers {
 				mark = "●"
 			}
 			fmt.Fprintf(stdout, "  %s %-8s %s %s / %-7s  %s\n", mark, p.ID, p.Icon, p.TitleZh, p.TitleEn, p.DescZh)
@@ -847,18 +908,8 @@ func runPersonalityCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "\n用法：nyxo personality <calm|driven|playful|feisty> [--species <slug>]\n")
 		return 0
 	}
-
-	_, pers, err := growth.SetSpeciesPersonality(prof, th.Name, rest[0], time.Now())
-	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
-		return 2
-	}
-	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-		return 1
-	}
-	info := growth.PersonalityMetadata(string(pers))
-	fmt.Fprintf(stdout, "✓ 性格已切换：%s → %s %s / %s  (已实时同步至 Nyxo.app)\n", th.DisplayName, info.Icon, info.TitleZh, info.TitleEn)
+	info := growth.PersonalityMetadata(string(newPers))
+	fmt.Fprintf(stdout, "✓ 性格已切换：%s → %s %s / %s  (已实时同步至 Nyxo.app)\n", targetTh.DisplayName, info.Icon, info.TitleZh, info.TitleEn)
 	return 0
 }
 

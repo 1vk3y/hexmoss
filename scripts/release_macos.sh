@@ -73,12 +73,12 @@ submit_notary() {
   fi
 }
 
-echo "==> [1/6] Building Universal2 Go CLI (arm64 + amd64) for ${VERSION}..."
+echo "==> [1/6] Building Universal2 Go CLI (arm64 + amd64, Security.framework Keychain) for ${VERSION}..."
 (
   cd "$REPO_ROOT"
   go version
-  GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/nyxo-arm64" ./cmd/nyxo
-  GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/nyxo-amd64" ./cmd/nyxo
+  GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 CC="/usr/bin/clang -arch arm64 -mmacosx-version-min=13.0" go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/nyxo-arm64" ./cmd/nyxo
+  GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 CC="/usr/bin/clang -arch x86_64 -mmacosx-version-min=13.0" go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/nyxo-amd64" ./cmd/nyxo
 )
 lipo -create -output "$STAGE_DIR/nyxo" "$STAGE_DIR/nyxo-arm64" "$STAGE_DIR/nyxo-amd64"
 chmod +x "$STAGE_DIR/nyxo"

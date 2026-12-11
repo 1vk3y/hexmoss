@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -476,5 +477,23 @@ func TestTerminalContextHelpersAndPerSessionMirroring(t *testing.T) {
 	}
 	if got.TerminalSessionID != ev.TerminalSessionID || got.TerminalTTY != "/dev/ttys011" || got.HostPID != 59700 {
 		t.Fatalf("unexpected mirrored session event: %+v", got)
+	}
+}
+
+func TestEventSanitizeClampsHostPIDBounds(t *testing.T) {
+	evNeg := Event{HostPID: -42}
+	evNeg.Sanitize()
+	if evNeg.HostPID != 0 {
+		t.Fatalf("expected negative HostPID zeroed, got %d", evNeg.HostPID)
+	}
+	evOverflow := Event{HostPID: math.MaxInt32 + 100}
+	evOverflow.Sanitize()
+	if evOverflow.HostPID != 0 {
+		t.Fatalf("expected >MaxInt32 HostPID zeroed, got %d", evOverflow.HostPID)
+	}
+	evOK := Event{HostPID: 12345}
+	evOK.Sanitize()
+	if evOK.HostPID != 12345 {
+		t.Fatalf("expected valid HostPID preserved, got %d", evOK.HostPID)
 	}
 }

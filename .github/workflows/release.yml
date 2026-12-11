@@ -7,19 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Dry-run version tag (e.g. v0.8.0); workflow_dispatch builds test artifacts only"
+        description: "Dry-run version label (e.g. v0.8.0); workflow_dispatch runs unsigned read-only dry-run ONLY"
         required: true
-      skip_notarize:
-        description: "Skip Apple Developer ID signing & notarization (dry run only)"
-        type: boolean
-        default: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release-macos:
+  dry-run:
+    name: Unsigned Universal2 Dry-Run (No Production Secrets)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,19 +29,87 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Validate dry-run version label
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid version format: $INPUT_VERSION (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          echo "tag=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "clean=${INPUT_VERSION#v}" >> "$GITHUB_OUTPUT"
+
       - name: Run full Go tests & vet
         run: |
           CGO_ENABLED=0 go vet ./...
           CGO_ENABLED=0 go test -count=1 ./...
 
-      - name: Resolve and validate release mode & version
+      - name: Build unsigned Universal2 dry-run artifacts
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          chmod +x ./scripts/release_macos.sh
+          ./scripts/release_macos.sh --version "$RELEASE_TAG" --skip-sign --skip-notarize
+
+      - name: Validate SHA-256 & render Homebrew Formula/Cask
+        env:
+          CLEAN_VER: ${{ steps.ver.outputs.clean }}
+        run: |
+          set -euo pipefail
+          CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
+          DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
+          CLI_SHA="$(awk -v f="$CLI_TAR" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          DMG_SHA="$(awk -v f="$DMG_FILE" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          if [[ ! "$CLI_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: missing or malformed CLI SHA-256 for ${CLI_TAR}: '${CLI_SHA}'" >&2
+            exit 1
+          fi
+          if [[ ! "$DMG_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: missing or malformed DMG SHA-256 for ${DMG_FILE}: '${DMG_SHA}'" >&2
+            exit 1
+          fi
+          mkdir -p dist/homebrew/Formula dist/homebrew/Casks
+          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${CLI_SHA}/g" packaging/homebrew/nyxo.rb > dist/homebrew/Formula/nyxo.rb
+          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${DMG_SHA}/g" packaging/homebrew/nyxo-app.rb > dist/homebrew/Casks/nyxo-app.rb
+          ruby -c dist/homebrew/Formula/nyxo.rb
+          ruby -c dist/homebrew/Casks/nyxo-app.rb
+
+      - name: Upload dry-run artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nyxo-dryrun-${{ steps.ver.outputs.clean }}
+          path: |
+            dist/nyxo_${{ steps.ver.outputs.clean }}_darwin_universal.tar.gz
+            dist/Nyxo-${{ steps.ver.outputs.clean }}-universal.dmg
+            dist/SHA256SUMS.txt
+            dist/homebrew/
+
+  release:
+    name: Signed & Notarized Tag Release + Homebrew Tap
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Validate release tag, credentials & existing assets
         id: ver
         env:
-          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           FULL_REF: ${{ github.ref }}
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          INPUT_SKIP_NOTARIZE: ${{ github.event.inputs.skip_notarize }}
+          GH_TOKEN: ${{ github.token }}
           P12_B64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
           P12_PASS: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
           DEV_ID: ${{ secrets.APPLE_DEVELOPER_ID_NAME }}
@@ -51,46 +119,63 @@ jobs:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
-          IS_FORMAL="false"
-          if [ "$EVENT_NAME" = "push" ] && [[ "$FULL_REF" == refs/tags/v* ]]; then
-            IS_FORMAL="true"
-            TAG="$REF_NAME"
-          else
-            TAG="$INPUT_VERSION"
-          fi
-
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "ERROR: invalid version tag format: $TAG" >&2
+          if [[ "$FULL_REF" != "refs/tags/${REF_NAME}" ]]; then
+            echo "ERROR: formal release job only runs on pushed version tags (got ${FULL_REF})" >&2
             exit 1
           fi
-
-          if [ "$IS_FORMAL" = "true" ]; then
-            if [ "$TAG" != "$REF_NAME" ]; then
-              echo "ERROR: formal tag mismatch ($TAG != $REF_NAME)" >&2
+          if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid version tag format: ${REF_NAME} (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          for req in P12_B64 P12_PASS DEV_ID NOTARY_P8_B64 NOTARY_KEY_ID NOTARY_ISSUER TAP_TOKEN; do
+            if [ -z "${!req:-}" ]; then
+              echo "ERROR: formal tag release requires secret corresponding to ${req}" >&2
               exit 1
             fi
-            for req in P12_B64 P12_PASS DEV_ID NOTARY_P8_B64 NOTARY_KEY_ID NOTARY_ISSUER TAP_TOKEN; do
-              if [ -z "${!req:-}" ]; then
-                echo "ERROR: formal tag release requires secret corresponding to $req" >&2
-                exit 1
-              fi
-            done
-            SKIP_SIGN_FLAG="false"
-          else
-            if [ "$INPUT_SKIP_NOTARIZE" = "true" ] || [ -z "$DEV_ID" ] || [ -z "$P12_B64" ]; then
-              SKIP_SIGN_FLAG="true"
+          done
+
+          CLEAN_VER="${REF_NAME#v}"
+          CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
+          DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
+          REUSE_EXISTING="false"
+
+          # Same-tag rerun protection: if this tag already has published assets on
+          # GitHub Releases, NEVER overwrite them with freshly rebuilt artifacts
+          # (whose timestamps/hashes would diverge from published binaries). Instead,
+          # download and verify the published assets and only retry Homebrew tap sync!
+          if gh release view "$REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/existing-assets.txt" 2>/dev/null; then
+            if grep -Fxq "$CLI_TAR" "$RUNNER_TEMP/existing-assets.txt" && \
+               grep -Fxq "$DMG_FILE" "$RUNNER_TEMP/existing-assets.txt" && \
+               grep -Fxq "SHA256SUMS.txt" "$RUNNER_TEMP/existing-assets.txt"; then
+              REUSE_EXISTING="true"
+              mkdir -p dist
+              gh release download "$REF_NAME" \
+                --pattern "$CLI_TAR" \
+                --pattern "$DMG_FILE" \
+                --pattern "SHA256SUMS.txt" \
+                --dir dist --clobber
+              (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+              echo "Reusing verified already-published release assets for ${REF_NAME} (tap sync retry mode)."
             else
-              SKIP_SIGN_FLAG="false"
+              echo "ERROR: GitHub Release ${REF_NAME} exists with incomplete assets; refuse to silently mutate live release." >&2
+              cat "$RUNNER_TEMP/existing-assets.txt" >&2
+              exit 1
             fi
           fi
 
-          echo "is_formal=${IS_FORMAL}" >> "$GITHUB_OUTPUT"
-          echo "skip_sign=${SKIP_SIGN_FLAG}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "clean=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "tag=${REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "clean=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "reuse_existing=${REUSE_EXISTING}" >> "$GITHUB_OUTPUT"
+
+      - name: Run full Go tests & vet
+        if: steps.ver.outputs.reuse_existing != 'true'
+        run: |
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 go test -count=1 ./...
+          CC=/usr/bin/clang go test -race ./...
 
       - name: Import Apple Developer ID certificate
-        if: steps.ver.outputs.skip_sign == 'false'
+        if: steps.ver.outputs.reuse_existing != 'true'
         env:
           P12_B64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
           P12_PASS: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
@@ -113,71 +198,68 @@ jobs:
           chmod 600 "$RUNNER_TEMP/notary_key.p8"
           echo "APPLE_NOTARY_KEY_PATH=$RUNNER_TEMP/notary_key.p8" >> "$GITHUB_ENV"
 
-      - name: Build Universal2 CLI tarball & macOS DMG
+      - name: Build, sign & notarize Universal2 CLI tarball & macOS DMG
+        if: steps.ver.outputs.reuse_existing != 'true'
         env:
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
-          IS_FORMAL: ${{ steps.ver.outputs.is_formal }}
-          SKIP_SIGN_FLAG: ${{ steps.ver.outputs.skip_sign }}
           DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID_NAME }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: |
           set -euo pipefail
-          FLAGS=(--version "$RELEASE_TAG")
-          if [ "$IS_FORMAL" = "true" ]; then
-            FLAGS+=(--require-clean-vcs)
-          fi
-          if [ "$SKIP_SIGN_FLAG" = "true" ]; then
-            FLAGS+=(--skip-sign --skip-notarize)
-          fi
           chmod +x ./scripts/release_macos.sh
-          ./scripts/release_macos.sh "${FLAGS[@]}"
+          ./scripts/release_macos.sh --version "$RELEASE_TAG" --require-clean-vcs
 
-      - name: Render Homebrew Formula & Cask with exact SHA-256
+      - name: Validate SHA-256 & render Homebrew Formula/Cask
+        id: sums
         env:
           CLEAN_VER: ${{ steps.ver.outputs.clean }}
         run: |
           set -euo pipefail
-          CLI_SHA="$(awk '/darwin_universal\.tar\.gz/{print $1}' dist/SHA256SUMS.txt)"
-          DMG_SHA="$(awk '/universal\.dmg/{print $1}' dist/SHA256SUMS.txt)"
-          test -n "$CLI_SHA" && test -n "$DMG_SHA"
+          CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
+          DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
+          CLI_SHA="$(awk -v f="$CLI_TAR" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          DMG_SHA="$(awk -v f="$DMG_FILE" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          if [[ ! "$CLI_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: missing or malformed CLI SHA-256 for ${CLI_TAR}: '${CLI_SHA}'" >&2
+            exit 1
+          fi
+          if [[ ! "$DMG_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: missing or malformed DMG SHA-256 for ${DMG_FILE}: '${DMG_SHA}'" >&2
+            exit 1
+          fi
           mkdir -p dist/homebrew/Formula dist/homebrew/Casks
           sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${CLI_SHA}/g" packaging/homebrew/nyxo.rb > dist/homebrew/Formula/nyxo.rb
           sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${DMG_SHA}/g" packaging/homebrew/nyxo-app.rb > dist/homebrew/Casks/nyxo-app.rb
           ruby -c dist/homebrew/Formula/nyxo.rb
           ruby -c dist/homebrew/Casks/nyxo-app.rb
+          echo "cli_sha=${CLI_SHA}" >> "$GITHUB_OUTPUT"
+          echo "dmg_sha=${DMG_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload dry-run artifacts (workflow_dispatch only)
-        if: steps.ver.outputs.is_formal != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: nyxo-dryrun-${{ steps.ver.outputs.clean }}
-          path: |
-            dist/nyxo_${{ steps.ver.outputs.clean }}_darwin_universal.tar.gz
-            dist/Nyxo-${{ steps.ver.outputs.clean }}-universal.dmg
-            dist/SHA256SUMS.txt
-            dist/homebrew/
-
-      - name: Publish GitHub Release (formal signed tags only)
-        if: steps.ver.outputs.is_formal == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            dist/nyxo_${{ steps.ver.outputs.clean }}_darwin_universal.tar.gz
-            dist/Nyxo-${{ steps.ver.outputs.clean }}-universal.dmg
-            dist/SHA256SUMS.txt
-
-      - name: Push & verify updated Formula & Cask in 1vk3y/homebrew-nyxo
-        if: steps.ver.outputs.is_formal == 'true'
+      - name: Publish GitHub Release (first publish for tag only)
+        if: steps.ver.outputs.reuse_existing != 'true'
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
           CLEAN_VER: ${{ steps.ver.outputs.clean }}
         run: |
           set -euo pipefail
-          CLI_SHA="$(awk '/darwin_universal\.tar\.gz/{print $1}' dist/SHA256SUMS.txt)"
-          DMG_SHA="$(awk '/universal\.dmg/{print $1}' dist/SHA256SUMS.txt)"
+          gh release create "$RELEASE_TAG" \
+            "dist/nyxo_${CLEAN_VER}_darwin_universal.tar.gz" \
+            "dist/Nyxo-${CLEAN_VER}-universal.dmg" \
+            "dist/SHA256SUMS.txt" \
+            --title "$RELEASE_TAG" \
+            --generate-notes
+
+      - name: Push & verify updated Formula & Cask in 1vk3y/homebrew-nyxo
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          CLEAN_VER: ${{ steps.ver.outputs.clean }}
+          CLI_SHA: ${{ steps.sums.outputs.cli_sha }}
+          DMG_SHA: ${{ steps.sums.outputs.dmg_sha }}
+        run: |
+          set -euo pipefail
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/1vk3y/homebrew-nyxo.git" "$RUNNER_TEMP/homebrew-nyxo"
           mkdir -p "$RUNNER_TEMP/homebrew-nyxo/Formula" "$RUNNER_TEMP/homebrew-nyxo/Casks"
           cp dist/homebrew/Formula/nyxo.rb "$RUNNER_TEMP/homebrew-nyxo/Formula/nyxo.rb"
@@ -187,8 +269,8 @@ jobs:
           git config user.email "release@nyxo.dev"
           git add Formula/nyxo.rb Casks/nyxo-app.rb
           git diff --cached --quiet || (git commit -m "chore: release nyxo ${RELEASE_TAG}" && git push origin main)
-          grep -q "version \"${CLEAN_VER}\"" Formula/nyxo.rb
-          grep -q "sha256 \"${CLI_SHA}\"" Formula/nyxo.rb
-          grep -q "version \"${CLEAN_VER}\"" Casks/nyxo-app.rb
-          grep -q "sha256 \"${DMG_SHA}\"" Casks/nyxo-app.rb
-          echo "Verified 1vk3y/homebrew-nyxo points to ${RELEASE_TAG}."
+          grep -Fq "version \"${CLEAN_VER}\"" Formula/nyxo.rb
+          grep -Fq "sha256 \"${CLI_SHA}\"" Formula/nyxo.rb
+          grep -Fq "version \"${CLEAN_VER}\"" Casks/nyxo-app.rb
+          grep -Fq "sha256 \"${DMG_SHA}\"" Casks/nyxo-app.rb
+          echo "Verified 1vk3y/homebrew-nyxo points to ${RELEASE_TAG} (CLI=${CLI_SHA}, DMG=${DMG_SHA})."

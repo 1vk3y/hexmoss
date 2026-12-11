@@ -312,7 +312,7 @@ func callGuardMultimodalJSONSingle(
 ) (string, error) {
 	prov := cfg.EffectiveImageProvider()
 	baseURL := cfg.EffectiveImageBaseURL()
-	customBase := strings.TrimSpace(cfg.ImageBaseURL) != "" || (cfg.ImageProvider == "" && strings.TrimSpace(cfg.BaseURL) != "")
+	customBase := cfg.HasCustomImageBaseURL()
 
 	switch prov {
 	case ProviderGemini:

@@ -250,11 +250,6 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, err := growth.LoadProfile(profileFile)
-	if err != nil {
-		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
-		return 1
-	}
 	reg, _ := loadRegistry(customDir)
 	id, _, err := resolveTradeIdentityAndHandle("")
 	if err != nil {
@@ -262,18 +257,12 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	finCode, res, err := trade.CompleteTradeStaged(fs.Arg(0), prof, reg, packsDir, id, tradesDir, time.Now().UTC())
+	finCode, res, prof, err := trade.CompleteTradeToProfile(fs.Arg(0), profileFile, reg, packsDir, id, tradesDir, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if err := persistCompletedTrade(profileFile, prof, res); err != nil {
-		fmt.Fprintf(stderr, "error saving profile (trade session left recoverable for retry): %v\n", err)
-		return 1
-	}
-	if err := trade.CommitTradeSession(tradesDir, res.TradeID); err != nil {
-		fmt.Fprintf(stderr, "warning: trade saved to profile, failed to mark session completed: %v\n", err)
-	}
+	syncActiveSpeciesConfigAfterTrade(profileFile, res)
 
 	printTradeOutcomeCard(stdout, reg, prof, res, "交换完成 / Trade Completed (Step 3/3)")
 	r := newUIRenderer(stdout)
@@ -308,25 +297,14 @@ func runTradeFinishCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, err := growth.LoadProfile(profileFile)
-	if err != nil {
-		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
-		return 1
-	}
 	reg, _ := loadRegistry(customDir)
 
-	res, err := trade.FinishTradeStaged(fs.Arg(0), prof, reg, packsDir, tradesDir, time.Now().UTC())
+	res, prof, err := trade.FinishTradeToProfile(fs.Arg(0), profileFile, reg, packsDir, tradesDir, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if err := persistCompletedTrade(profileFile, prof, res); err != nil {
-		fmt.Fprintf(stderr, "error saving profile (trade session left recoverable for retry): %v\n", err)
-		return 1
-	}
-	if err := trade.CommitTradeSession(tradesDir, res.TradeID); err != nil {
-		fmt.Fprintf(stderr, "warning: trade saved to profile, failed to mark session completed: %v\n", err)
-	}
+	syncActiveSpeciesConfigAfterTrade(profileFile, res)
 
 	printTradeOutcomeCard(stdout, reg, prof, res, "验签成功 · 通信收货完成 / Trade Finalized")
 	return 0
@@ -391,15 +369,16 @@ func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 
 	r := newUIRenderer(stdout)
 	res, err := trade.HostLANTrade(ctx, trade.LANHostOptions{
-		ListenAddr: fmt.Sprintf(":%d", port),
-		Profile:    prof,
-		Registry:   reg,
-		Species:    species,
-		Identity:   id,
-		Handle:     resolvedHandle,
-		PacksDir:   packsDir,
-		TradesDir:  tradesDir,
-		Timeout:    timeout,
+		ListenAddr:  fmt.Sprintf(":%d", port),
+		Profile:     prof,
+		ProfilePath: profileFile,
+		Registry:    reg,
+		Species:     species,
+		Identity:    id,
+		Handle:      resolvedHandle,
+		PacksDir:    packsDir,
+		TradesDir:   tradesDir,
+		Timeout:     timeout,
 		OnReady: func(connectAddr, roomToken, tradeID string) {
 			fmt.Fprintln(stdout, renderBrandHeader(r, "局域网直连交换房间 / LAN Direct Trade Room"))
 			fmt.Fprintln(stdout)
@@ -408,17 +387,14 @@ func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  等待对方加入命令  :\n\n    %s\n\n",
 				r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).
 					Render(fmt.Sprintf("nyxo trade join %s --code %s", connectAddr, roomToken)))
-			fmt.Fprintln(stdout, "  等待连接中（按 Ctrl+C 取消）...")
+			fmt.Fprintln(stdout, "  等待连接中（TLS 1.3 加密 · 证书指纹绑定，按 Ctrl+C 取消）...")
 		},
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if err := persistCompletedTrade(profileFile, prof, res); err != nil {
-		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-		return 1
-	}
+	syncActiveSpeciesConfigAfterTrade(profileFile, res)
 	printTradeOutcomeCard(stdout, reg, prof, res, "局域网直连交换成功 / LAN Trade Completed")
 	return 0
 }
@@ -469,24 +445,22 @@ func runTradeJoinCmd(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	res, err := trade.JoinLANTrade(ctx, trade.LANJoinOptions{
-		PeerAddr:  fs.Arg(0),
-		RoomToken: roomCode,
-		Profile:   prof,
-		Registry:  reg,
-		Species:   species,
-		Identity:  id,
-		Handle:    resolvedHandle,
-		PacksDir:  packsDir,
-		TradesDir: tradesDir,
+		PeerAddr:    fs.Arg(0),
+		RoomToken:   roomCode,
+		Profile:     prof,
+		ProfilePath: profileFile,
+		Registry:    reg,
+		Species:     species,
+		Identity:    id,
+		Handle:      resolvedHandle,
+		PacksDir:    packsDir,
+		TradesDir:   tradesDir,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if err := persistCompletedTrade(profileFile, prof, res); err != nil {
-		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-		return 1
-	}
+	syncActiveSpeciesConfigAfterTrade(profileFile, res)
 	printTradeOutcomeCard(stdout, reg, prof, res, "局域网直连交换成功 / LAN Trade Completed")
 	return 0
 }
@@ -531,35 +505,42 @@ func runTradeDemoCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	res, err := trade.RunDemoTrade(prof, reg, species, peerSpecies, forceChroma, id, resolvedHandle, apply, packsDir, tradesDir, time.Now().UTC())
+	if apply {
+		var res *trade.TradeResult
+		prof, err = growth.UpdateProfileAtomic(profileFile, func(p *growth.Profile) (bool, error) {
+			r, derr := trade.RunDemoTrade(p, reg, species, peerSpecies, forceChroma, id, resolvedHandle, true, packsDir, tradesDir, time.Now().UTC())
+			if derr != nil {
+				return false, derr
+			}
+			res = r
+			return true, nil
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		syncActiveSpeciesConfigAfterTrade(profileFile, res)
+		printTradeOutcomeCard(stdout, reg, prof, res, "量子实验室通信交换已生效 / Live Demo Trade Applied")
+		return 0
+	}
+
+	res, err := trade.RunDemoTrade(prof, reg, species, peerSpecies, forceChroma, id, resolvedHandle, false, packsDir, tradesDir, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if apply {
-		if err := persistCompletedTrade(profileFile, prof, res); err != nil {
-			fmt.Fprintf(stderr, "error saving profile: %v\n", err)
-			return 1
-		}
-		printTradeOutcomeCard(stdout, reg, prof, res, "量子实验室通信交换已生效 / Live Demo Trade Applied")
-	} else {
-		printTradeOutcomeCard(stdout, reg, prof, res, "量子实验室 Commit-Reveal 演练（仅预览，未修改存档）")
-		fmt.Fprintln(stdout, "  提示：追加 `--apply` 可实际写入存档并触发桌面 Nyxo.app 通信光球演出；追加 `--chroma` 可预览棱彩配色。")
-	}
+	printTradeOutcomeCard(stdout, reg, prof, res, "量子实验室 Commit-Reveal 演练（仅预览，未修改存档）")
+	fmt.Fprintln(stdout, "  提示：追加 `--apply` 可实际写入存档并触发桌面 Nyxo.app 通信光球演出；追加 `--chroma` 可预览棱彩配色。")
 	return 0
 }
 
-func persistCompletedTrade(profileFile string, prof *growth.Profile, res *trade.TradeResult) error {
-	if err := growth.SaveProfileAtomic(profileFile, prof); err != nil {
-		return err
-	}
+func syncActiveSpeciesConfigAfterTrade(profileFile string, res *trade.TradeResult) {
 	if res != nil && res.ReceivedSpecies != "" && profileFile == growth.DefaultProfilePath() {
 		cfgPath := config.DefaultConfigPath()
 		cfg, _ := config.Load(cfgPath)
 		cfg.ActiveSpecies = res.ReceivedSpecies
 		_ = config.SaveAtomic(cfgPath, cfg)
 	}
-	return nil
 }
 
 func printTradeOutcomeCard(w io.Writer, reg *sprite.Registry, prof *growth.Profile, res *trade.TradeResult, header string) {

@@ -1,6 +1,7 @@
 package growth
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -220,5 +221,23 @@ func TestDualFactorMysteryEggIncubationAndHatch(t *testing.T) {
 	}
 	if p.LastHatch == nil || p.LastHatch.Species != "sylva" {
 		t.Fatalf("expected LastHatch recorded: %+v", p.LastHatch)
+	}
+}
+
+func TestUpdateProfileAtomicPreservesCorruptFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile.json")
+	corrupt := []byte("{not valid json!!!")
+	if err := os.WriteFile(path, corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateProfileAtomic(path, func(p *Profile) (bool, error) {
+		p.ActiveSpecies = "pyro"
+		return true, nil
+	}); err == nil {
+		t.Fatalf("expected UpdateProfileAtomic to abort on corrupt existing profile")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(corrupt) {
+		t.Fatalf("corrupt profile was overwritten! got=%q err=%v", string(got), err)
 	}
 }

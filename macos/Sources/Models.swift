@@ -436,8 +436,11 @@ struct StateEvent: Decodable, Equatable {
     }
 
     var isHostAlive: Bool {
-        if let pid = hostPID, pid > 1 {
-            if kill(pid_t(pid), 0) == 0 {
+        if let pid = hostPID, pid != 0 {
+            guard let safePID = pid_t(exactly: pid), safePID > 1 else {
+                return false
+            }
+            if kill(safePID, 0) == 0 {
                 return true
             }
             return errno == EPERM
@@ -934,6 +937,7 @@ struct CreatorMetaSpec: Decodable {
 
 struct ThemeSpec: Decodable {
     let name: String
+    let localAlias: String?
     let displayName: String?
     let description: String?
     let kind: String?
@@ -954,6 +958,7 @@ struct ThemeSpec: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case name, displayName, description, kind, starter, dexNumber, element, locomotion, rarity
+        case localAlias = "local_alias"
         case dlcPack = "dlc_pack"
         case genomeHash = "genome_hash"
         case creator, renderMode, width, height, palette, states, evolutions
@@ -1284,8 +1289,14 @@ struct CompiledTheme {
         let baseLoc = spec.locomotion.flatMap { LocomotionKind(rawValue: $0.lowercased()) } ?? .walker
         let resolvedDLC = dlcPackOverride ?? spec.dlcPack?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalizedDLC = (resolvedDLC?.isEmpty == true) ? nil : resolvedDLC
+        let resolvedName: String = {
+            if let alias = spec.localAlias?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !alias.isEmpty {
+                return alias
+            }
+            return spec.name.lowercased()
+        }()
         return CompiledTheme(
-            name: spec.name.lowercased(),
+            name: resolvedName,
             displayName: display,
             kind: (spec.kind ?? "species").lowercased(),
             isStarter: spec.starter ?? false,

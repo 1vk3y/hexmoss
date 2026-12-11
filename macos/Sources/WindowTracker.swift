@@ -74,17 +74,40 @@ private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5
     }
     try? inPipe.fileHandleForWriting.close()
 
-    var outData = Data()
-    var errData = Data()
+    final class PipeCaptureBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var outData = Data()
+        private var errData = Data()
+
+        func setOut(_ data: Data) {
+            lock.lock()
+            outData = data
+            lock.unlock()
+        }
+
+        func setErr(_ data: Data) {
+            lock.lock()
+            errData = data
+            lock.unlock()
+        }
+
+        func snapshot() -> (Data, Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (outData, errData)
+        }
+    }
+
+    let box = PipeCaptureBox()
     let readGroup = DispatchGroup()
     readGroup.enter()
     DispatchQueue.global(qos: .utility).async {
-        outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        box.setOut(outPipe.fileHandleForReading.readDataToEndOfFile())
         readGroup.leave()
     }
     readGroup.enter()
     DispatchQueue.global(qos: .utility).async {
-        errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        box.setErr(errPipe.fileHandleForReading.readDataToEndOfFile())
         readGroup.leave()
     }
 
@@ -94,11 +117,19 @@ private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5
             proc.terminate()
         }
         _ = doneSem.wait(timeout: .now() + 0.5)
+        try? outPipe.fileHandleForReading.close()
+        try? errPipe.fileHandleForReading.close()
         _ = readGroup.wait(timeout: .now() + 0.3)
         return (nil, "osascript timeout", -1, true)
     }
 
-    _ = readGroup.wait(timeout: .now() + 1.0)
+    let pipeWait = readGroup.wait(timeout: .now() + 1.0)
+    guard pipeWait == .success else {
+        try? outPipe.fileHandleForReading.close()
+        try? errPipe.fileHandleForReading.close()
+        return (nil, "osascript pipe read timeout", -1, true)
+    }
+    let (outData, errData) = box.snapshot()
     let outStr = String(data: outData, encoding: .utf8)
     let errStr = String(data: errData, encoding: .utf8) ?? ""
     return (outStr, errStr, proc.terminationStatus, false)

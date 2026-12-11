@@ -97,11 +97,11 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 		if strings.EqualFold(strings.TrimSpace(pos[1]), "active_species") && configFile == config.DefaultConfigPath() {
 			profPath := growth.DefaultProfilePath()
 			_, _ = growth.MigrateLegacyProfileIfNeeded(profPath)
-			if prof, err := growth.LoadProfile(profPath); err == nil && prof != nil {
+			_, _ = growth.UpdateProfileAtomic(profPath, func(prof *growth.Profile) (bool, error) {
 				prof.ActiveSpecies = cfg.ActiveSpecies
 				prof.EnsureSpecies(cfg.ActiveSpecies)
-				_ = growth.SaveProfileAtomic(profPath, prof)
-			}
+				return true, nil
+			})
 		}
 		val, _ := cfg.Get(pos[1])
 		r := newUIRenderer(stdout)

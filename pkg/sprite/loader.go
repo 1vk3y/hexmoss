@@ -80,13 +80,20 @@ func LoadThemeBytes(data []byte, sourcePath string) (*Theme, error) {
 }
 
 // LoadThemeFile reads and validates a single custom theme JSON file on disk.
+// Rejects symlinks and non-regular files (e.g. FIFOs/devices) before opening.
 func LoadThemeFile(path string) (*Theme, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, fmt.Errorf("stat theme file: %w", err)
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("symlinks are not allowed for theme file: %s", path)
+	}
 	if info.IsDir() {
 		return nil, fmt.Errorf("path is a directory, not a theme JSON file")
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("theme file must be a regular file (rejected special file: %s)", path)
 	}
 	if info.Size() > MaxThemeFileBytes {
 		return nil, fmt.Errorf("theme file exceeds maximum size of %d bytes (%d bytes)", MaxThemeFileBytes, info.Size())
@@ -97,6 +104,14 @@ func LoadThemeFile(path string) (*Theme, error) {
 		return nil, fmt.Errorf("open theme file: %w", err)
 	}
 	defer f.Close()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("fstat theme file: %w", err)
+	}
+	if !finfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("theme file must be a regular file: %s", path)
+	}
 
 	// Read at most MaxThemeFileBytes+1 bytes to defend against files growing mid-read.
 	data, err := io.ReadAll(io.LimitReader(f, MaxThemeFileBytes+1))
@@ -160,10 +175,11 @@ func LoadCustomThemesFromDirs(dirs []string) LoadResult {
 				})
 				continue
 			}
-			if _, exists := byName[theme.Name]; !exists {
-				order = append(order, theme.Name)
+			key := theme.EffectiveSlug()
+			if _, exists := byName[key]; !exists {
+				order = append(order, key)
 			}
-			byName[theme.Name] = theme
+			byName[key] = theme
 		}
 	}
 

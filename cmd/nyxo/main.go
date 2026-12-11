@@ -340,18 +340,17 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 
-	// Best-effort growth XP & achievement settlement (never fails upstream CLI hooks).
+	// Best-effort serialized growth XP & achievement settlement (never fails upstream CLI hooks).
 	profilePath := growth.ProfilePathForState(stateFile)
 	if profilePath == growth.DefaultProfilePath() {
 		_, _ = growth.MigrateLegacyProfileIfNeeded(profilePath)
 	}
-	if prof, pErr := growth.LoadProfile(profilePath); pErr == nil && prof != nil {
-		reg, _ := loadRegistry("")
+	reg, _ := loadRegistry("")
+	_, _ = growth.UpdateProfileAtomic(profilePath, func(prof *growth.Profile) (bool, error) {
 		activeTheme, _ := reg.Get(prof.ActiveSpecies)
-		if outcome := growth.RecordEvent(prof, ev, activeTheme, now); outcome.ProfileChanged {
-			_ = growth.SaveProfileAtomic(profilePath, prof)
-		}
-	}
+		outcome := growth.RecordEvent(prof, ev, activeTheme, now)
+		return outcome.ProfileChanged, nil
+	})
 
 	if passthroughTitle {
 		fmt.Fprintln(stdout, adapter.FormatAgyTitle(raw))

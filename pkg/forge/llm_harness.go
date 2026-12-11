@@ -540,7 +540,7 @@ func callAnthropic(ctx context.Context, client *http.Client, cfg ForgeConfig, ap
 }
 
 func callGemini(ctx context.Context, client *http.Client, cfg ForgeConfig, apiKey string, messages []llmMessage) (string, error) {
-	endpoints := resolveGeminiEndpoints(cfg.EffectiveBaseURL(), strings.TrimSpace(cfg.BaseURL) != "", cfg.EffectiveModel(), "generateContent", apiKey)
+	endpoints := resolveGeminiEndpoints(cfg.EffectiveBaseURL(), cfg.HasCustomBaseURL(), cfg.EffectiveModel(), "generateContent", apiKey)
 	var sysText string
 	var contents []map[string]interface{}
 	for _, m := range messages {

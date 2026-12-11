@@ -518,3 +518,53 @@ func TestMovePositionalAfterFlagsAndEmitArgLimit(t *testing.T) {
 		t.Fatalf("expected oversized emit argv payload to fail")
 	}
 }
+
+func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "forge.json")
+	keyPath := filepath.Join(tmp, "creator.key")
+	var out, errBuf bytes.Buffer
+
+	// Configure text provider with custom base URL, then switch text provider only.
+	if code := run([]string{"forge", "config", "--config", cfgPath, "--key", keyPath, "--provider", "openai", "--base-url", "https://custom-openai.example/v1"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("forge config openai failed: %s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", cfgPath, "--key", keyPath, "--provider", "anthropic", "--json"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("forge config switch to anthropic failed: %s", errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"base_url": "https://api.anthropic.com/v1"`) || strings.Contains(out.String(), "custom-openai.example") {
+		t.Fatalf("expected text provider switch to clear old base_url, got:\n%s", out.String())
+	}
+
+	// Configure image provider with custom image base URL, then switch image provider only.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", cfgPath, "--key", keyPath, "--image-provider", "gemini", "--image-base-url", "https://custom-gemini.example/v1beta"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("forge config image gemini failed: %s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", cfgPath, "--key", keyPath, "--image-provider", "openai", "--json"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("forge config switch image to openai failed: %s", errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"image_base_url": "https://api.openai.com/v1"`) || strings.Contains(out.String(), "custom-gemini.example") {
+		t.Fatalf("expected image provider switch to clear old image_base_url, got:\n%s", out.String())
+	}
+
+	// `nyxo start --pick pyro` must NOT clobber an unreadable/corrupt existing profile.json!
+	corruptProf := filepath.Join(tmp, "corrupt-profile.json")
+	origBytes := []byte("{corrupt-profile-sentinel")
+	if err := os.WriteFile(corruptProf, origBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"start", "--pick", "pyro", "--profile-file", corruptProf, "--config-file", filepath.Join(tmp, "cfg.json")}, nil, &out, &errBuf); code == 0 {
+		t.Fatalf("expected `nyxo start` to fail on corrupt existing profile")
+	}
+	if got, _ := os.ReadFile(corruptProf); string(got) != string(origBytes) {
+		t.Fatalf("corrupt profile was overwritten by `nyxo start`: %q", string(got))
+	}
+}
