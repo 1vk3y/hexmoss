@@ -142,7 +142,7 @@ Visual design rules:
 - Face: BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlight sparkles.
 - Outline: crisp 1px dark outline (NO blurry anti-aliasing, NO fuzzy glow halo).
 
-The 4 horizontal frames (left to right, EXACT same character size and color palette across all 4 frames, NO floor shadows, NO ground bars, NO boxes/gridlines/text):
+The 4 horizontal frames (left to right, EXACT same character size and color palette across all 4 frames, consistently facing right in 3/4 view with head toward the right and tail toward the left, NO floor shadows, NO ground bars, NO boxes/gridlines/text):
 1. Calm idle front-3/4 pose with bright sparkling open eyes.
 2. Peaceful happy closed-eye smile (^ ^), relaxed cozy posture.
 3. Excited joyful action / hop / flourish pose with happy smile and 2 tiny bright sparkle pixels nearby.
@@ -522,7 +522,7 @@ func GenerateSpriteSheetBytes(ctx context.Context, cfg ForgeConfig, prompt strin
 	}
 	prov := cfg.EffectiveImageProvider()
 	baseURL := cfg.EffectiveImageBaseURL()
-	customBase := strings.TrimSpace(cfg.ImageBaseURL) != "" || (cfg.ImageProvider == "" && strings.TrimSpace(cfg.BaseURL) != "")
+	customBase := cfg.HasCustomImageBaseURL()
 	model := cfg.EffectiveImageModel()
 
 	switch prov {
