@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/term"
 
 	"github.com/1vk3y/nyxo/pkg/config"
 	"github.com/1vk3y/nyxo/pkg/forge"
@@ -186,12 +187,24 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		if strings.TrimSpace(imageProvider) != "" {
 			kcTarget = "image:" + cfg.EffectiveImageProvider()
 		}
-		fmt.Fprintf(stdout, "请输入 %s API Key（将安全存入 macOS 钥匙串，不写入任何明文文件）：", kcTarget)
-		reader := bufio.NewReader(os.Stdin)
-		secret, rerr := reader.ReadString('\n')
-		if rerr != nil && len(secret) == 0 {
-			fmt.Fprintf(stderr, "error reading secret: %v\n", rerr)
-			return 1
+		fmt.Fprintf(stdout, "请输入 %s API Key（无回显输入，安全存入 macOS 钥匙串，不写入任何明文文件）：", kcTarget)
+		var secret string
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			rawBytes, rerr := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(stdout)
+			if rerr != nil {
+				fmt.Fprintf(stderr, "error reading secret: %v\n", rerr)
+				return 1
+			}
+			secret = string(rawBytes)
+		} else {
+			reader := bufio.NewReader(os.Stdin)
+			line, rerr := reader.ReadString('\n')
+			if rerr != nil && len(line) == 0 {
+				fmt.Fprintf(stderr, "error reading secret: %v\n", rerr)
+				return 1
+			}
+			secret = line
 		}
 		secret = strings.TrimSpace(secret)
 		if secret == "" {
@@ -239,7 +252,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 			"image_api_key_env":   cfg.EffectiveImageAPIKeyEnv(),
 			"image_api_key_ready": ikerr == nil,
 			"image_key_source":    imgKeySrc,
-			"proxy_url":           cfg.ProxyURL,
+			"proxy_url":           forge.RedactProxyURL(cfg.ProxyURL),
 			"proxy_source":        proxySrc,
 			"default_size":        cfg.DefaultSize,
 			"creator_handle":      cfg.CreatorHandle,

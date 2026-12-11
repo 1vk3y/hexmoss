@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -208,10 +209,13 @@ func SyncPoolSource(source, packsDir string, client *http.Client) (installed []s
 		packsDir = DefaultUserPacksDir()
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: safePoolCheckRedirect,
+		}
 	}
 
-	rawIdx, isHTTP, baseRef, err := readSourceBytes(source, client)
+	rawIdx, isHTTP, baseRef, err := readSourceBytes(source, client, true, "")
 	if err != nil {
 		return nil, nil, fmt.Errorf("read pool index %q: %w", source, err)
 	}
@@ -224,8 +228,12 @@ func SyncPoolSource(source, packsDir string, client *http.Client) (installed []s
 		if strings.TrimSpace(entry.PackFile) == "" {
 			continue
 		}
-		packRef := resolvePackRef(baseRef, entry.PackFile, isHTTP)
-		rawPack, _, _, perr := readSourceBytes(packRef, client)
+		packRef, rerr := resolvePackRefStrict(baseRef, entry.PackFile, isHTTP)
+		if rerr != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: rejected pack_file: %v", entry.Name, rerr))
+			continue
+		}
+		rawPack, _, _, perr := readSourceBytes(packRef, client, !isHTTP, baseRef)
 		if perr != nil {
 			warnings = append(warnings, fmt.Sprintf("%s: fetch failed: %v", entry.Name, perr))
 			continue
@@ -253,10 +261,72 @@ func SyncPoolSource(source, packsDir string, client *http.Client) (installed []s
 	return installed, warnings, nil
 }
 
-func readSourceBytes(ref string, client *http.Client) ([]byte, bool, string, error) {
+func validateRemotePoolURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("invalid URL %q", raw)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return u, nil
+	}
+	if scheme == "http" && isLoopbackHost(u.Hostname()) {
+		return u, nil
+	}
+	return nil, fmt.Errorf("remote pool only allows https URLs (rejected %q)", raw)
+}
+
+func safePoolCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return fmt.Errorf("stopped after 3 redirects")
+	}
+	if _, err := validateRemotePoolURL(req.URL.String()); err != nil {
+		return err
+	}
+	if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing https->http redirect")
+	}
+	return nil
+}
+
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("symlinks are not allowed: %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds %d bytes", maxBytes)
+	}
+	return data, nil
+}
+
+func readSourceBytes(ref string, client *http.Client, allowLocal bool, confineDir string) ([]byte, bool, string, error) {
 	trimmed := strings.TrimSpace(ref)
 	if strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "http://") {
-		resp, err := client.Get(trimmed)
+		u, err := validateRemotePoolURL(trimmed)
+		if err != nil {
+			return nil, true, "", err
+		}
+		resp, err := client.Get(u.String())
 		if err != nil {
 			return nil, true, "", err
 		}
@@ -268,25 +338,79 @@ func readSourceBytes(ref string, client *http.Client) ([]byte, bool, string, err
 		if err != nil {
 			return nil, true, "", err
 		}
-		base := trimmed
+		if len(data) > sprite.MaxThemeFileBytes {
+			return nil, true, "", fmt.Errorf("remote payload exceeds %d bytes", sprite.MaxThemeFileBytes)
+		}
+		base := u.String()
 		if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
 			base = base[:slash+1]
 		}
 		return data, true, base, nil
 	}
-	data, err := os.ReadFile(trimmed)
+	if !allowLocal {
+		return nil, false, "", fmt.Errorf("remote pool index may not reference local file %q", trimmed)
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "file://") {
+		return nil, false, "", fmt.Errorf("file:// URIs are not allowed")
+	}
+	if confineDir != "" {
+		realBase, err := filepath.EvalSymlinks(confineDir)
+		if err != nil {
+			return nil, false, "", fmt.Errorf("resolve local pool dir: %w", err)
+		}
+		realTarget, err := filepath.EvalSymlinks(trimmed)
+		if err != nil {
+			return nil, false, "", fmt.Errorf("resolve local pack file: %w", err)
+		}
+		if realTarget != realBase && !strings.HasPrefix(realTarget, realBase+string(os.PathSeparator)) {
+			return nil, false, "", fmt.Errorf("local pack path escapes pool directory: %q", trimmed)
+		}
+	}
+	data, err := readBoundedRegularFile(trimmed, sprite.MaxThemeFileBytes)
 	if err != nil {
 		return nil, false, "", err
 	}
-	return data, false, filepath.Dir(trimmed), nil
+	dir := filepath.Dir(trimmed)
+	if absDir, aerr := filepath.Abs(dir); aerr == nil {
+		dir = absDir
+	}
+	return data, false, dir, nil
 }
 
-func resolvePackRef(baseRef, packFile string, isHTTP bool) string {
-	if strings.HasPrefix(packFile, "https://") || strings.HasPrefix(packFile, "http://") || filepath.IsAbs(packFile) {
-		return packFile
+func resolvePackRefStrict(baseRef, packFile string, isHTTP bool) (string, error) {
+	pf := strings.TrimSpace(packFile)
+	if pf == "" {
+		return "", fmt.Errorf("empty pack_file")
 	}
 	if isHTTP {
-		return baseRef + strings.TrimPrefix(packFile, "/")
+		if filepath.IsAbs(pf) || strings.HasPrefix(strings.ToLower(pf), "file://") || strings.Contains(pf, `\`) {
+			return "", fmt.Errorf("remote pool cannot reference local path %q", pf)
+		}
+		baseURL, err := validateRemotePoolURL(baseRef)
+		if err != nil {
+			return "", err
+		}
+		parsed, err := url.Parse(pf)
+		if err != nil {
+			return "", fmt.Errorf("invalid pack_file URL %q: %w", pf, err)
+		}
+		resolved := baseURL.ResolveReference(parsed)
+		if _, err := validateRemotePoolURL(resolved.String()); err != nil {
+			return "", err
+		}
+		// Keep remote pool entries on the exact same origin as the index (prevents SSRF / credential pivoting).
+		if !strings.EqualFold(resolved.Scheme, baseURL.Scheme) || !strings.EqualFold(resolved.Host, baseURL.Host) {
+			return "", fmt.Errorf("remote pack_file origin %q must match pool index origin %q", resolved.Host, baseURL.Host)
+		}
+		return resolved.String(), nil
 	}
-	return filepath.Join(baseRef, filepath.Base(packFile))
+	// Local index: strictly disallow URLs, absolute paths, and traversal outside baseRef.
+	if strings.Contains(pf, "://") || filepath.IsAbs(pf) || strings.Contains(pf, `\`) {
+		return "", fmt.Errorf("local pool pack_file must be a relative path inside the pool directory: %q", pf)
+	}
+	clean := filepath.Clean(pf)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("local pool pack_file escapes pool directory: %q", pf)
+	}
+	return filepath.Join(baseRef, clean), nil
 }

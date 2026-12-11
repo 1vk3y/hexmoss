@@ -6,6 +6,7 @@ import (
 	"image/color"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"os"
 	"sort"
@@ -204,13 +205,41 @@ func ImportFromPNG(opts PNGImportOptions) (*sprite.Theme, error) {
 	return norm, nil
 }
 
+const (
+	MaxImportImageBytes  = 32 * 1024 * 1024 // 32 MiB compressed image safety cap
+	MaxImportImageDim    = 8192             // max width or height
+	MaxImportImagePixels = 33554432         // 32M pixels (~128 MiB decoded RGBA)
+)
+
 func loadAndSliceImage(path string, stripFrames int, bgMode string, tol int) ([]*image.NRGBA, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("image path is not a regular file: %s", path)
+	}
+	if info.Size() > MaxImportImageBytes {
+		return nil, fmt.Errorf("image file exceeds %d bytes", MaxImportImageBytes)
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	img, _, err := image.Decode(f)
+
+	cfg, _, err := image.DecodeConfig(io.LimitReader(f, MaxImportImageBytes))
+	if err != nil {
+		return nil, fmt.Errorf("decode image header (PNG/JPEG): %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxImportImageDim || cfg.Height > MaxImportImageDim || int64(cfg.Width)*int64(cfg.Height) > MaxImportImagePixels {
+		return nil, fmt.Errorf("image dimensions %dx%d exceed safety limits (max %dx%d, %d pixels)", cfg.Width, cfg.Height, MaxImportImageDim, MaxImportImageDim, MaxImportImagePixels)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("rewind image file: %w", err)
+	}
+	img, _, err := image.Decode(io.LimitReader(f, MaxImportImageBytes))
 	if err != nil {
 		return nil, fmt.Errorf("decode image (PNG/JPEG): %w", err)
 	}

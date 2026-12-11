@@ -74,6 +74,11 @@ func ComputeGenomeHash(t *sprite.Theme) (string, error) {
 	if t == nil {
 		return "", fmt.Errorf("theme is nil")
 	}
+	// Canonicalize through NormalizeTheme when valid so the hash is 100% invariant
+	// across StampTheme, NormalizeTheme, marshalCompactPack, and JSON reload!
+	if norm, err := sprite.NormalizeTheme(t); err == nil && norm != nil {
+		t = norm
+	}
 	type canonicalFrame struct {
 		Color  string   `json:"color,omitempty"`
 		Pixels []string `json:"pixels,omitempty"`
@@ -161,6 +166,10 @@ func ComputeGenomeHash(t *sprite.Theme) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:16]), nil
 }
 
+func creatorSignaturePayload(genome, handle, tag string) []byte {
+	return []byte("nyxo:creator:v2\x00" + strings.TrimSpace(genome) + "\x00" + strings.TrimSpace(handle) + "\x00" + strings.TrimSpace(tag))
+}
+
 // StampTheme computes GenomeHash and stamps an Ed25519-signed Creator Tag onto t.
 func StampTheme(t *sprite.Theme, id *CreatorIdentity, handle, tag, forgedWith string, now time.Time) error {
 	if t == nil {
@@ -179,14 +188,15 @@ func StampTheme(t *sprite.Theme, id *CreatorIdentity, handle, tag, forgedWith st
 	if cleanHandle == "" {
 		cleanHandle = "@creator"
 	}
+	cleanTag := strings.TrimSpace(tag)
 	meta := &sprite.CreatorMeta{
 		Handle:     cleanHandle,
-		Tag:        strings.TrimSpace(tag),
+		Tag:        cleanTag,
 		ForgedWith: strings.TrimSpace(forgedWith),
 		CreatedAt:  now.UTC().Format(time.RFC3339),
 	}
 	if id != nil && len(id.PrivateKey) == ed25519.PrivateKeySize {
-		sig := ed25519.Sign(id.PrivateKey, []byte(genome))
+		sig := ed25519.Sign(id.PrivateKey, creatorSignaturePayload(genome, cleanHandle, cleanTag))
 		meta.PubKeyShort = id.PubKeyShort
 		meta.PubKey = id.PubKeyB64
 		meta.Signature = base64.StdEncoding.EncodeToString(sig)
@@ -225,7 +235,8 @@ func VerifyThemeSignature(t *sprite.Theme) (verified bool, err error) {
 	if err != nil || len(sigBytes) != ed25519.SignatureSize {
 		return false, fmt.Errorf("invalid creator signature")
 	}
-	if !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(expected), sigBytes) {
+	payload := creatorSignaturePayload(expected, t.Creator.Handle, t.Creator.Tag)
+	if !ed25519.Verify(ed25519.PublicKey(pubBytes), payload, sigBytes) {
 		return false, fmt.Errorf("Ed25519 creator signature verification failed")
 	}
 	return true, nil

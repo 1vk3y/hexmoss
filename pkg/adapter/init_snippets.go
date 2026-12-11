@@ -107,7 +107,11 @@ const WATCHED = new Set([
 export const NyxoPlugin: Plugin = async ({ $ }) => ({
   event: async ({ event }) => {
     if (!WATCHED.has(event.type)) return;
-    await $`+"`nyxo emit --from opencode --quiet ${JSON.stringify(event)}`"+`.nothrow().quiet();
+    const minimal = JSON.stringify({
+      type: event.type,
+      properties: { status: event.properties?.status },
+    });
+    await $`+"`printf '%%s' ${minimal} | nyxo emit --from opencode --quiet`"+`.nothrow().quiet();
   },
 });
 

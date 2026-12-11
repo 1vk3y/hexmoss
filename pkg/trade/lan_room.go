@@ -103,9 +103,11 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 	connectAddr := net.JoinHostPort(hostIP, port)
 
 	var (
-		mu        sync.Mutex
-		completed bool
-		resultCh  = make(chan *TradeResult, 1)
+		mu            sync.Mutex
+		completed     bool
+		cachedAccHash string
+		cachedFinCode string
+		resultCh      = make(chan *TradeResult, 1)
 	)
 
 	checkAuth := func(r *http.Request) bool {
@@ -138,10 +140,6 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if completed {
-			http.Error(w, "trade already finalized", http.StatusConflict)
-			return
-		}
 		body, rerr := io.ReadAll(io.LimitReader(r.Body, MaxCodePayloadBytes*2))
 		if rerr != nil {
 			http.Error(w, "read body failed", http.StatusBadRequest)
@@ -152,12 +150,34 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			http.Error(w, "invalid accept payload", http.StatusBadRequest)
 			return
 		}
+		var acceptPreview AcceptEnvelope
+		if derr := decodeTradeCode(req.AcceptCode, PrefixAccept, &acceptPreview); derr != nil {
+			http.Error(w, "invalid accept code", http.StatusBadRequest)
+			return
+		}
+		// Enforce that this LAN room ONLY settles its own active TradeID (never arbitrary global sessions!).
+		if subtle.ConstantTimeCompare([]byte(acceptPreview.TradeID), []byte(sess.TradeID)) != 1 {
+			http.Error(w, "accept trade_id does not match this LAN room", http.StatusForbidden)
+			return
+		}
+		accDigest, _ := envelopeDigest(acceptPreview)
+		if completed {
+			if accDigest != "" && subtle.ConstantTimeCompare([]byte(accDigest), []byte(cachedAccHash)) == 1 && cachedFinCode != "" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(lanAcceptResponse{FinalizeCode: cachedFinCode})
+				return
+			}
+			http.Error(w, "trade already finalized", http.StatusConflict)
+			return
+		}
 		finCode, res, cerr := CompleteTrade(req.AcceptCode, opts.Profile, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
 		if cerr != nil {
 			http.Error(w, cerr.Error(), http.StatusBadRequest)
 			return
 		}
 		completed = true
+		cachedAccHash = accDigest
+		cachedFinCode = finCode
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(lanAcceptResponse{FinalizeCode: finCode})
 		select {

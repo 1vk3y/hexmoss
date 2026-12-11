@@ -1,15 +1,19 @@
 package forge
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
+
+var safeKeychainAccountRe = regexp.MustCompile(`^[a-z0-9._:-]{1,64}$`)
 
 const (
 	ForgeConfigVersion   = 1
@@ -433,7 +437,9 @@ func (c ForgeConfig) ShouldUseImagePipeline(requestedMode string) bool {
 	}
 }
 
-// SaveKeychainSecret stores an API key securely inside the macOS login Keychain.
+// SaveKeychainSecret stores an API key securely inside the macOS login Keychain
+// by feeding a hex-encoded payload over stdin to `/usr/bin/security -i` so the
+// secret NEVER appears in process command-line arguments (`ps`).
 func SaveKeychainSecret(provider, secret string) error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("macOS Keychain is only supported on darwin")
@@ -442,7 +448,16 @@ func SaveKeychainSecret(provider, secret string) error {
 	if account == "" {
 		account = KeychainAccountField
 	}
-	cmd := exec.Command("/usr/bin/security", "add-generic-password", "-U", "-s", KeychainServiceName, "-a", account, "-w", secret)
+	if !safeKeychainAccountRe.MatchString(account) {
+		return fmt.Errorf("invalid keychain account name %q", account)
+	}
+	cleanSecret := strings.TrimSpace(secret)
+	if cleanSecret == "" {
+		return fmt.Errorf("secret must not be empty")
+	}
+	hexSecret := hex.EncodeToString([]byte(cleanSecret))
+	cmd := exec.Command("/usr/bin/security", "-i")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", KeychainServiceName, account, hexSecret))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("keychain save failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

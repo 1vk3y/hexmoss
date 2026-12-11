@@ -1043,6 +1043,9 @@ func SaveProfileAtomic(path string, p *Profile) error {
 		return fmt.Errorf("marshal profile: %w", err)
 	}
 	data = append(data, '\n')
+	if len(data) > MaxProfileBytes {
+		return fmt.Errorf("profile exceeds %d bytes (%d bytes); refusing to write unreadable profile", MaxProfileBytes, len(data))
+	}
 
 	tmp, err := os.CreateTemp(dir, ".profile-*.tmp")
 	if err != nil {

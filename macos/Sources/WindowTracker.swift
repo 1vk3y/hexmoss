@@ -43,11 +43,72 @@ enum ITermBridgeStatus: Equatable {
     case unavailable
 }
 
+/// Runs an AppleScript inside a short-lived `/usr/bin/osascript` child process
+/// (whose own main thread executes AppleScript, avoiding Apple's main-thread-only
+/// `NSAppleScript` constraint inside Nyxo.app while keeping UI 100% non-blocking).
+private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5) -> (stdout: String?, stderr: String, exitCode: Int32, timedOut: Bool) {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    proc.arguments = ["-"]
+
+    let inPipe = Pipe()
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    proc.standardInput = inPipe
+    proc.standardOutput = outPipe
+    proc.standardError = errPipe
+
+    let doneSem = DispatchSemaphore(value: 0)
+    proc.terminationHandler = { _ in
+        doneSem.signal()
+    }
+
+    do {
+        try proc.run()
+    } catch {
+        return (nil, error.localizedDescription, -1, false)
+    }
+
+    if let data = source.data(using: .utf8) {
+        try? inPipe.fileHandleForWriting.write(contentsOf: data)
+    }
+    try? inPipe.fileHandleForWriting.close()
+
+    var outData = Data()
+    var errData = Data()
+    let readGroup = DispatchGroup()
+    readGroup.enter()
+    DispatchQueue.global(qos: .utility).async {
+        outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        readGroup.leave()
+    }
+    readGroup.enter()
+    DispatchQueue.global(qos: .utility).async {
+        errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        readGroup.leave()
+    }
+
+    let waitResult = doneSem.wait(timeout: .now() + timeoutSeconds)
+    if waitResult == .timedOut {
+        if proc.isRunning {
+            proc.terminate()
+        }
+        _ = doneSem.wait(timeout: .now() + 0.5)
+        _ = readGroup.wait(timeout: .now() + 0.3)
+        return (nil, "osascript timeout", -1, true)
+    }
+
+    _ = readGroup.wait(timeout: .now() + 1.0)
+    let outStr = String(data: outData, encoding: .utf8)
+    let errStr = String(data: errData, encoding: .utf8) ?? ""
+    return (outStr, errStr, proc.terminationStatus, false)
+}
+
 /// Queries active iTerm2 windows and visible tab/pane layout off the main thread
-/// using a precompiled NSAppleScript.
+/// using isolated `/usr/bin/osascript` with pre-enqueue coalescing and timeout.
 private final class ITermScriptRunner: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.nyxo.iterm-bridge", qos: .utility)
-    private var compiled: NSAppleScript?
+    private let stateLock = NSLock()
     private var inFlight = false
     private var denied = false
 
@@ -69,37 +130,38 @@ private final class ITermScriptRunner: @unchecked Sendable {
     """
 
     func resetDenied() {
-        queue.async {
-            self.denied = false
-        }
+        stateLock.lock()
+        denied = false
+        stateLock.unlock()
     }
 
     func query(completion: @escaping @Sendable ([CGWindowID: ITermVisibleTab], ITermBridgeStatus) -> Void) {
+        stateLock.lock()
+        if denied {
+            stateLock.unlock()
+            completion([:], .denied)
+            return
+        }
+        if inFlight {
+            stateLock.unlock()
+            return
+        }
+        inFlight = true
+        stateLock.unlock()
+
         queue.async {
-            if self.denied {
-                completion([:], .denied)
-                return
-            }
-            if self.inFlight { return }
-            self.inFlight = true
-            defer { self.inFlight = false }
-
-            if self.compiled == nil {
-                let s = NSAppleScript(source: Self.scriptSource)
-                var compileErr: NSDictionary?
-                if s?.compileAndReturnError(&compileErr) == true {
-                    self.compiled = s
-                } else {
-                    completion([:], .unavailable)
-                    return
-                }
+            defer {
+                self.stateLock.lock()
+                self.inFlight = false
+                self.stateLock.unlock()
             }
 
-            var errInfo: NSDictionary?
-            guard let desc = self.compiled?.executeAndReturnError(&errInfo) else {
-                let errNum = (errInfo?[NSAppleScript.errorNumber] as? Int) ?? 0
-                if errNum == -1743 {
+            let res = runIsolatedOSAScript(Self.scriptSource, timeoutSeconds: 2.5)
+            guard !res.timedOut, res.exitCode == 0, let raw = res.stdout else {
+                if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
+                    self.stateLock.lock()
                     self.denied = true
+                    self.stateLock.unlock()
                     completion([:], .denied)
                 } else {
                     completion([:], .unavailable)
@@ -107,7 +169,6 @@ private final class ITermScriptRunner: @unchecked Sendable {
                 return
             }
 
-            let raw = desc.stringValue ?? ""
             var result: [CGWindowID: ITermVisibleTab] = [:]
             for line in raw.split(separator: "\n") {
                 let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
@@ -138,17 +199,17 @@ private final class ITermScriptRunner: @unchecked Sendable {
 /// fills the entire right edge.
 private final class ITermTextDodgeScanner: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.nyxo.text-dodge", qos: .background)
-    private var compiled: NSAppleScript?
+    private let stateLock = NSLock()
     private var inFlight = false
     private var lastSlot: Int = 0
     private var lastSlotSwitchAt: Date = .distantPast
     private var nextAllowedScanAt: Date = .distantPast
 
-    private func buildScript(targetSID: String?) -> NSAppleScript? {
-        let escaped = (targetSID ?? "").replacingOccurrences(of: "\"", with: "")
-        let src: String
+    private func buildScriptSource(targetSID: String?) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.:"))
+        let escaped = (targetSID ?? "").unicodeScalars.filter { allowed.contains($0) }.map(String.init).joined()
         if escaped.isEmpty {
-            src = """
+            return """
             tell application "iTerm2"
               if (count of windows) is 0 then return ""
               set s to current session of current tab of front window
@@ -160,7 +221,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             end tell
             """
         } else {
-            src = """
+            return """
             tell application "iTerm2"
               if (count of windows) is 0 then return ""
               set ct to current tab of front window
@@ -180,26 +241,15 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             end tell
             """
         }
-        if let cached = self.compiled, self.compiledKey == escaped {
-            return cached
-        }
-        let s = NSAppleScript(source: src)
-        var compileErr: NSDictionary?
-        if s?.compileAndReturnError(&compileErr) == true {
-            self.compiled = s
-            self.compiledKey = escaped
-            return s
-        }
-        return nil
     }
 
-    private var compiledKey: String = ""
-
     func reset() {
+        stateLock.lock()
+        nextAllowedScanAt = .distantPast
+        stateLock.unlock()
         queue.async {
             self.lastSlot = 0
             self.lastSlotSwitchAt = .distantPast
-            self.nextAllowedScanAt = .distantPast
         }
     }
 
@@ -212,32 +262,41 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
         forceNow: Bool = false,
         completion: @escaping @Sendable (TextAvoidanceResult?, TextTerrainMap?) -> Void
     ) {
+        let now = Date()
+        stateLock.lock()
+        if inFlight || (!forceNow && now < nextAllowedScanAt) {
+            stateLock.unlock()
+            return
+        }
+        inFlight = true
+        stateLock.unlock()
+
         queue.async {
-            let now = Date()
-            if self.inFlight { return }
-            if !forceNow && now < self.nextAllowedScanAt { return }
-            self.inFlight = true
-            defer { self.inFlight = false }
-
-            guard let script = self.buildScript(targetSID: expectedSessionUUID) else {
-                completion(nil, nil)
-                return
+            defer {
+                self.stateLock.lock()
+                self.inFlight = false
+                self.stateLock.unlock()
             }
 
+            let scriptSrc = self.buildScriptSource(targetSID: expectedSessionUUID)
             let t0 = CFAbsoluteTimeGetCurrent()
-            var errInfo: NSDictionary?
-            let desc = script.executeAndReturnError(&errInfo)
-            guard errInfo == nil, let raw = desc.stringValue, !raw.isEmpty else {
+            let res = runIsolatedOSAScript(scriptSrc, timeoutSeconds: 2.5)
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+            let nextAt: Date
+            if res.timedOut || elapsedMs > 2500 {
+                nextAt = Date().addingTimeInterval(3.0)
+            } else if elapsedMs > 1000 {
+                nextAt = Date().addingTimeInterval(1.6)
+            } else {
+                nextAt = Date().addingTimeInterval(0.85)
+            }
+            self.stateLock.lock()
+            self.nextAllowedScanAt = nextAt
+            self.stateLock.unlock()
+
+            guard !res.timedOut, res.exitCode == 0, let raw = res.stdout, !raw.isEmpty else {
                 completion(nil, nil)
                 return
-            }
-            let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-            if elapsedMs > 2500 {
-                self.nextAllowedScanAt = Date().addingTimeInterval(3.0)
-            } else if elapsedMs > 1000 {
-                self.nextAllowedScanAt = Date().addingTimeInterval(1.6)
-            } else {
-                self.nextAllowedScanAt = Date().addingTimeInterval(0.85)
             }
 
             guard let nl = raw.firstIndex(of: "\n") else {

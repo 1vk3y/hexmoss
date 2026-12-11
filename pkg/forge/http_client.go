@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -41,12 +42,82 @@ func NewForgeHTTPClient(cfg ForgeConfig, timeout time.Duration) *http.Client {
 		ExpectContinueTimeout: 2 * time.Second,
 	}
 	if proxyURL, _ := ResolveEffectiveProxyURL(cfg); proxyURL != nil {
-		tr.Proxy = http.ProxyURL(proxyURL)
+		tr.Proxy = func(req *http.Request) (*url.URL, error) {
+			if req != nil && req.URL != nil && isLoopbackHost(req.URL.Hostname()) {
+				return nil, nil
+			}
+			return proxyURL, nil
+		}
 	}
 	return &http.Client{
-		Transport: tr,
-		Timeout:   timeout,
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: safeForgeCheckRedirect,
 	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(a.Scheme, b.Scheme) {
+		return false
+	}
+	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	portOf := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return ""
+	}
+	return portOf(a) == portOf(b)
+}
+
+func hasSensitiveAuthHeaders(h http.Header) bool {
+	return h.Get("Authorization") != "" || h.Get("x-api-key") != "" || h.Get("x-goog-api-key") != ""
+}
+
+// safeForgeCheckRedirect prevents custom BYOK API keys (Authorization, x-api-key,
+// x-goog-api-key) from being leaked to another origin or downgraded from HTTPS to HTTP.
+func safeForgeCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return fmt.Errorf("stopped after 3 redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	orig := via[0]
+	// Never allow HTTPS -> HTTP downgrade.
+	if strings.EqualFold(orig.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing insecure https->%s redirect", req.URL.Scheme)
+	}
+	if hasSensitiveAuthHeaders(orig.Header) || hasSensitiveAuthHeaders(req.Header) {
+		if !sameOrigin(orig.URL, req.URL) {
+			return fmt.Errorf("refusing cross-origin redirect for authenticated API request (%s -> %s)", orig.URL.Host, req.URL.Host)
+		}
+	}
+	return nil
+}
+
+// RedactProxyURL strips embedded username/password credentials from a proxy URL string
+// before displaying or logging diagnostic output.
+func RedactProxyURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if u := parseFlexibleProxyURL(s); u != nil {
+		return u.Redacted()
+	}
+	return "[redacted]"
 }
 
 // ResolveEffectiveProxyURL determines the active outbound proxy URL and its source.
@@ -54,7 +125,7 @@ func ResolveEffectiveProxyURL(cfg ForgeConfig) (*url.URL, string) {
 	// 1. Explicit user-configured Forge proxy URL
 	if raw := strings.TrimSpace(cfg.ProxyURL); raw != "" {
 		if u := parseFlexibleProxyURL(raw); u != nil {
-			return u, "config:" + u.String()
+			return u, "config:" + u.Redacted()
 		}
 	}
 
@@ -111,17 +182,17 @@ func detectMacOSSystemProxy() (*url.URL, string) {
 
 	if kv["HTTPSEnable"] == "1" && kv["HTTPSProxy"] != "" && kv["HTTPSPort"] != "" {
 		if u := parseFlexibleProxyURL("http://" + kv["HTTPSProxy"] + ":" + kv["HTTPSPort"]); u != nil {
-			return u, "macos-https:" + u.String()
+			return u, "macos-https:" + u.Redacted()
 		}
 	}
 	if kv["HTTPEnable"] == "1" && kv["HTTPProxy"] != "" && kv["HTTPPort"] != "" {
 		if u := parseFlexibleProxyURL("http://" + kv["HTTPProxy"] + ":" + kv["HTTPPort"]); u != nil {
-			return u, "macos-http:" + u.String()
+			return u, "macos-http:" + u.Redacted()
 		}
 	}
 	if kv["SOCKSEnable"] == "1" && kv["SOCKSProxy"] != "" && kv["SOCKSPort"] != "" {
 		if u := parseFlexibleProxyURL("socks5://" + kv["SOCKSProxy"] + ":" + kv["SOCKSPort"]); u != nil {
-			return u, "macos-socks:" + u.String()
+			return u, "macos-socks:" + u.Redacted()
 		}
 	}
 	if kv["ProxyAutoConfigEnable"] == "1" && kv["ProxyAutoConfigURLString"] != "" {
@@ -140,7 +211,7 @@ func detectMacOSSystemProxy() (*url.URL, string) {
 					body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 					_ = resp.Body.Close()
 					if u, ok := ParsePACProxyDirective(string(body)); ok {
-						return u, "macos-pac:" + u.String()
+						return u, "macos-pac:" + u.Redacted()
 					}
 				}
 			}

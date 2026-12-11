@@ -1234,17 +1234,28 @@ struct CompiledTheme {
 
         var compiledStages: [CompiledStage] = []
         if let evs = spec.evolutions, !evs.isEmpty {
-            for (idx, ev) in evs.enumerated() {
+            let safeBaseDex: Int = {
+                guard let d = spec.dexNumber, d > 0, d <= 999_999 else { return 0 }
+                return d
+            }()
+            for (idx, ev) in evs.prefix(16).enumerated() {
                 let anims = compileStates(ev.states, pxW: pxW, pxH: pxH)
                 guard let idle = anims[.idle], !idle.frames.isEmpty else { continue }
                 let pal = (ev.palette?.isEmpty ?? true) ? basePalette : compilePalette(base: spec.palette, override: ev.palette)
-                let dex = ev.dexNumber ?? ((spec.dexNumber ?? 0) > 0 ? (spec.dexNumber! + idx) : 0)
+                let dex: Int
+                if let evDex = ev.dexNumber, evDex >= 0, evDex <= 999_999 {
+                    dex = evDex
+                } else if safeBaseDex > 0 {
+                    dex = min(999_999, safeBaseDex + idx)
+                } else {
+                    dex = 0
+                }
                 compiledStages.append(CompiledStage(
-                    stage: max(1, ev.stage),
+                    stage: max(1, min(99, ev.stage)),
                     dexNumber: dex,
                     name: ev.name ?? display,
                     title: ev.title ?? "",
-                    minLevel: max(1, ev.minLevel ?? 1),
+                    minLevel: max(1, min(999, ev.minLevel ?? 1)),
                     locomotion: ev.locomotion.flatMap { LocomotionKind(rawValue: $0.lowercased()) },
                     palette: pal,
                     animations: anims
@@ -1256,9 +1267,10 @@ struct CompiledTheme {
         if compiledStages.isEmpty, let states = spec.states {
             let anims = compileStates(states, pxW: pxW, pxH: pxH)
             guard let idle = anims[.idle], !idle.frames.isEmpty else { return nil }
+            let singleDex = (spec.dexNumber ?? 0)
             compiledStages.append(CompiledStage(
                 stage: 1,
-                dexNumber: spec.dexNumber ?? 0,
+                dexNumber: (singleDex >= 0 && singleDex <= 999_999) ? singleDex : 0,
                 name: display,
                 title: "",
                 minLevel: 1,
@@ -1292,7 +1304,7 @@ struct CompiledTheme {
     }
 }
 
-struct ThemeBundleLoadResult {
+struct ThemeBundleLoadResult: @unchecked Sendable {
     let themes: [CompiledTheme]
     let dlcs: [String: DLCManifestModel]
     let dlcOrder: [String]
@@ -1301,6 +1313,36 @@ struct ThemeBundleLoadResult {
 enum ThemeStore {
     static let maxCustomFileBytes = 256 * 1024
     static let maxManifestBytes = 64 * 1024
+
+    /// Safely opens and reads up to `maxBytes` from a regular non-symlink file,
+    /// rejecting FIFOs/devices/symlinks and enforcing containment inside `confinedRoot`.
+    private static func readBoundedRegularFile(at url: URL, maxBytes: Int, confinedRoot: URL? = nil) -> Data? {
+        var lst = stat()
+        guard lstat(url.path, &lst) == 0 else { return nil }
+        guard (lst.st_mode & S_IFMT) == S_IFREG else { return nil }
+        if lst.st_size > Int64(maxBytes) { return nil }
+
+        let resolvedFile = url.resolvingSymlinksInPath().standardizedFileURL
+        if let root = confinedRoot {
+            let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+            let prefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : (resolvedRoot + "/")
+            guard resolvedFile.path.hasPrefix(prefix) else { return nil }
+        }
+
+        let fd = open(resolvedFile.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var fst = stat()
+        guard fstat(fd, &fst) == 0, (fst.st_mode & S_IFMT) == S_IFREG else { return nil }
+        if fst.st_size > Int64(maxBytes) { return nil }
+
+        let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? fh.read(upToCount: maxBytes + 1), data.count <= maxBytes else {
+            return nil
+        }
+        return data
+    }
 
     static func defaultDLCDirectory() -> URL {
         let env = ProcessInfo.processInfo.environment
@@ -1314,6 +1356,20 @@ enum ThemeStore {
         }
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/nyxo/dlc", isDirectory: true)
+    }
+
+    static func loadBuiltinOnly() -> [CompiledTheme] {
+        var out: [CompiledTheme] = []
+        if let resURL = Bundle.main.url(forResource: "themes", withExtension: "json"),
+           let data = try? Data(contentsOf: resURL),
+           let specs = try? JSONDecoder().decode([ThemeSpec].self, from: data) {
+            for spec in specs {
+                if let compiled = CompiledTheme.compile(from: spec, isCustom: false) {
+                    out.append(compiled)
+                }
+            }
+        }
+        return out
     }
 
     static func loadAll() -> [CompiledTheme] {
@@ -1334,14 +1390,8 @@ enum ThemeStore {
         }
 
         // 1. Embedded Core Atlas packs exported from Go packs/*.json (--builtin-only)
-        if let resURL = Bundle.main.url(forResource: "themes", withExtension: "json"),
-           let data = try? Data(contentsOf: resURL),
-           let specs = try? JSONDecoder().decode([ThemeSpec].self, from: data) {
-            for spec in specs {
-                if let compiled = CompiledTheme.compile(from: spec, isCustom: false) {
-                    register(compiled)
-                }
-            }
+        for compiled in loadBuiltinOnly() {
+            register(compiled)
         }
 
         // 2. Discover enabled DLC expansion packs from ~/.config/nyxo/dlc/<id>/dlc-manifest.json
@@ -1349,15 +1399,14 @@ enum ThemeStore {
         let dlcRoot = defaultDLCDirectory()
         if let subdirs = try? FileManager.default.contentsOfDirectory(
             at: dlcRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) {
             for sub in subdirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                let isDir = (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                guard isDir else { continue }
+                let rv = try? sub.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard rv?.isDirectory == true, rv?.isSymbolicLink != true else { continue }
                 let manifestURL = sub.appendingPathComponent("dlc-manifest.json")
-                guard let mData = try? Data(contentsOf: manifestURL),
-                      mData.count <= maxManifestBytes,
+                guard let mData = readBoundedRegularFile(at: manifestURL, maxBytes: maxManifestBytes, confinedRoot: sub),
                       let manifest = try? JSONDecoder().decode(DLCManifestModel.self, from: mData) else {
                     continue
                 }
@@ -1374,7 +1423,7 @@ enum ThemeStore {
                         let folderURL = sub.appendingPathComponent(folder, isDirectory: true)
                         if let files = try? FileManager.default.contentsOfDirectory(
                             at: folderURL,
-                            includingPropertiesForKeys: [.fileSizeKey],
+                            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
                             options: [.skipsHiddenFiles]
                         ) {
                             for f in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where f.pathExtension.lowercased() == "json" {
@@ -1383,15 +1432,13 @@ enum ThemeStore {
                         }
                     }
                 }
-                let canonicalSub = sub.standardizedFileURL.path + "/"
-                for rel in relPaths {
+                for rel in relPaths.prefix(128) {
                     let trimmed = rel.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains(".."), !trimmed.contains("\\") else {
                         continue
                     }
-                    let packURL = sub.appendingPathComponent(trimmed).standardizedFileURL
-                    guard packURL.path.hasPrefix(canonicalSub) else { continue }
-                    guard let pData = try? Data(contentsOf: packURL), pData.count <= maxCustomFileBytes,
+                    let packURL = sub.appendingPathComponent(trimmed)
+                    guard let pData = readBoundedRegularFile(at: packURL, maxBytes: maxCustomFileBytes, confinedRoot: sub),
                           let spec = try? JSONDecoder().decode(ThemeSpec.self, from: pData),
                           let compiled = CompiledTheme.compile(from: spec, isCustom: false, dlcPackOverride: dlcID) else {
                         continue
@@ -1412,16 +1459,12 @@ enum ThemeStore {
         for dir in customDirs {
             guard let files = try? FileManager.default.contentsOfDirectory(
                 at: dir,
-                includingPropertiesForKeys: [.fileSizeKey],
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
             for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 guard file.pathExtension.lowercased() == "json" else { continue }
-                if let attrs = try? file.resourceValues(forKeys: [.fileSizeKey]),
-                   let size = attrs.fileSize, size > maxCustomFileBytes {
-                    continue
-                }
-                guard let data = try? Data(contentsOf: file), data.count <= maxCustomFileBytes,
+                guard let data = readBoundedRegularFile(at: file, maxBytes: maxCustomFileBytes, confinedRoot: dir),
                       let spec = try? JSONDecoder().decode(ThemeSpec.self, from: data),
                       let compiled = CompiledTheme.compile(from: spec, isCustom: true) else {
                     continue

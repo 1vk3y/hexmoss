@@ -158,11 +158,17 @@ final class StateWatcher {
     /// source of truth for egg adoption & hatching) and triggers immediate profile reload.
     func runNyxoCLI(arguments: [String], onComplete: (@MainActor (Bool) -> Void)? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [
+        var candidates: [String] = []
+        // Prefer the signed bundled CLI inside Nyxo.app first so DMG-only installs
+        // work out of the box and never invoke an untrusted local binary first.
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/nyxo").path {
+            candidates.append(bundled)
+        }
+        candidates.append(contentsOf: [
             "\(home)/.local/bin/nyxo",
             "/opt/homebrew/bin/nyxo",
             "/usr/local/bin/nyxo",
-        ]
+        ])
         guard let binPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             onComplete?(false)
             return

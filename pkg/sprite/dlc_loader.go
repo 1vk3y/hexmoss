@@ -271,7 +271,15 @@ func InstallDLCBundle(sourcePath, dlcDir string) (*InstalledDLC, error) {
 
 // PackageDLCDirToZip validates a DLC folder and packages allowed files
 // (`dlc-manifest.json`, `.json`, `.sig`, `.md`, `.txt`) into a clean `.nyxodlc.zip`.
+// Existing regular destination files are replaced atomically; symlink targets are rejected.
 func PackageDLCDirToZip(srcDir, outZipPath string) (*DLCManifest, error) {
+	return PackageDLCDirToZipWithOptions(srcDir, outZipPath, true)
+}
+
+// PackageDLCDirToZipWithOptions validates a DLC folder and atomically packages
+// allowed regular files into outZipPath without ever truncating a target prior
+// to full validation or writing through symlinks.
+func PackageDLCDirToZipWithOptions(srcDir, outZipPath string, overwrite bool) (*DLCManifest, error) {
 	inst, err := LoadDLCDir(srcDir, true)
 	if err != nil {
 		return nil, err
@@ -282,27 +290,43 @@ func PackageDLCDirToZip(srcDir, outZipPath string) (*DLCManifest, error) {
 	if len(inst.Themes) == 0 {
 		return nil, fmt.Errorf("dlc %q has no valid packs to bundle", inst.Manifest.ID)
 	}
-	if dir := filepath.Dir(outZipPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return nil, err
-		}
+	if strings.TrimSpace(outZipPath) == "" {
+		return nil, fmt.Errorf("output zip path is empty")
 	}
-	f, err := os.Create(outZipPath)
-	if err != nil {
-		return nil, err
-	}
-	zw := zip.NewWriter(f)
 
+	// Refuse writing through an existing symlink or clobbering an existing file unless overwrite=true.
+	if st, lerr := os.Lstat(outZipPath); lerr == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to write dlc archive through symlink: %s", outZipPath)
+		}
+		if st.IsDir() {
+			return nil, fmt.Errorf("output path is a directory: %s", outZipPath)
+		}
+		if !overwrite {
+			return nil, fmt.Errorf("output archive already exists: %s (pass --force to overwrite)", outZipPath)
+		}
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat output path: %w", lerr)
+	}
+
+	// Walk, validate, and collect ALL files BEFORE creating any output file.
 	var files []string
+	var totalBytes int64
 	err = filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if info.IsDir() {
-			return nil
-		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("symlinks are forbidden inside dlc bundles: %s", path)
+		}
+		if info.IsDir() {
+			if path != srcDir && strings.HasPrefix(info.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("non-regular file is forbidden inside dlc bundles: %s", path)
 		}
 		rel, rerr := filepath.Rel(srcDir, path)
 		if rerr != nil {
@@ -312,40 +336,106 @@ func PackageDLCDirToZip(srcDir, outZipPath string) (*DLCManifest, error) {
 		if strings.HasPrefix(filepath.Base(rel), ".") || !isAllowedDLCFileExt(rel) {
 			return nil
 		}
+		if len(files)+1 > MaxDLCFilesPerBundle {
+			return fmt.Errorf("dlc exceeds maximum file count (%d)", MaxDLCFilesPerBundle)
+		}
+		totalBytes += info.Size()
+		if totalBytes > MaxDLCArchiveBytes {
+			return fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+		}
 		files = append(files, rel)
 		return nil
 	})
 	if err != nil {
-		_ = zw.Close()
-		_ = f.Close()
 		return nil, err
 	}
 	sort.Strings(files)
 
+	outDir := filepath.Dir(outZipPath)
+	if outDir == "" {
+		outDir = "."
+	}
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(outDir, ".nyxodlc-pack-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+
+	zw := zip.NewWriter(tmp)
+	var writtenBytes int64
 	for _, rel := range files {
+		srcPath := filepath.Join(srcDir, filepath.FromSlash(rel))
+		sf, oerr := os.Open(srcPath)
+		if oerr != nil {
+			_ = zw.Close()
+			_ = tmp.Close()
+			cleanup()
+			return nil, oerr
+		}
+		sinfo, serr := sf.Stat()
+		if serr != nil || !sinfo.Mode().IsRegular() {
+			_ = sf.Close()
+			_ = zw.Close()
+			_ = tmp.Close()
+			cleanup()
+			return nil, fmt.Errorf("source file is not a regular file: %s", rel)
+		}
+		remaining := MaxDLCArchiveBytes - writtenBytes
+		data, rerr := io.ReadAll(io.LimitReader(sf, remaining+1))
+		_ = sf.Close()
+		if rerr != nil {
+			_ = zw.Close()
+			_ = tmp.Close()
+			cleanup()
+			return nil, rerr
+		}
+		if int64(len(data)) > remaining {
+			_ = zw.Close()
+			_ = tmp.Close()
+			cleanup()
+			return nil, fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+		}
+		writtenBytes += int64(len(data))
+
 		w, cerr := zw.Create(rel)
 		if cerr != nil {
 			_ = zw.Close()
-			_ = f.Close()
+			_ = tmp.Close()
+			cleanup()
 			return nil, cerr
-		}
-		data, rerr := os.ReadFile(filepath.Join(srcDir, filepath.FromSlash(rel)))
-		if rerr != nil {
-			_ = zw.Close()
-			_ = f.Close()
-			return nil, rerr
 		}
 		if _, werr := w.Write(data); werr != nil {
 			_ = zw.Close()
-			_ = f.Close()
+			_ = tmp.Close()
+			cleanup()
 			return nil, werr
 		}
 	}
 	if err := zw.Close(); err != nil {
-		_ = f.Close()
+		_ = tmp.Close()
+		cleanup()
 		return nil, err
 	}
-	if err := f.Close(); err != nil {
+	if err := tmp.Chmod(0644); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return nil, err
+	}
+	// Re-check target symlink right before commit.
+	if st, lerr := os.Lstat(outZipPath); lerr == nil && st.Mode()&os.ModeSymlink != 0 {
+		cleanup()
+		return nil, fmt.Errorf("refusing to overwrite symlink: %s", outZipPath)
+	}
+	if err := os.Rename(tmpName, outZipPath); err != nil {
+		cleanup()
 		return nil, err
 	}
 	return inst.Manifest, nil
@@ -387,11 +477,17 @@ func copyAllowedDLCFiles(srcDir, dstDir string) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if info.IsDir() {
-			return nil
-		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("symlinks are not allowed in dlc directory: %s", path)
+		}
+		if info.IsDir() {
+			if path != srcDir && strings.HasPrefix(info.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("non-regular files are not allowed in dlc directory: %s", path)
 		}
 		rel, err := filepath.Rel(srcDir, path)
 		if err != nil {
@@ -404,16 +500,30 @@ func copyAllowedDLCFiles(srcDir, dstDir string) error {
 		if fileCount > MaxDLCFilesPerBundle {
 			return fmt.Errorf("dlc exceeds maximum file count (%d)", MaxDLCFilesPerBundle)
 		}
-		totalBytes += info.Size()
-		if totalBytes > MaxDLCArchiveBytes {
+		remaining := MaxDLCArchiveBytes - totalBytes
+		if remaining <= 0 {
 			return fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
 		}
-		dst := filepath.Join(dstDir, rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+		sf, err := os.Open(path)
+		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(path)
+		sinfo, serr := sf.Stat()
+		if serr != nil || !sinfo.Mode().IsRegular() {
+			_ = sf.Close()
+			return fmt.Errorf("non-regular file rejected: %s", rel)
+		}
+		data, err := io.ReadAll(io.LimitReader(sf, remaining+1))
+		_ = sf.Close()
 		if err != nil {
+			return err
+		}
+		if int64(len(data)) > remaining {
+			return fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+		}
+		totalBytes += int64(len(data))
+		dst := filepath.Join(dstDir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 			return err
 		}
 		return os.WriteFile(dst, data, 0600)
@@ -421,6 +531,20 @@ func copyAllowedDLCFiles(srcDir, dstDir string) error {
 }
 
 func extractSafeDLCZip(zipPath, dstDir string) error {
+	zinfo, err := os.Lstat(zipPath)
+	if err != nil {
+		return fmt.Errorf("stat dlc archive: %w", err)
+	}
+	if zinfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to open symlink dlc archive: %s", zipPath)
+	}
+	if !zinfo.Mode().IsRegular() {
+		return fmt.Errorf("dlc archive must be a regular file: %s", zipPath)
+	}
+	if zinfo.Size() > MaxDLCArchiveBytes {
+		return fmt.Errorf("dlc archive file exceeds %d bytes", MaxDLCArchiveBytes)
+	}
+
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return fmt.Errorf("open dlc archive: %w", err)

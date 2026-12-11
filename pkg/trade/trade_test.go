@@ -140,18 +140,23 @@ func TestAntiCheatRejectsTamperedNonceA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOffer: %v", err)
 	}
-	if _, _, _, err := AcceptOffer(offerCode, profBob, "sylva", sylva, idBob, "@bob", filepath.Join(tmp, "tb"), now); err != nil {
+	_, _, sessB, err := AcceptOffer(offerCode, profBob, "sylva", sylva, idBob, "@bob", filepath.Join(tmp, "tb"), now)
+	if err != nil {
 		t.Fatalf("AcceptOffer: %v", err)
 	}
 
 	// Malicious Alice tries to sign a DIFFERENT nonce_a to cherry-pick a Chroma mutation!
 	forgedFin := FinalizeEnvelope{
-		Version:    ProtocolVersion,
-		TradeID:    sessA.TradeID,
-		NonceA:     "deadbeefdeadbeefdeadbeefdeadbeef",
-		FromHandle: "@alice",
-		FromPubKey: idAlice.PubKeyB64,
-		CreatedAt:  now.Format(time.RFC3339),
+		Version:         ProtocolVersion,
+		TradeID:         sessA.TradeID,
+		NonceA:          "deadbeefdeadbeefdeadbeefdeadbeef",
+		NonceB:          sessB.NonceB,
+		OfferDigest:     sessB.OfferDigest,
+		AcceptDigest:    sessB.AcceptDigest,
+		FromHandle:      "@alice",
+		FromPubKey:      idAlice.PubKeyB64,
+		ResponderPubKey: idBob.PubKeyB64,
+		CreatedAt:       now.Format(time.RFC3339),
 	}
 	sig, err := signEnvelope(idAlice.PrivateKey, forgedFin)
 	if err != nil {
@@ -362,5 +367,88 @@ func TestLANDirectRoomEndToEndHandshake(t *testing.T) {
 	}
 	if hostOut.res.Mutation.TradeSeedHex != bobRes.Mutation.TradeSeedHex {
 		t.Fatalf("LAN trade seed mismatch: %s vs %s", hostOut.res.Mutation.TradeSeedHex, bobRes.Mutation.TradeSeedHex)
+	}
+}
+
+func TestFinalizeCodeCannotBeReusedAcrossResponders(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	reg := sprite.NewRegistry()
+
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+	idCarol, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "carol.key"))
+
+	profAlice, profBob, profCarol := growth.NewProfile(), growth.NewProfile(), growth.NewProfile()
+	astra, _ := reg.Get("astra")
+	pyro, _ := reg.Get("pyro")
+	sylva, _ := reg.Get("sylva")
+
+	offerCode, _, err := CreateOffer(profAlice, "astra", astra, idAlice, "@alice", filepath.Join(tmp, "ta"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptBob, _, _, err := AcceptOffer(offerCode, profBob, "pyro", pyro, idBob, "@bob", filepath.Join(tmp, "tb"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := AcceptOffer(offerCode, profCarol, "sylva", sylva, idCarol, "@carol", filepath.Join(tmp, "tc"), now); err != nil {
+		t.Fatal(err)
+	}
+
+	finForBob, _, err := CompleteTrade(acceptBob, profAlice, reg, filepath.Join(tmp, "pa"), idAlice, filepath.Join(tmp, "ta"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Carol MUST NOT be able to settle using Bob's finalize code!
+	if _, err := FinishTrade(finForBob, profCarol, reg, filepath.Join(tmp, "pc"), filepath.Join(tmp, "tc"), now); err == nil {
+		t.Fatalf("expected Carol to be blocked from reusing Bob's finalize code")
+	}
+	// Bob finishes cleanly.
+	if _, err := FinishTrade(finForBob, profBob, reg, filepath.Join(tmp, "pb"), filepath.Join(tmp, "tb"), now); err != nil {
+		t.Fatalf("expected Bob to finish trade cleanly: %v", err)
+	}
+}
+
+func TestStagedSettlementRecoversAfterInterruptedSaveAndBlocksOversizedProfile(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	reg := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+	profAlice, profBob := growth.NewProfile(), growth.NewProfile()
+	astra, _ := reg.Get("astra")
+	pyro, _ := reg.Get("pyro")
+
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	offerCode, _, err := CreateOffer(profAlice, "astra", astra, idAlice, "@alice", ta, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptCode, _, _, err := AcceptOffer(offerCode, profBob, "pyro", pyro, idBob, "@bob", tb, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fin1, res1, err := CompleteTradeStaged(acceptCode, profAlice, reg, filepath.Join(tmp, "pa"), idAlice, ta, now)
+	if err != nil {
+		t.Fatalf("CompleteTradeStaged first call: %v", err)
+	}
+	profAliceRetry := growth.NewProfile()
+	fin2, _, err := CompleteTradeStaged(acceptCode, profAliceRetry, reg, filepath.Join(tmp, "pa"), idAlice, ta, now)
+	if err != nil || fin2 != fin1 {
+		t.Fatalf("expected idempotent staged recovery: fin1=%q fin2=%q err=%v", fin1, fin2, err)
+	}
+	if err := CommitTradeSession(ta, res1.TradeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CompleteTradeStaged(acceptCode, profAliceRetry, reg, filepath.Join(tmp, "pa"), idAlice, ta, now); err == nil {
+		t.Fatalf("expected replay blocked after CommitTradeSession")
+	}
+
+	huge := growth.NewProfile()
+	huge.EnsureSpecies("astra").MutationTag = strings.Repeat("A", growth.MaxProfileBytes+1024)
+	if err := growth.SaveProfileAtomic(filepath.Join(tmp, "huge.json"), huge); err == nil {
+		t.Fatalf("expected SaveProfileAtomic to reject oversized profile")
 	}
 }

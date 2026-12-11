@@ -772,14 +772,17 @@ final class ForgeWorkshopWindowController: NSWindowController {
         completion: @escaping @MainActor (Int32, String, String) -> Void
     ) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var candidates = [
-            "\(home)/.local/bin/nyxo",
-            "/opt/homebrew/bin/nyxo",
-            "/usr/local/bin/nyxo",
-        ]
+        var candidates: [String] = []
+        // Always prefer the signed bundled CLI inside Nyxo.app first so BYOK secrets
+        // are never handed to an untrusted PATH/user-writable binary.
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/nyxo").path {
             candidates.append(bundled)
         }
+        candidates.append(contentsOf: [
+            "\(home)/.local/bin/nyxo",
+            "/opt/homebrew/bin/nyxo",
+            "/usr/local/bin/nyxo",
+        ])
         guard let binPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             completion(127, "", "nyxo binary not found in ~/.local/bin/nyxo, Homebrew, or Nyxo.app/Contents/Resources/bin/nyxo")
             return

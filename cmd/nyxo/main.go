@@ -272,7 +272,11 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	)
 
 	if fs.NArg() > 0 {
-		raw = []byte(strings.Join(fs.Args(), " "))
+		joined := strings.Join(fs.Args(), " ")
+		if int64(len(joined)) > adapter.MaxStateFileBytes {
+			return fail(fmt.Errorf("argument payload exceeds %d bytes", adapter.MaxStateFileBytes))
+		}
+		raw = []byte(joined)
 	} else if strings.TrimSpace(stateFlag) == "" {
 		raw, err = readBoundedStdin(stdin, adapter.MaxStateFileBytes)
 		if err != nil {
@@ -748,11 +752,13 @@ func runListCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func movePositionalAfterFlags(args []string) []string {
-	var flags, pos []string
+	var flags, pos, afterDash []string
+	hasDashDash := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			pos = append(pos, args[i+1:]...)
+			hasDashDash = true
+			afterDash = append(afterDash, args[i+1:]...)
 			break
 		}
 		if strings.HasPrefix(a, "-") && a != "-" {
@@ -764,6 +770,14 @@ func movePositionalAfterFlags(args []string) []string {
 		} else {
 			pos = append(pos, a)
 		}
+	}
+	if hasDashDash {
+		out := make([]string, 0, len(flags)+1+len(pos)+len(afterDash))
+		out = append(out, flags...)
+		out = append(out, "--")
+		out = append(out, pos...)
+		out = append(out, afterDash...)
+		return out
 	}
 	return append(flags, pos...)
 }

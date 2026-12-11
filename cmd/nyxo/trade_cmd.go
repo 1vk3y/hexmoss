@@ -118,7 +118,11 @@ func runTradeOfferCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, _ := growth.LoadProfile(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
+		return 1
+	}
 	reg, _ := loadRegistry(customDir)
 	if strings.TrimSpace(species) == "" {
 		species = prof.ActiveSpecies
@@ -181,7 +185,11 @@ func runTradeAcceptCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	offerCode := fs.Arg(0)
 
-	prof, _ := growth.LoadProfile(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
+		return 1
+	}
 	reg, _ := loadRegistry(customDir)
 	if strings.TrimSpace(species) == "" {
 		species = prof.ActiveSpecies
@@ -242,7 +250,11 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, _ := growth.LoadProfile(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
+		return 1
+	}
 	reg, _ := loadRegistry(customDir)
 	id, _, err := resolveTradeIdentityAndHandle("")
 	if err != nil {
@@ -250,14 +262,17 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	finCode, res, err := trade.CompleteTrade(fs.Arg(0), prof, reg, packsDir, id, tradesDir, time.Now().UTC())
+	finCode, res, err := trade.CompleteTradeStaged(fs.Arg(0), prof, reg, packsDir, id, tradesDir, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	if err := persistCompletedTrade(profileFile, prof, res); err != nil {
-		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
+		fmt.Fprintf(stderr, "error saving profile (trade session left recoverable for retry): %v\n", err)
 		return 1
+	}
+	if err := trade.CommitTradeSession(tradesDir, res.TradeID); err != nil {
+		fmt.Fprintf(stderr, "warning: trade saved to profile, failed to mark session completed: %v\n", err)
 	}
 
 	printTradeOutcomeCard(stdout, reg, prof, res, "交换完成 / Trade Completed (Step 3/3)")
@@ -293,17 +308,24 @@ func runTradeFinishCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, _ := growth.LoadProfile(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
+		return 1
+	}
 	reg, _ := loadRegistry(customDir)
 
-	res, err := trade.FinishTrade(fs.Arg(0), prof, reg, packsDir, tradesDir, time.Now().UTC())
+	res, err := trade.FinishTradeStaged(fs.Arg(0), prof, reg, packsDir, tradesDir, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	if err := persistCompletedTrade(profileFile, prof, res); err != nil {
-		fmt.Fprintf(stderr, "error saving profile: %v\n", err)
+		fmt.Fprintf(stderr, "error saving profile (trade session left recoverable for retry): %v\n", err)
 		return 1
+	}
+	if err := trade.CommitTradeSession(tradesDir, res.TradeID); err != nil {
+		fmt.Fprintf(stderr, "warning: trade saved to profile, failed to mark session completed: %v\n", err)
 	}
 
 	printTradeOutcomeCard(stdout, reg, prof, res, "验签成功 · 通信收货完成 / Trade Finalized")
@@ -352,7 +374,11 @@ func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, _ := growth.LoadProfile(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
+		return 1
+	}
 	reg, _ := loadRegistry(customDir)
 	id, resolvedHandle, err := resolveTradeIdentityAndHandle(handle)
 	if err != nil {
@@ -427,7 +453,11 @@ func runTradeJoinCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, _ := growth.LoadProfile(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
+		return 1
+	}
 	reg, _ := loadRegistry(customDir)
 	id, resolvedHandle, err := resolveTradeIdentityAndHandle(handle)
 	if err != nil {
@@ -489,7 +519,11 @@ func runTradeDemoCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	prof, _ := growth.LoadProfile(profileFile)
+	prof, err := growth.LoadProfile(profileFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading profile (preserving existing file): %v\n", err)
+		return 1
+	}
 	reg, _ := loadRegistry(customDir)
 	id, resolvedHandle, err := resolveTradeIdentityAndHandle("")
 	if err != nil {

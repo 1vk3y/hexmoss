@@ -93,36 +93,46 @@ type AcceptEnvelope struct {
 	Signature  string           `json:"signature,omitempty"`
 }
 
-// FinalizeEnvelope is Step 3 (Alice -> Bob): reveals nonce_a so Bob verifies
-// SHA256(nonce_a) == commit_a and derives the exact same unmanipulable mutation seed.
+// FinalizeEnvelope is Step 3 (Alice -> Bob): reveals nonce_a bound cryptographically
+// to both parties' public keys, nonce_b, and the exact offer & accept digests so a
+// finalize code can NEVER be replayed across different responders or accept envelopes.
 type FinalizeEnvelope struct {
-	Version    int    `json:"version"`
-	TradeID    string `json:"trade_id"`
-	NonceA     string `json:"nonce_a"`
-	FromHandle string `json:"from_handle"`
-	FromPubKey string `json:"from_pubkey"`
-	CreatedAt  string `json:"created_at"`
-	Signature  string `json:"signature,omitempty"`
+	Version         int    `json:"version"`
+	TradeID         string `json:"trade_id"`
+	NonceA          string `json:"nonce_a"`
+	NonceB          string `json:"nonce_b"`
+	OfferDigest     string `json:"offer_digest"`
+	AcceptDigest    string `json:"accept_digest"`
+	FromHandle      string `json:"from_handle"`
+	FromPubKey      string `json:"from_pubkey"`
+	ResponderPubKey string `json:"responder_pubkey"`
+	CreatedAt       string `json:"created_at"`
+	Signature       string `json:"signature,omitempty"`
 }
 
-// TradeSession stores local pending/completed Commit-Reveal state per trade_id.
+// TradeSession stores local pending/settling/completed Commit-Reveal state per trade_id.
 type TradeSession struct {
-	Version      int              `json:"version"`
-	TradeID      string           `json:"trade_id"`
-	Role         string           `json:"role"`   // "initiator" | "responder"
-	Status       string           `json:"status"` // "pending" | "accepted" | "completed"
-	CommitA      string           `json:"commit_a"`
-	NonceA       string           `json:"nonce_a,omitempty"`
-	NonceB       string           `json:"nonce_b,omitempty"`
-	MyHandle     string           `json:"my_handle"`
-	MyPubKey     string           `json:"my_pubkey"`
-	MyCreature   CreatureSnapshot `json:"my_creature"`
-	PeerHandle   string           `json:"peer_handle,omitempty"`
-	PeerPubKey   string           `json:"peer_pubkey,omitempty"`
-	PeerCreature CreatureSnapshot `json:"peer_creature,omitempty"`
-	TradeSeedHex string           `json:"trade_seed_hex,omitempty"`
-	CreatedAt    time.Time        `json:"created_at"`
-	CompletedAt  time.Time        `json:"completed_at,omitempty"`
+	Version       int              `json:"version"`
+	TradeID       string           `json:"trade_id"`
+	Role          string           `json:"role"`   // "initiator" | "responder"
+	Status        string           `json:"status"` // "pending" | "accepted" | "settling" | "completed"
+	CommitA       string           `json:"commit_a"`
+	NonceA        string           `json:"nonce_a,omitempty"`
+	NonceB        string           `json:"nonce_b,omitempty"`
+	OfferDigest   string           `json:"offer_digest,omitempty"`
+	AcceptDigest  string           `json:"accept_digest,omitempty"`
+	AcceptCode    string           `json:"accept_code,omitempty"`
+	FinalCode     string           `json:"final_code,omitempty"`
+	SettledResult *TradeResult     `json:"settled_result,omitempty"`
+	MyHandle      string           `json:"my_handle"`
+	MyPubKey      string           `json:"my_pubkey"`
+	MyCreature    CreatureSnapshot `json:"my_creature"`
+	PeerHandle    string           `json:"peer_handle,omitempty"`
+	PeerPubKey    string           `json:"peer_pubkey,omitempty"`
+	PeerCreature  CreatureSnapshot `json:"peer_creature,omitempty"`
+	TradeSeedHex  string           `json:"trade_seed_hex,omitempty"`
+	CreatedAt     time.Time        `json:"created_at"`
+	CompletedAt   time.Time        `json:"completed_at,omitempty"`
 }
 
 // MutationOutcome describes the deterministic mutation and link resonance
@@ -343,17 +353,22 @@ func CreateOffer(prof *growth.Profile, species string, theme *sprite.Theme, id *
 		return "", nil, err
 	}
 
+	offerDigest, err := envelopeDigest(env)
+	if err != nil {
+		return "", nil, err
+	}
 	sess := &TradeSession{
-		Version:    ProtocolVersion,
-		TradeID:    tradeID,
-		Role:       "initiator",
-		Status:     "pending",
-		CommitA:    commitA,
-		NonceA:     nonceA,
-		MyHandle:   cleanHandle,
-		MyPubKey:   id.PubKeyB64,
-		MyCreature: snap,
-		CreatedAt:  now.UTC(),
+		Version:     ProtocolVersion,
+		TradeID:     tradeID,
+		Role:        "initiator",
+		Status:      "pending",
+		CommitA:     commitA,
+		NonceA:      nonceA,
+		OfferDigest: offerDigest,
+		MyHandle:    cleanHandle,
+		MyPubKey:    id.PubKeyB64,
+		MyCreature:  snap,
+		CreatedAt:   now.UTC(),
 	}
 	if err := saveTradeSession(tradesDir, sess); err != nil {
 		return "", nil, err
@@ -382,8 +397,26 @@ func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, of
 	if err := verifyOfferEnvelope(&offer, now); err != nil {
 		return "", nil, nil, err
 	}
-	if existing, err := loadTradeSession(tradesDir, offer.TradeID); err == nil && existing.Status == "completed" {
-		return "", nil, nil, fmt.Errorf("trade %s is already completed (replay blocked)", offer.TradeID)
+	offerDigest, err := envelopeDigest(offer)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	unlock, err := acquireTradeLock(tradesDir, offer.TradeID)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	defer unlock()
+
+	if existing, err := loadTradeSession(tradesDir, offer.TradeID); err == nil {
+		if existing.Status == "completed" || existing.Status == "settling" {
+			return "", nil, nil, fmt.Errorf("trade %s is already completed (replay blocked)", offer.TradeID)
+		}
+		if existing.Role == "responder" && existing.Status == "accepted" &&
+			subtle.ConstantTimeCompare([]byte(existing.OfferDigest), []byte(offerDigest)) == 1 &&
+			existing.AcceptCode != "" {
+			// Idempotent repeat accept for the exact same offer returns the already-bound NXA1 code.
+			return existing.AcceptCode, &offer, existing, nil
+		}
 	}
 
 	cleanHandle := normalizeHandle(handle)
@@ -416,6 +449,10 @@ func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, of
 	if err != nil {
 		return "", nil, nil, err
 	}
+	acceptDigest, err := envelopeDigest(accept)
+	if err != nil {
+		return "", nil, nil, err
+	}
 
 	sess := &TradeSession{
 		Version:      ProtocolVersion,
@@ -424,6 +461,9 @@ func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, of
 		Status:       "accepted",
 		CommitA:      offer.CommitA,
 		NonceB:       nonceB,
+		OfferDigest:  offerDigest,
+		AcceptDigest: acceptDigest,
+		AcceptCode:   code,
 		MyHandle:     cleanHandle,
 		MyPubKey:     id.PubKeyB64,
 		MyCreature:   mySnap,
@@ -438,11 +478,21 @@ func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, of
 	return code, &offer, sess, nil
 }
 
-// CompleteTrade executes Step 3 (Alice): verifies Bob's NXA1 accept code, derives
-// the shared Commit-Reveal seed, applies Bob's creature + mutation + achievements
-// to Alice's profile, marks the session completed, and returns NXF1.<payload>
-// revealing nonce_a for Bob to verify and finalize atomically.
+// CompleteTrade executes Step 3 (Alice) and immediately commits the trade session.
 func CompleteTrade(acceptCode string, prof *growth.Profile, reg *sprite.Registry, packsDir string, id *forge.CreatorIdentity, tradesDir string, now time.Time) (string, *TradeResult, error) {
+	return completeTradeInternal(acceptCode, prof, reg, packsDir, id, tradesDir, now, true)
+}
+
+// CompleteTradeStaged executes Step 3 (Alice) in crash-safe two-phase mode:
+// it transitions the session to "settling" with the signed FinalCode persisted
+// so the caller can atomically save profile.json before calling CommitTradeSession.
+// Retrying with the exact same acceptCode after an interrupted profile save
+// recovers cleanly instead of falsely failing as a replay.
+func CompleteTradeStaged(acceptCode string, prof *growth.Profile, reg *sprite.Registry, packsDir string, id *forge.CreatorIdentity, tradesDir string, now time.Time) (string, *TradeResult, error) {
+	return completeTradeInternal(acceptCode, prof, reg, packsDir, id, tradesDir, now, false)
+}
+
+func completeTradeInternal(acceptCode string, prof *growth.Profile, reg *sprite.Registry, packsDir string, id *forge.CreatorIdentity, tradesDir string, now time.Time, commitNow bool) (string, *TradeResult, error) {
 	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize {
 		return "", nil, fmt.Errorf("missing Ed25519 identity")
 	}
@@ -463,6 +513,16 @@ func CompleteTrade(acceptCode string, prof *growth.Profile, reg *sprite.Registry
 	if err := verifyAcceptEnvelope(&accept, now); err != nil {
 		return "", nil, err
 	}
+	acceptDigest, err := envelopeDigest(accept)
+	if err != nil {
+		return "", nil, err
+	}
+
+	unlock, err := acquireTradeLock(tradesDir, accept.TradeID)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
 
 	sess, err := loadTradeSession(tradesDir, accept.TradeID)
 	if err != nil {
@@ -478,6 +538,25 @@ func CompleteTrade(acceptCode string, prof *growth.Profile, reg *sprite.Registry
 		return "", nil, fmt.Errorf("commit_a mismatch for trade %s", accept.TradeID)
 	}
 
+	if sess.Status == "settling" {
+		if subtle.ConstantTimeCompare([]byte(sess.AcceptDigest), []byte(acceptDigest)) != 1 || sess.FinalCode == "" {
+			return "", nil, fmt.Errorf("trade %s is already settling with a different accept envelope (replay blocked)", accept.TradeID)
+		}
+		seed := DeriveTradeSeed(sess.TradeID, sess.NonceA, accept.NonceB, sess.MyCreature.GenomeHash, accept.Creature.GenomeHash)
+		mut := EvaluateTradeMutation(seed, accept.Creature, sess.MyCreature, "for-initiator")
+		res, err := applyReceivedCreature(prof, reg, packsDir, sess.TradeID, "initiator", sess.MyCreature.Species, accept.FromHandle, accept.Creature, mut, now)
+		if err != nil {
+			return "", nil, err
+		}
+		if commitNow {
+			sess.Status = "completed"
+			if err := saveTradeSession(tradesDir, sess); err != nil {
+				return "", nil, err
+			}
+		}
+		return sess.FinalCode, res, nil
+	}
+
 	seed := DeriveTradeSeed(sess.TradeID, sess.NonceA, accept.NonceB, sess.MyCreature.GenomeHash, accept.Creature.GenomeHash)
 	mut := EvaluateTradeMutation(seed, accept.Creature, sess.MyCreature, "for-initiator")
 
@@ -487,12 +566,16 @@ func CompleteTrade(acceptCode string, prof *growth.Profile, reg *sprite.Registry
 	}
 
 	fin := FinalizeEnvelope{
-		Version:    ProtocolVersion,
-		TradeID:    sess.TradeID,
-		NonceA:     sess.NonceA,
-		FromHandle: sess.MyHandle,
-		FromPubKey: id.PubKeyB64,
-		CreatedAt:  now.UTC().Format(time.RFC3339),
+		Version:         ProtocolVersion,
+		TradeID:         sess.TradeID,
+		NonceA:          sess.NonceA,
+		NonceB:          accept.NonceB,
+		OfferDigest:     sess.OfferDigest,
+		AcceptDigest:    acceptDigest,
+		FromHandle:      sess.MyHandle,
+		FromPubKey:      id.PubKeyB64,
+		ResponderPubKey: accept.FromPubKey,
+		CreatedAt:       now.UTC().Format(time.RFC3339),
 	}
 	sig, err := signEnvelope(id.PrivateKey, fin)
 	if err != nil {
@@ -505,8 +588,15 @@ func CompleteTrade(acceptCode string, prof *growth.Profile, reg *sprite.Registry
 		return "", nil, err
 	}
 
-	sess.Status = "completed"
+	if commitNow {
+		sess.Status = "completed"
+	} else {
+		sess.Status = "settling"
+	}
 	sess.NonceB = accept.NonceB
+	sess.AcceptDigest = acceptDigest
+	sess.FinalCode = finCode
+	sess.SettledResult = res
 	sess.PeerHandle = accept.FromHandle
 	sess.PeerPubKey = accept.FromPubKey
 	sess.PeerCreature = accept.Creature
@@ -518,10 +608,18 @@ func CompleteTrade(acceptCode string, prof *growth.Profile, reg *sprite.Registry
 	return finCode, res, nil
 }
 
-// FinishTrade executes Step 4 (Bob): verifies Alice's NXF1 signature AND enforces
-// SHA256(nonce_a) == commit_a (cryptographically proving zero seed rigging), then
-// applies Alice's creature + mutation + achievements to Bob's profile.
+// FinishTrade executes Step 4 (Bob) and immediately commits the trade session.
 func FinishTrade(finalizeCode string, prof *growth.Profile, reg *sprite.Registry, packsDir, tradesDir string, now time.Time) (*TradeResult, error) {
+	return finishTradeInternal(finalizeCode, prof, reg, packsDir, tradesDir, now, true)
+}
+
+// FinishTradeStaged executes Step 4 (Bob) in crash-safe two-phase mode so the
+// caller can save profile.json atomically before calling CommitTradeSession.
+func FinishTradeStaged(finalizeCode string, prof *growth.Profile, reg *sprite.Registry, packsDir, tradesDir string, now time.Time) (*TradeResult, error) {
+	return finishTradeInternal(finalizeCode, prof, reg, packsDir, tradesDir, now, false)
+}
+
+func finishTradeInternal(finalizeCode string, prof *growth.Profile, reg *sprite.Registry, packsDir, tradesDir string, now time.Time, commitNow bool) (*TradeResult, error) {
 	if prof == nil {
 		return nil, fmt.Errorf("profile is nil")
 	}
@@ -540,6 +638,12 @@ func FinishTrade(finalizeCode string, prof *growth.Profile, reg *sprite.Registry
 		return nil, err
 	}
 
+	unlock, err := acquireTradeLock(tradesDir, fin.TradeID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	sess, err := loadTradeSession(tradesDir, fin.TradeID)
 	if err != nil {
 		return nil, fmt.Errorf("no matching local accepted session for trade %s: %w", fin.TradeID, err)
@@ -552,6 +656,19 @@ func FinishTrade(finalizeCode string, prof *growth.Profile, reg *sprite.Registry
 	}
 	if subtle.ConstantTimeCompare([]byte(sess.PeerPubKey), []byte(fin.FromPubKey)) != 1 {
 		return nil, fmt.Errorf("finalize signer public key does not match original offer sender")
+	}
+	// Cryptographic binding to THIS exact responder, nonce_b, offer, and accept response:
+	if subtle.ConstantTimeCompare([]byte(sess.MyPubKey), []byte(fin.ResponderPubKey)) != 1 {
+		return nil, fmt.Errorf("finalize code is bound to a different responder public key")
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.NonceB), []byte(fin.NonceB)) != 1 {
+		return nil, fmt.Errorf("finalize nonce_b does not match local accepted session")
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.OfferDigest), []byte(fin.OfferDigest)) != 1 {
+		return nil, fmt.Errorf("finalize offer_digest does not match local accepted offer")
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.AcceptDigest), []byte(fin.AcceptDigest)) != 1 {
+		return nil, fmt.Errorf("finalize accept_digest does not match local accept response")
 	}
 	// Anti-cheat Commit-Reveal proof: SHA256(revealed nonce_a) MUST equal commit_a!
 	gotCommit := ComputeCommit(fin.NonceA)
@@ -567,14 +684,42 @@ func FinishTrade(finalizeCode string, prof *growth.Profile, reg *sprite.Registry
 		return nil, err
 	}
 
-	sess.Status = "completed"
+	if commitNow {
+		sess.Status = "completed"
+	} else {
+		sess.Status = "settling"
+	}
 	sess.NonceA = fin.NonceA
+	sess.FinalCode = stripCodeWhitespace(finalizeCode)
+	sess.SettledResult = res
 	sess.TradeSeedHex = mut.TradeSeedHex
 	sess.CompletedAt = now.UTC()
 	if err := saveTradeSession(tradesDir, sess); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// CommitTradeSession finalizes a staged ("settling") trade session as "completed"
+// after the caller has durably persisted profile.json.
+func CommitTradeSession(tradesDir, tradeID string) error {
+	if strings.TrimSpace(tradesDir) == "" {
+		tradesDir = DefaultTradesDir()
+	}
+	unlock, err := acquireTradeLock(tradesDir, tradeID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	sess, err := loadTradeSession(tradesDir, tradeID)
+	if err != nil {
+		return err
+	}
+	if sess.Status == "completed" {
+		return nil
+	}
+	sess.Status = "completed"
+	return saveTradeSession(tradesDir, sess)
 }
 
 // InspectCode decodes and verifies any NXO1 / NXA1 / NXF1 trade code without
@@ -747,7 +892,7 @@ func applyReceivedCreature(
 		}
 	}
 
-	// If the peer sent a custom Workshop pack, sandbox-validate & install it locally!
+	// If the peer sent a custom Workshop pack, sandbox-validate, verify creator signature & install safely!
 	if len(recv.CustomPackJSON) > 0 {
 		loaded, err := sprite.LoadThemeBytes(recv.CustomPackJSON, slug+".json")
 		if err != nil {
@@ -759,10 +904,32 @@ func applyReceivedCreature(
 		if loaded.Name != slug {
 			return nil, fmt.Errorf("embedded pack slug %q does not match creature species %q", loaded.Name, slug)
 		}
+		if _, verr := forge.VerifyThemeSignature(loaded); verr != nil {
+			return nil, fmt.Errorf("embedded custom pack creator signature invalid: %w", verr)
+		}
 		if strings.TrimSpace(packsDir) == "" {
 			packsDir = forge.DefaultUserPacksDir()
 		}
 		dst := filepath.Join(packsDir, loaded.Name+".json")
+		// Avoid clobbering an existing local custom pack with a different genome!
+		if existing, lerr := sprite.LoadThemeFile(dst); lerr == nil && existing != nil {
+			existingHash, _ := forge.ComputeGenomeHash(existing)
+			incomingHash, _ := forge.ComputeGenomeHash(loaded)
+			if existingHash != "" && incomingHash != "" && existingHash != incomingHash {
+				suffix := strings.TrimPrefix(incomingHash, "sha256:")
+				if len(suffix) > 6 {
+					suffix = suffix[:6]
+				}
+				disambigSlug := loaded.Name
+				if len(disambigSlug)+1+len(suffix) > 32 {
+					disambigSlug = disambigSlug[:32-1-len(suffix)]
+				}
+				disambigSlug = strings.TrimRight(disambigSlug, "-_") + "-" + suffix
+				loaded.Name = disambigSlug
+				slug = disambigSlug
+				dst = filepath.Join(packsDir, loaded.Name+".json")
+			}
+		}
 		if err := forge.SaveThemePack(dst, loaded); err != nil {
 			return nil, fmt.Errorf("install traded custom pack: %w", err)
 		}
@@ -826,22 +993,22 @@ func applyReceivedCreature(
 		sp.Personality = string(pers)
 	}
 
-	// Permanent lineage & creator provenance stamp!
+	// Permanent lineage & creator provenance stamp (strictly bounded & sanitized)!
 	ot := normalizeHandle(recv.OriginalTrainer)
 	if ot == "" {
 		ot = normalizeHandle(peerHandle)
 	}
 	sp.OriginalTrainer = ot
 	sp.TradedAt = now.UTC()
-	sp.TradeCount = recv.TradeCount + 1
-	if recv.CreatorHandle != "" {
-		sp.CreatorHandle = recv.CreatorHandle
+	sp.TradeCount = clampInt(recv.TradeCount, 0, 100000) + 1
+	if h := sanitizeBoundedText(recv.CreatorHandle, 32); h != "" {
+		sp.CreatorHandle = h
 	}
-	if recv.CreatorTag != "" {
-		sp.CreatorTag = recv.CreatorTag
+	if tag := sanitizeBoundedText(recv.CreatorTag, 40); tag != "" {
+		sp.CreatorTag = tag
 	}
-	if recv.GenomeHash != "" {
-		sp.GenomeHash = recv.GenomeHash
+	if gh := sanitizeBoundedText(recv.GenomeHash, 72); gh != "" {
+		sp.GenomeHash = gh
 	}
 
 	// Apply Chroma mutation (or preserve incoming Chroma shift).
@@ -947,7 +1114,8 @@ func verifyFinalizeEnvelope(env *FinalizeEnvelope, now time.Time) error {
 	if env.Version != ProtocolVersion {
 		return fmt.Errorf("unsupported trade protocol version %d", env.Version)
 	}
-	if strings.TrimSpace(env.TradeID) == "" || len(env.NonceA) < 16 {
+	if strings.TrimSpace(env.TradeID) == "" || len(env.NonceA) < 16 || len(env.NonceB) < 16 ||
+		len(env.OfferDigest) != 64 || len(env.AcceptDigest) != 64 || strings.TrimSpace(env.ResponderPubKey) == "" {
 		return fmt.Errorf("malformed finalize envelope metadata")
 	}
 	if err := checkTimestampFresh(env.CreatedAt, now); err != nil {
@@ -971,6 +1139,10 @@ func validateCreatureSnapshot(c *CreatureSnapshot) error {
 	if c.Stage < 1 || c.Stage > sprite.MaxEvolutionsPerTheme {
 		return fmt.Errorf("invalid creature stage %d", c.Stage)
 	}
+	if len(c.DisplayName) > 96 || len(c.CreatorHandle) > 64 || len(c.CreatorTag) > 64 ||
+		len(c.GenomeHash) > 96 || len(c.OriginalTrainer) > 64 || len(c.Nickname) > 64 {
+		return fmt.Errorf("creature snapshot metadata field exceeds length limit")
+	}
 	if len(c.CustomPackJSON) > 0 {
 		if len(c.CustomPackJSON) > sprite.MaxThemeFileBytes {
 			return fmt.Errorf("embedded custom pack exceeds sandbox limit (%d bytes)", sprite.MaxThemeFileBytes)
@@ -981,6 +1153,9 @@ func validateCreatureSnapshot(c *CreatureSnapshot) error {
 		}
 		if th.IsEgg() {
 			return fmt.Errorf("mystery eggs cannot be traded")
+		}
+		if _, err := forge.VerifyThemeSignature(th); err != nil {
+			return fmt.Errorf("embedded custom pack signature invalid: %w", err)
 		}
 	}
 	return nil
@@ -1230,6 +1405,52 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+func envelopeDigest(env interface{}) (string, error) {
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func acquireTradeLock(tradesDir, tradeID string) (func(), error) {
+	if err := os.MkdirAll(tradesDir, 0700); err != nil {
+		return nil, err
+	}
+	lockPath := filepath.Join(tradesDir, "."+sanitizeTradeID(tradeID)+".lock")
+	for attempt := 0; attempt < 20; attempt++ {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if info, serr := os.Stat(lockPath); serr == nil && time.Since(info.ModTime()) > 30*time.Second {
+			_ = os.Remove(lockPath)
+			continue
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("trade %s is currently locked by another process; retry shortly", tradeID)
+}
+
+func sanitizeBoundedText(raw string, maxRunes int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+		count++
+		if count >= maxRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func shortPrefix(s string, n int) string {

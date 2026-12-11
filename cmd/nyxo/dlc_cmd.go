@@ -346,8 +346,12 @@ func runDLCPackCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dlc pack", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	var outPath string
+	var (
+		outPath string
+		force   bool
+	)
 	fs.StringVar(&outPath, "out", "", "Output .nyxodlc.zip archive path (defaults to <id>-<version>.nyxodlc.zip)")
+	fs.BoolVar(&force, "force", false, "Allow overwriting an existing output archive file")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -366,10 +370,11 @@ func runDLCPackCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error reading dlc manifest: %v\n", err)
 			return 1
 		}
-		outPath = fmt.Sprintf("%s-%s.nyxodlc.zip", m.ID, strings.TrimPrefix(m.Version, "v"))
+		cleanVer := strings.TrimPrefix(strings.TrimSpace(m.Version), "v")
+		outPath = filepath.Base(fmt.Sprintf("%s-%s.nyxodlc.zip", m.ID, cleanVer))
 	}
 
-	manifest, err := sprite.PackageDLCDirToZip(srcDir, outPath)
+	manifest, err := sprite.PackageDLCDirToZipWithOptions(srcDir, outPath, force)
 	if err != nil {
 		fmt.Fprintf(stderr, "error packaging dlc: %v\n", err)
 		return 1

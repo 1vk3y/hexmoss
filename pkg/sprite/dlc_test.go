@@ -218,3 +218,63 @@ func TestShippedInsectMicroSampleDLC(t *testing.T) {
 		t.Fatalf("FormatLevelBadge(12, zh) = %q, want 蜕壳期", got)
 	}
 }
+
+func TestDLCPackSecurityVersionSymlinkAndNoTruncate(t *testing.T) {
+	// 1. Unsafe version strings with path separators/traversal must fail validation.
+	for _, bad := range []string{"../evil", "1.0/../../pwn", `1.0\bad`, "1.0\x1b[31m", " "} {
+		if err := ValidateDLCVersion(bad); err == nil {
+			t.Fatalf("expected ValidateDLCVersion(%q) to fail", bad)
+		}
+	}
+
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "bad_src")
+	if err := os.MkdirAll(filepath.Join(srcDir, "packs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(srcDir, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Hidden .git/secret.json should be skipped on valid pack
+	_ = os.WriteFile(filepath.Join(srcDir, ".git", "config.json"), []byte(`{"secret":true}`), 0644)
+	_ = os.WriteFile(filepath.Join(srcDir, DLCManifestFilename), []byte(`{"id":"safe_pack","name":"Safe","version":"1.0.0","species_files":["packs/bug.json"]}`), 0644)
+	_ = os.WriteFile(filepath.Join(srcDir, "packs", "bug.json"), []byte(`{"name":"safe_bug","displayName":"SafeBug","element":"grass","renderMode":"pixel","width":4,"height":2,"palette":{".":"transparent","G":"#4CE0C5"},"states":{"idle":{"fps":2,"frames":[{"pixels":["....",".GG.",".GG.","...."]}]}}}`), 0644)
+
+	// 2. Existing regular file must NOT be overwritten when overwrite=false
+	victim := filepath.Join(tmp, "victim.txt")
+	_ = os.WriteFile(victim, []byte("precious"), 0644)
+	if _, err := PackageDLCDirToZipWithOptions(srcDir, victim, false); err == nil {
+		t.Fatalf("expected overwrite=false to refuse overwriting existing file")
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "precious" {
+		t.Fatalf("existing file was modified/truncated: %q", string(got))
+	}
+
+	// 3. Symlink output target must NEVER be overwritten or truncated even with overwrite=true
+	symOut := filepath.Join(tmp, "out-link.zip")
+	if err := os.Symlink(victim, symOut); err != nil {
+		t.Skip("symlink unavailable")
+	}
+	if _, err := PackageDLCDirToZipWithOptions(srcDir, symOut, true); err == nil {
+		t.Fatalf("expected symlink destination to be rejected")
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "precious" {
+		t.Fatalf("symlink target was modified/truncated: %q", string(got))
+	}
+
+	// 4. Valid pack must skip hidden .git directory
+	goodZip := filepath.Join(tmp, "good.nyxodlc.zip")
+	if _, err := PackageDLCDirToZipWithOptions(srcDir, goodZip, false); err != nil {
+		t.Fatalf("valid pack failed: %v", err)
+	}
+	zr, err := zip.OpenReader(goodZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if strings.Contains(f.Name, ".git") {
+			t.Fatalf("hidden directory file leaked into zip: %s", f.Name)
+		}
+	}
+}

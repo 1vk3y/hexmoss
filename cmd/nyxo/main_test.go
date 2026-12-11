@@ -503,3 +503,18 @@ func TestDLCCLIEndToEnd(t *testing.T) {
 		t.Fatalf("expected profile XP/level to remain intact after DLC removal: %+v err=%v", loadedProf, err)
 	}
 }
+
+func TestMovePositionalAfterFlagsAndEmitArgLimit(t *testing.T) {
+	reordered := movePositionalAfterFlags([]string{"--name", "fox", "--", "-leading-dash-prompt"})
+	want := "--name fox -- -leading-dash-prompt"
+	if got := strings.Join(reordered, " "); got != want {
+		t.Fatalf("movePositionalAfterFlags = %q, want %q", got, want)
+	}
+
+	// Emit argv payload exceeding MaxStateFileBytes must be rejected.
+	var out, errBuf bytes.Buffer
+	hugeArg := strings.Repeat("x", int(adapter.MaxStateFileBytes)+128)
+	if code := run([]string{"emit", "--from", "opencode", "--state-file", filepath.Join(t.TempDir(), "s.json"), hugeArg}, nil, &out, &errBuf); code == 0 {
+		t.Fatalf("expected oversized emit argv payload to fail")
+	}
+}

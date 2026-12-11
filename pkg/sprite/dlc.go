@@ -3,8 +3,24 @@ package sprite
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+var safeDLCVersionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$`)
+
+// ValidateDLCVersion ensures a DLC manifest version is safe for display and filenames
+// (forbids path separators, traversal sequences, whitespace, and control chars).
+func ValidateDLCVersion(raw string) error {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return fmt.Errorf("version must not be empty")
+	}
+	if strings.Contains(v, "..") || !safeDLCVersionRe.MatchString(v) {
+		return fmt.Errorf("invalid dlc version %q (allowed: 1-32 chars of A-Z, a-z, 0-9, '.', '_', '-')", raw)
+	}
+	return nil
+}
 
 // DLCManifest defines the forward-compatible schema for pluggable themed
 // expansion packs (`dlc-manifest.json`), keeping core global creatures clean
@@ -59,9 +75,10 @@ func ValidateDLCManifest(m *DLCManifest) error {
 	if strings.TrimSpace(m.Name) == "" && strings.TrimSpace(m.TitleEN) == "" && strings.TrimSpace(m.TitleZH) == "" {
 		return fmt.Errorf("dlc %q must specify name or title", m.ID)
 	}
-	if strings.TrimSpace(m.Version) == "" {
-		return fmt.Errorf("dlc %q must specify version", m.ID)
+	if err := ValidateDLCVersion(m.Version); err != nil {
+		return fmt.Errorf("dlc %q: %w", m.ID, err)
 	}
+	m.Version = strings.TrimSpace(m.Version)
 	for field, val := range map[string]string{
 		"name":        m.Name,
 		"title_zh":    m.TitleZH,

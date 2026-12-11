@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var themes: [CompiledTheme] = []
     private var loadedDLCs: [String: DLCManifestModel] = [:]
     private var loadedDLCOrder: [String] = []
+    private var themeReloadGeneration: UInt64 = 0
     private var progressionThemePref: String = "auto"
     private var disabledDLCs: [String] = []
     private var activeThemeName: String = "astra"
@@ -144,7 +145,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configStore.start()
         disabledDLCs = configStore.current.disabledDLCs
         progressionThemePref = configStore.current.progressionTheme
-        reloadThemeBundle()
+        // Load trusted embedded Core Atlas synchronously for instant launch,
+        // then discover external DLC & Workshop packs asynchronously off the main thread.
+        themes = ThemeStore.loadBuiltinOnly()
         applyConfig(configStore.current, initial: true, fromExternal: false)
 
         if currentTheme() == nil, let first = themes.first {
@@ -158,13 +161,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupWindowTracker()
         setupGlobalHotKeyAndOptionGrab()
         reconcileAll(forceOrder: true)
+
+        reloadThemeBundleAsync(desiredSpecies: normalizeSpeciesSlug(configStore.current.activeSpecies))
     }
 
-    private func reloadThemeBundle() {
-        let res = ThemeStore.loadBundle(disabledDLCs: disabledDLCs)
-        themes = res.themes
-        loadedDLCs = res.dlcs
-        loadedDLCOrder = res.dlcOrder
+    private func reloadThemeBundleAsync(
+        desiredSpecies: String? = nil,
+        onFinished: (@MainActor (Int, Int) -> Void)? = nil
+    ) {
+        themeReloadGeneration &+= 1
+        let gen = themeReloadGeneration
+        let disabledCopy = disabledDLCs
+        Task.detached(priority: .userInitiated) {
+            let res = ThemeStore.loadBundle(disabledDLCs: disabledCopy)
+            await MainActor.run { [weak self] in
+                guard let self = self, self.themeReloadGeneration == gen else { return }
+                self.themes = res.themes
+                self.loadedDLCs = res.dlcs
+                self.loadedDLCOrder = res.dlcOrder
+                if let want = desiredSpecies, !want.isEmpty, self.themes.contains(where: { $0.name == want }) {
+                    self.activeThemeName = want
+                } else if self.currentTheme() == nil, let first = self.themes.first {
+                    self.activeThemeName = first.name
+                }
+                if self.panel != nil {
+                    self.resizePanelForThemeOrScale()
+                }
+                self.rebuildStatusMenu()
+                onFinished?(self.speciesThemes.count, self.loadedDLCOrder.count)
+            }
+        }
     }
 
     private func activeProgressionTheme(for theme: CompiledTheme?) -> ProgressionThemeModel? {
@@ -318,9 +344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         progressionThemePref = cfg.progressionTheme
 
         let normalizedSpecies = normalizeSpeciesSlug(cfg.activeSpecies)
-        // Auto-discover newly forged packs or DLC toggles if CLI updated packs/config!
-        if disabledDLCsChanged || !themes.contains(where: { $0.name == normalizedSpecies }) {
-            reloadThemeBundle()
+        // Auto-discover newly forged packs or DLC toggles asynchronously off the main thread!
+        if !initial && (disabledDLCsChanged || !themes.contains(where: { $0.name == normalizedSpecies })) {
+            reloadThemeBundleAsync(desiredSpecies: normalizedSpecies)
         }
         let resolvedSpecies: String
         if themes.contains(where: { $0.name == normalizedSpecies }) {
@@ -769,7 +795,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 lastCelebratedTradeAt = ts
                 let slug = (tr.species ?? activeThemeName).lowercased()
                 if !themes.contains(where: { $0.name == slug }) {
-                    reloadThemeBundle()
+                    reloadThemeBundleAsync(desiredSpecies: slug)
                 }
                 let isChroma = (tr.chroma == true) && ((tr.chromaHueShift ?? 0) != 0)
                 let hue = isChroma ? ((tr.chromaHueShift ?? 0) % 360 + 360) % 360 : 0
@@ -2100,19 +2126,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let ctrl = ForgeWorkshopWindowController(locale: self.uiLocale)
                 ctrl.onForgeCompleted = { [weak self] forgedSlug, equipped in
                     guard let self = self else { return }
-                    self.reloadThemeBundle()
-                    if equipped && !forgedSlug.isEmpty && self.themes.contains(where: { $0.name == forgedSlug }) {
-                        self.activeThemeName = forgedSlug
-                        self.previewStageOverride = nil
-                        self.frameIndex = 0
-                        self.resizePanelForThemeOrScale()
+                    self.reloadThemeBundleAsync(desiredSpecies: equipped ? forgedSlug : nil) { [weak self] _, _ in
+                        guard let self = self else { return }
+                        if equipped && !forgedSlug.isEmpty && self.themes.contains(where: { $0.name == forgedSlug }) {
+                            self.activeThemeName = forgedSlug
+                            self.previewStageOverride = nil
+                            self.frameIndex = 0
+                            self.resizePanelForThemeOrScale()
+                        }
+                        let toast = equipped
+                            ? self.t("✦ 工坊新伙伴已上场：\(forgedSlug)", "✦ Forged & Equipped: \(forgedSlug)")
+                            : self.t("✦ 已登记入图鉴：\(forgedSlug)", "✦ Registered in Atlas: \(forgedSlug)")
+                        self.showToast(toast, accent: NSColor(hex: "#4CE0C5")!, duration: 3.0)
+                        self.reconcileAll(forceOrder: true)
+                        self.rebuildStatusMenu()
                     }
-                    let toast = equipped
-                        ? self.t("✦ 工坊新伙伴已上场：\(forgedSlug)", "✦ Forged & Equipped: \(forgedSlug)")
-                        : self.t("✦ 已登记入图鉴：\(forgedSlug)", "✦ Registered in Atlas: \(forgedSlug)")
-                    self.showToast(toast, accent: NSColor(hex: "#4CE0C5")!, duration: 3.0)
-                    self.reconcileAll(forceOrder: true)
-                    self.rebuildStatusMenu()
                 }
                 self.forgeWorkshop = ctrl
             }
@@ -2320,18 +2348,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func reloadCustomPacksFromMenu() {
-        let before = speciesThemes.count
-        reloadThemeBundle()
-        let after = speciesThemes.count
-        showToast(
-            t("✓ 图鉴已刷新（共 \(after) 物种 · \(loadedDLCOrder.count) 资料片）", "✓ Atlas Reloaded (\(after) species · \(loadedDLCOrder.count) DLCs)"),
-            accent: NSColor(hex: "#4CE0C5")!,
-            duration: 2.2
-        )
-        if before != after || currentTheme() != nil {
-            resizePanelForThemeOrScale()
+        reloadThemeBundleAsync { [weak self] after, dlcCount in
+            guard let self = self else { return }
+            self.showToast(
+                self.t("✓ 图鉴已刷新（共 \(after) 物种 · \(dlcCount) 资料片）", "✓ Atlas Reloaded (\(after) species · \(dlcCount) DLCs)"),
+                accent: NSColor(hex: "#4CE0C5")!,
+                duration: 2.2
+            )
         }
-        rebuildStatusMenu()
     }
 
     @objc private func selectProgressionThemeFromMenu(_ sender: NSMenuItem) {
@@ -2451,11 +2475,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func reloadCustomThemes() {
-        reloadThemeBundle()
-        if currentTheme() == nil, let first = themes.first {
-            activeThemeName = first.name
-        }
-        resizePanelForThemeOrScale()
+        reloadThemeBundleAsync()
     }
 
     @objc private func selectScale(_ sender: NSMenuItem) {
