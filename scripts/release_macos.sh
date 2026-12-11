@@ -108,7 +108,7 @@ if [ "$SKIP_SIGN" -eq 0 ]; then
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$STAGE_DIR/nyxo"
   codesign --verify --strict --verbose=2 "$STAGE_DIR/nyxo"
   for arch in arm64 x86_64; do
-    codesign -dv --arch="$arch" "$STAGE_DIR/nyxo" 2>&1 | grep -q "Authority=Developer ID Application" || {
+    codesign -dvv --arch="$arch" "$STAGE_DIR/nyxo" 2>&1 | grep -q "Authority=Developer ID Application" || {
       echo "ERROR: CLI slice $arch missing Developer ID Application authority" >&2
       exit 1
     }
@@ -192,7 +192,7 @@ lipo -info "$CLI_VERIFY_DIR/nyxo"
 if [ "$SKIP_SIGN" -eq 0 ]; then
   codesign --verify --strict --verbose=2 "$CLI_VERIFY_DIR/nyxo"
   for arch in arm64 x86_64; do
-    codesign -dv --arch="$arch" "$CLI_VERIFY_DIR/nyxo" 2>&1 | grep -q "Authority=Developer ID Application" || {
+    codesign -dvv --arch="$arch" "$CLI_VERIFY_DIR/nyxo" 2>&1 | grep -q "Authority=Developer ID Application" || {
       echo "ERROR: extracted tarball CLI slice $arch missing Developer ID signature" >&2
       exit 1
     }
