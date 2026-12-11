@@ -43,11 +43,17 @@ swiftc -O \
   "$SCRIPT_DIR/Sources/main.swift" \
   -o "$MACOS_DIR/Nyxo"
 
-echo "3/4 Installing Info.plist & AppIcon..."
+echo "3/4 Installing Info.plist, AppIcon & Licenses..."
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
 if [ -f "$SCRIPT_DIR/Resources/AppIcon.icns" ]; then
   cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 fi
+mkdir -p "$RES_DIR/Licenses"
+for f in LICENSE ASSETS_LICENSE.md NOTICE THIRD_PARTY_NOTICES.md; do
+  if [ -f "$REPO_ROOT/$f" ]; then
+    cp "$REPO_ROOT/$f" "$RES_DIR/Licenses/$f"
+  fi
+done
 
 echo "4/4 Ad-hoc signing local bundle..."
 if command -v codesign >/dev/null 2>&1; then

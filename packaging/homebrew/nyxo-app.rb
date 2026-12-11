@@ -8,12 +8,13 @@ cask "nyxo-app" do
   homepage "https://github.com/1vk3y/nyxo"
 
   depends_on macos: ">= :ventura"
+  depends_on formula: "1vk3y/nyxo/nyxo"
 
   app "Nyxo.app"
-  binary "#{appdir}/Nyxo.app/Contents/Resources/bin/nyxo"
 
   caveats <<~EOS
-    Nyxo.app already bundles the `nyxo` CLI into your PATH (no need to install the `nyxo` formula separately).
+    This cask installs Nyxo.app and automatically installs the `nyxo` CLI via the
+    `1vk3y/nyxo/nyxo` formula (with zero binary path conflicts).
     Wire your AI coding CLI hooks and choose your first partner:
       nyxo init claude   # or: agy | codex | gemini | opencode
       nyxo start

@@ -11,3 +11,9 @@ Upstream Historical Attribution:
 Earlier foundational prototypes of Nyxo evolved from the author's open-source
 project Terminal Buddy (term-pet, https://github.com/1vk3y/term-pet), originally
 published under the Apache License, Version 2.0.
+
+Third-Party Open-Source Licenses & Corresponding Source:
+Binary distributions statically link Go runtime libraries and third-party Go
+modules. Full verbatim copyright notices and disclaimers are provided in
+THIRD_PARTY_NOTICES.md. Corresponding AGPL-3.0-only engine source code is
+published at https://github.com/1vk3y/nyxo under the matching release tag.
