@@ -251,8 +251,42 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		completed     bool
 		cachedAccHash string
 		cachedFinCode string
+		cachedResult  *TradeResult
+		graceTimer    *time.Timer
 		resultCh      = make(chan *TradeResult, 1)
 	)
+
+	signalDone := func(res *TradeResult) {
+		if res == nil {
+			return
+		}
+		select {
+		case resultCh <- res:
+		default:
+		}
+	}
+
+	writeFinalizeResp := func(w http.ResponseWriter, r *http.Request, finCode string, res *TradeResult) {
+		payload, _ := json.Marshal(lanAcceptResponse{FinalizeCode: finCode})
+		payload = append(payload, '\n')
+		w.Header().Set("Content-Type", "application/json")
+		_, werr := w.Write(payload)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// Only start a fallback shutdown grace timer when the response bytes were
+		// actually written cleanly to a live peer connection. If the write failed
+		// (disconnect mid-response), keep the room open so the peer can reconnect
+		// and retrieve cachedFinCode idempotently!
+		if werr == nil && r.Context().Err() == nil {
+			if graceTimer != nil {
+				graceTimer.Stop()
+			}
+			graceTimer = time.AfterFunc(2*time.Second, func() {
+				signalDone(res)
+			})
+		}
+	}
 
 	checkAuth := func(r *http.Request) bool {
 		got := strings.ToUpper(strings.TrimSpace(r.Header.Get(roomTokenHeader)))
@@ -307,8 +341,7 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		accDigest, _ := envelopeDigest(acceptPreview)
 		if completed {
 			if accDigest != "" && subtle.ConstantTimeCompare([]byte(accDigest), []byte(cachedAccHash)) == 1 && cachedFinCode != "" {
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(lanAcceptResponse{FinalizeCode: cachedFinCode})
+				writeFinalizeResp(w, r, cachedFinCode, cachedResult)
 				return
 			}
 			http.Error(w, "trade already finalized", http.StatusConflict)
@@ -337,12 +370,30 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		completed = true
 		cachedAccHash = accDigest
 		cachedFinCode = finCode
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(lanAcceptResponse{FinalizeCode: finCode})
-		select {
-		case resultCh <- res:
-		default:
+		cachedResult = res
+		writeFinalizeResp(w, r, finCode, res)
+	})
+
+	mux.HandleFunc("/v1/ack", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		if !checkAuth(r) {
+			http.Error(w, "invalid room token", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !completed || cachedResult == nil {
+			http.Error(w, "trade not finalized yet", http.StatusConflict)
+			return
+		}
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+		w.WriteHeader(http.StatusNoContent)
+		signalDone(cachedResult)
 	})
 
 	srv := &http.Server{
@@ -369,6 +420,11 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 	defer timer.Stop()
 
 	shutdown := func() {
+		mu.Lock()
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+		mu.Unlock()
 		shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shCtx)
@@ -376,15 +432,19 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 
 	select {
 	case res := <-resultCh:
-		// Give the TLS HTTP response a brief moment to flush cleanly before closing.
-		time.Sleep(150 * time.Millisecond)
 		shutdown()
 		return res, nil
 	case serr := <-errCh:
 		shutdown()
 		return nil, serr
 	case <-timer.C:
+		mu.Lock()
+		res := cachedResult
+		mu.Unlock()
 		shutdown()
+		if res != nil {
+			return res, nil
+		}
 		return nil, fmt.Errorf("LAN trade room timed out waiting for a peer (%s)", timeout)
 	case <-ctx.Done():
 		shutdown()
@@ -495,6 +555,7 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 	}
 
 	// 4. Cryptographically verify SHA256(nonce_a) == commit_a and finish trade atomically!
+	var finalRes *TradeResult
 	if strings.TrimSpace(opts.ProfilePath) != "" {
 		res, updatedProf, ferr := FinishTradeToProfile(accResp.FinalizeCode, opts.ProfilePath, opts.Registry, opts.PacksDir, opts.TradesDir, time.Now().UTC())
 		if ferr != nil {
@@ -503,9 +564,23 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 		if opts.Profile != nil && updatedProf != nil {
 			*opts.Profile = *updatedProf
 		}
-		return res, nil
+		finalRes = res
+	} else {
+		res, ferr := FinishTrade(accResp.FinalizeCode, opts.Profile, opts.Registry, opts.PacksDir, opts.TradesDir, time.Now().UTC())
+		if ferr != nil {
+			return nil, ferr
+		}
+		finalRes = res
 	}
-	return FinishTrade(accResp.FinalizeCode, opts.Profile, opts.Registry, opts.PacksDir, opts.TradesDir, time.Now().UTC())
+
+	// 5. Acknowledge receipt to host so the LAN room can close immediately (best-effort).
+	if reqAck, aerr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/ack", nil); aerr == nil {
+		reqAck.Header.Set(roomTokenHeader, roomSecret)
+		if respAck, derr := client.Do(reqAck); derr == nil && respAck != nil {
+			_ = respAck.Body.Close()
+		}
+	}
+	return finalRes, nil
 }
 
 func generateRoomToken(length int) (string, error) {

@@ -175,6 +175,15 @@ func LoadCustomThemesFromDirs(dirs []string) LoadResult {
 				})
 				continue
 			}
+			// Only honor local_alias when the receiver explicitly stored the file
+			// under `<local_alias>.json` so a dropped/foreign pack cannot remap an
+			// unrelated species slug via an unsigned local_alias field.
+			if theme.LocalAlias != "" {
+				stem := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+				if stem != theme.LocalAlias {
+					theme.LocalAlias = ""
+				}
+			}
 			key := theme.EffectiveSlug()
 			if _, exists := byName[key]; !exists {
 				order = append(order, key)

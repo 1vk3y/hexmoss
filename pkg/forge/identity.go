@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,32 +28,91 @@ type CreatorIdentity struct {
 	PubKeyShort string
 }
 
-// EnsureCreatorIdentity loads an existing Ed25519 creator keypair from keyPath
-// or generates and saves a new one (0600 permissions) on first use.
+func loadExistingIdentityFile(keyPath string) (*CreatorIdentity, error) {
+	info, err := os.Lstat(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing symlink creator identity key: %s", keyPath)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("creator identity key must be a regular file: %s", keyPath)
+	}
+	f, err := os.Open(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return nil, err
+	}
+	seed, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
+	if decErr != nil || len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("corrupt creator identity key at %s (preserving existing file; refuse to silently rotate)", keyPath)
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	return identityFromPrivate(priv), nil
+}
+
+// EnsureCreatorIdentity loads an existing Ed25519 creator keypair from keyPath,
+// or atomically and exclusively creates a new one (0600) ONLY when keyPath does
+// not exist. Unreadable or corrupt existing key files are NEVER silently rotated
+// or overwritten, and concurrent first-run creators safely converge on one key.
 func EnsureCreatorIdentity(keyPath string) (*CreatorIdentity, error) {
 	if strings.TrimSpace(keyPath) == "" {
 		keyPath = DefaultIdentityKeyPath()
 	}
-	if data, err := os.ReadFile(keyPath); err == nil {
-		seed, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
-		if decErr == nil && len(seed) == ed25519.SeedSize {
-			priv := ed25519.NewKeyFromSeed(seed)
-			return identityFromPrivate(priv), nil
-		}
+	id, err := loadExistingIdentityFile(keyPath)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("load creator identity key: %w", err)
 	}
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate Ed25519 creator key: %w", err)
 	}
-	_ = pub
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
+	dir := filepath.Dir(keyPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create creator key dir: %w", err)
 	}
 	encoded := base64.StdEncoding.EncodeToString(priv.Seed()) + "\n"
-	if err := os.WriteFile(keyPath, []byte(encoded), 0600); err != nil {
-		return nil, fmt.Errorf("write creator key: %w", err)
+
+	tmp, err := os.CreateTemp(dir, ".creator-key-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create temp creator key: %w", err)
 	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return nil, fmt.Errorf("chmod temp creator key: %w", err)
+	}
+	if _, err := tmp.Write([]byte(encoded)); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return nil, fmt.Errorf("write temp creator key: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("close temp creator key: %w", err)
+	}
+
+	// Atomic exclusive commit: if a concurrent first-run process created keyPath
+	// simultaneously, os.Link returns os.ErrExist and we reload the winner's key!
+	if err := os.Link(tmpName, keyPath); err != nil {
+		cleanup()
+		if errors.Is(err, os.ErrExist) {
+			return loadExistingIdentityFile(keyPath)
+		}
+		return nil, fmt.Errorf("commit creator key: %w", err)
+	}
+	_ = os.Remove(tmpName)
 	return identityFromPrivate(priv), nil
 }
 

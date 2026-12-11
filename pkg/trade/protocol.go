@@ -532,11 +532,29 @@ func CompleteTradeToProfile(acceptCode, profilePath string, reg *sprite.Registry
 	if sess.Role != "initiator" {
 		return "", nil, nil, fmt.Errorf("trade %s belongs to role %q, expected initiator", accept.TradeID, sess.Role)
 	}
-	if sess.Status == "completed" {
-		return "", nil, nil, fmt.Errorf("trade %s is already completed (replay blocked)", accept.TradeID)
+	if subtle.ConstantTimeCompare([]byte(sess.MyPubKey), []byte(id.PubKeyB64)) != 1 {
+		return "", nil, nil, fmt.Errorf("local creator identity public key does not match trade %s initiator key", accept.TradeID)
 	}
 	if subtle.ConstantTimeCompare([]byte(sess.CommitA), []byte(accept.CommitA)) != 1 {
 		return "", nil, nil, fmt.Errorf("commit_a mismatch for trade %s", accept.TradeID)
+	}
+	if sess.Status == "completed" {
+		// Idempotent confirmation resend: if the exact same verified accept envelope
+		// is presented again (e.g. responder lost NXF1 on disconnect), return the
+		// cached FinalCode WITHOUT touching profile.json. Any different accept is blocked!
+		if subtle.ConstantTimeCompare([]byte(sess.AcceptDigest), []byte(acceptDigest)) == 1 && sess.FinalCode != "" {
+			prof, lerr := growth.LoadProfile(profilePath)
+			if lerr != nil {
+				return "", nil, nil, fmt.Errorf("load profile for confirmation resend: %w", lerr)
+			}
+			var resCopy *TradeResult
+			if sess.SettledResult != nil {
+				cp := *sess.SettledResult
+				resCopy = &cp
+			}
+			return sess.FinalCode, resCopy, prof, nil
+		}
+		return "", nil, nil, fmt.Errorf("trade %s is already completed with a different accept envelope (replay blocked)", accept.TradeID)
 	}
 
 	seed := DeriveTradeSeed(sess.TradeID, sess.NonceA, accept.NonceB, sess.MyCreature.GenomeHash, accept.Creature.GenomeHash)
@@ -653,11 +671,22 @@ func completeTradeInternal(acceptCode string, prof *growth.Profile, reg *sprite.
 	if sess.Role != "initiator" {
 		return "", nil, fmt.Errorf("trade %s belongs to role %q, expected initiator", accept.TradeID, sess.Role)
 	}
-	if sess.Status == "completed" {
-		return "", nil, fmt.Errorf("trade %s is already completed (replay blocked)", accept.TradeID)
+	if subtle.ConstantTimeCompare([]byte(sess.MyPubKey), []byte(id.PubKeyB64)) != 1 {
+		return "", nil, fmt.Errorf("local creator identity public key does not match trade %s initiator key", accept.TradeID)
 	}
 	if subtle.ConstantTimeCompare([]byte(sess.CommitA), []byte(accept.CommitA)) != 1 {
 		return "", nil, fmt.Errorf("commit_a mismatch for trade %s", accept.TradeID)
+	}
+	if sess.Status == "completed" {
+		if subtle.ConstantTimeCompare([]byte(sess.AcceptDigest), []byte(acceptDigest)) == 1 && sess.FinalCode != "" {
+			var resCopy *TradeResult
+			if sess.SettledResult != nil {
+				cp := *sess.SettledResult
+				resCopy = &cp
+			}
+			return sess.FinalCode, resCopy, nil
+		}
+		return "", nil, fmt.Errorf("trade %s is already completed with a different accept envelope (replay blocked)", accept.TradeID)
 	}
 
 	if sess.Status == "settling" {
@@ -1130,6 +1159,7 @@ func applyReceivedCreature(
 	}
 
 	var installedPack string
+	var verifiedCustom *sprite.Theme
 	var theme *sprite.Theme
 	if reg != nil {
 		if t, ok := reg.Get(slug); ok {
@@ -1137,7 +1167,9 @@ func applyReceivedCreature(
 		}
 	}
 
-	// If the peer sent a custom Workshop pack, sandbox-validate, verify creator signature & install safely!
+	// If the peer sent a custom Workshop pack, sandbox-validate, REQUIRE a
+	// cryptographically verified Ed25519 creator signature, strip any foreign
+	// local_alias, and install safely!
 	if len(recv.CustomPackJSON) > 0 {
 		loaded, err := sprite.LoadThemeBytes(recv.CustomPackJSON, slug+".json")
 		if err != nil {
@@ -1149,8 +1181,11 @@ func applyReceivedCreature(
 		if loaded.Name != slug {
 			return nil, fmt.Errorf("embedded pack slug %q does not match creature species %q", loaded.Name, slug)
 		}
-		if _, verr := forge.VerifyThemeSignature(loaded); verr != nil {
-			return nil, fmt.Errorf("embedded custom pack creator signature invalid: %w", verr)
+		// Never honor an untrusted incoming local_alias; only the receiver assigns aliases on collision.
+		loaded.LocalAlias = ""
+		verified, verr := forge.VerifyThemeSignature(loaded)
+		if verr != nil || !verified {
+			return nil, fmt.Errorf("embedded custom pack must carry a verified Ed25519 creator signature (verified=%v, err=%v)", verified, verr)
 		}
 		if strings.TrimSpace(packsDir) == "" {
 			packsDir = forge.DefaultUserPacksDir()
@@ -1181,6 +1216,7 @@ func applyReceivedCreature(
 			return nil, fmt.Errorf("install traded custom pack: %w", err)
 		}
 		installedPack = dst
+		verifiedCustom = loaded
 		theme = loaded
 		if reg != nil {
 			_ = reg.Register(loaded)
@@ -1248,14 +1284,33 @@ func applyReceivedCreature(
 	sp.OriginalTrainer = ot
 	sp.TradedAt = now.UTC()
 	sp.TradeCount = clampInt(recv.TradeCount, 0, 100000) + 1
-	if h := sanitizeBoundedText(recv.CreatorHandle, 32); h != "" {
-		sp.CreatorHandle = h
-	}
-	if tag := sanitizeBoundedText(recv.CreatorTag, 40); tag != "" {
-		sp.CreatorTag = tag
-	}
-	if gh := sanitizeBoundedText(recv.GenomeHash, 72); gh != "" {
-		sp.GenomeHash = gh
+	// Authoritative creator attribution & genome hash: ONLY populate from a
+	// cryptographically verified custom pack (or locally trusted theme), NEVER
+	// trusting unverified opponent-supplied creator claims!
+	if verifiedCustom != nil {
+		if verifiedCustom.Creator != nil {
+			if h := sanitizeBoundedText(verifiedCustom.Creator.Handle, 32); h != "" {
+				sp.CreatorHandle = h
+			}
+			if tag := sanitizeBoundedText(verifiedCustom.Creator.Tag, 40); tag != "" {
+				sp.CreatorTag = tag
+			}
+		}
+		if gh := sanitizeBoundedText(verifiedCustom.GenomeHash, 72); gh != "" {
+			sp.GenomeHash = gh
+		}
+	} else if theme != nil {
+		if ok, err := forge.VerifyThemeSignature(theme); err == nil && ok && theme.Creator != nil {
+			if h := sanitizeBoundedText(theme.Creator.Handle, 32); h != "" {
+				sp.CreatorHandle = h
+			}
+			if tag := sanitizeBoundedText(theme.Creator.Tag, 40); tag != "" {
+				sp.CreatorTag = tag
+			}
+		}
+		if gh, err := forge.ComputeGenomeHash(theme); err == nil && gh != "" {
+			sp.GenomeHash = sanitizeBoundedText(gh, 72)
+		}
 	}
 
 	// Apply Chroma mutation (or preserve incoming Chroma shift).
@@ -1387,6 +1442,12 @@ func validateCreatureSnapshot(c *CreatureSnapshot) error {
 	if c.Stage < 1 || c.Stage > sprite.MaxEvolutionsPerTheme {
 		return fmt.Errorf("invalid creature stage %d", c.Stage)
 	}
+	if c.XP < 0 || c.TotalXP < 0 || c.ActiveDays < 0 || c.TradeCount < 0 {
+		return fmt.Errorf("invalid negative growth counter in trade payload")
+	}
+	if err := c.Nutrients.Validate(growth.MaxNutrientValue); err != nil {
+		return fmt.Errorf("invalid nutrients in trade payload: %w", err)
+	}
 	if len(c.DisplayName) > 96 || len(c.CreatorHandle) > 64 || len(c.CreatorTag) > 64 ||
 		len(c.GenomeHash) > 96 || len(c.OriginalTrainer) > 64 || len(c.Nickname) > 64 {
 		return fmt.Errorf("creature snapshot metadata field exceeds length limit")
@@ -1402,8 +1463,15 @@ func validateCreatureSnapshot(c *CreatureSnapshot) error {
 		if th.IsEgg() {
 			return fmt.Errorf("mystery eggs cannot be traded")
 		}
-		if _, err := forge.VerifyThemeSignature(th); err != nil {
-			return fmt.Errorf("embedded custom pack signature invalid: %w", err)
+		if strings.TrimSpace(th.LocalAlias) != "" {
+			return fmt.Errorf("embedded custom pack must not specify a foreign local_alias")
+		}
+		verified, err := forge.VerifyThemeSignature(th)
+		if err != nil || !verified {
+			return fmt.Errorf("embedded custom pack must carry a verified Ed25519 creator signature (verified=%v, err=%v)", verified, err)
+		}
+		if strings.TrimSpace(c.GenomeHash) != "" && th.GenomeHash != "" && c.GenomeHash != th.GenomeHash {
+			return fmt.Errorf("embedded custom pack genome_hash mismatch")
 		}
 	}
 	return nil

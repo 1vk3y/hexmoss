@@ -129,23 +129,44 @@ func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
 	cfg.SetProvider(ProviderOpenAI)
 	cfg.SetBaseURL("https://old-openai-gateway.example.com/v1")
 	cfg.Model = "gpt-4o-mini"
-	cfg.APIKeyEnv = "CUSTOM_OLD_KEY"
+	cfg.SetAPIKeyEnv("CUSTOM_OLD_KEY")
+	// Also set an image env var while ImageProvider is empty (following text provider = openai).
+	cfg.SetImageAPIKeyEnv("OLD_OPENAI_IMAGE_KEY")
 	if cfg.EffectiveBaseURL() != "https://old-openai-gateway.example.com/v1" {
 		t.Fatalf("unexpected custom text base_url: %q", cfg.EffectiveBaseURL())
 	}
-	if acct := cfg.KeychainAccountForText(); acct != "openai@old-openai-gateway.example.com" {
-		t.Fatalf("expected origin-scoped text keychain account, got %q", acct)
+	wantTextAcct := "openai@" + EndpointOriginKey("https://old-openai-gateway.example.com/v1")
+	if acct := cfg.KeychainAccountForText(); acct != wantTextAcct {
+		t.Fatalf("expected origin-scoped text keychain account %q, got %q", wantTextAcct, acct)
 	}
 
+	// Switching text provider from openai -> anthropic causes EffectiveImageProvider
+	// to switch from openai -> gemini too, so stale ImageAPIKeyEnv MUST be cleared!
 	cfg.SetProvider(ProviderAnthropic)
-	if cfg.BaseURL != "" || cfg.BaseURLProvider != "" || cfg.Model != "" || cfg.APIKeyEnv != "" {
-		t.Fatalf("expected provider switch to clear stale overrides, got %+v", cfg)
+	if cfg.BaseURL != "" || cfg.BaseURLProvider != "" || cfg.Model != "" || cfg.APIKeyEnv != "" || cfg.ImageAPIKeyEnv != "" {
+		t.Fatalf("expected provider switch to clear stale text AND followed image overrides, got %+v", cfg)
 	}
 	if got := cfg.EffectiveBaseURL(); got != "https://api.anthropic.com/v1" {
 		t.Fatalf("expected Anthropic default URL after switch, got %q", got)
 	}
+	if got := cfg.EffectiveImageAPIKeyEnv(); got != "GEMINI_API_KEY" {
+		t.Fatalf("expected followed image env to reset to GEMINI_API_KEY, got %q", got)
+	}
 	if acct := cfg.KeychainAccountForText(); acct != "anthropic" {
 		t.Fatalf("expected official anthropic keychain account, got %q", acct)
+	}
+
+	// RFC 6454 origin distinction: scheme, effective port, and >80-char hostnames must NEVER collide!
+	kHTTPS := EndpointOriginKey("https://gw.example.com/v1")
+	kHTTP := EndpointOriginKey("http://gw.example.com/v1")
+	kPort := EndpointOriginKey("https://gw.example.com:8443/v1")
+	kLongA := EndpointOriginKey("https://" + strings.Repeat("a", 82) + ".one.example.com/v1")
+	kLongB := EndpointOriginKey("https://" + strings.Repeat("a", 82) + ".two.example.com/v1")
+	if kHTTPS == kHTTP || kHTTPS == kPort || kLongA == kLongB {
+		t.Fatalf("origin keys collided: https=%q http=%q port=%q longA=%q longB=%q", kHTTPS, kHTTP, kPort, kLongA, kLongB)
+	}
+	if kHTTPS != EndpointOriginKey("https://GW.EXAMPLE.COM:443/v2") {
+		t.Fatalf("expected canonical default-port origin match: %q", kHTTPS)
 	}
 
 	// Even if a legacy forge.json manually has a mismatched base_url_provider or
@@ -171,9 +192,10 @@ func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
 	imgCfg.SetImageProvider(ProviderGemini)
 	imgCfg.SetImageBaseURL("https://old-img-proxy.example.com/v1beta")
 	imgCfg.ImageModel = "gemini-nano-banana-3"
-	imgCfg.ImageAPIKeyEnv = "OLD_IMG_KEY"
-	if acct := imgCfg.KeychainAccountForImage(); acct != "image:gemini@old-img-proxy.example.com" {
-		t.Fatalf("expected origin-scoped image keychain account, got %q", acct)
+	imgCfg.SetImageAPIKeyEnv("OLD_IMG_KEY")
+	wantImgAcct := "image:gemini@" + EndpointOriginKey("https://old-img-proxy.example.com/v1beta")
+	if acct := imgCfg.KeychainAccountForImage(); acct != wantImgAcct {
+		t.Fatalf("expected origin-scoped image keychain account %q, got %q", wantImgAcct, acct)
 	}
 
 	imgCfg.SetImageProvider(ProviderOpenAI)
@@ -216,5 +238,48 @@ func TestPoolSyncBlocksCrossHostRedirect(t *testing.T) {
 	}
 	if evilHit {
 		t.Fatalf("evil redirect target should never have been contacted")
+	}
+}
+
+func TestEnsureCreatorIdentityPreservesCorruptKeyAndConvergesConcurrently(t *testing.T) {
+	tmp := t.TempDir()
+	corruptPath := filepath.Join(tmp, "corrupt.key")
+	orig := []byte("not-valid-base64-seed!!!")
+	if err := os.WriteFile(corruptPath, orig, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureCreatorIdentity(corruptPath); err == nil {
+		t.Fatalf("expected corrupt identity key to fail instead of rotating")
+	}
+	if got, _ := os.ReadFile(corruptPath); string(got) != string(orig) {
+		t.Fatalf("corrupt identity key was overwritten! got=%q", string(got))
+	}
+
+	racePath := filepath.Join(tmp, "race.key")
+	const workers = 8
+	ch := make(chan string, workers)
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			id, err := EnsureCreatorIdentity(racePath)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			ch <- id.PubKeyB64
+		}()
+	}
+	var first string
+	for i := 0; i < workers; i++ {
+		select {
+		case err := <-errCh:
+			t.Fatalf("concurrent EnsureCreatorIdentity failed: %v", err)
+		case pub := <-ch:
+			if first == "" {
+				first = pub
+			} else if pub != first {
+				t.Fatalf("concurrent first-run created conflicting keys: %q vs %q", first, pub)
+			}
+		}
 	}
 }

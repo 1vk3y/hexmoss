@@ -255,6 +255,8 @@ func SyncPoolSource(source, packsDir string, client *http.Client) (installed []s
 			warnings = append(warnings, fmt.Sprintf("%s: sandbox rejected: %v", entry.Name, terr))
 			continue
 		}
+		// Never honor a remote pack's self-declared local_alias (receiver-only field).
+		th.LocalAlias = ""
 		dst := filepath.Join(packsDir, th.Name+".json")
 		if serr := SaveThemePack(dst, th); serr != nil {
 			warnings = append(warnings, fmt.Sprintf("%s: save failed: %v", entry.Name, serr))

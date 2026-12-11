@@ -138,12 +138,16 @@ jobs:
           CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
           DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
           REUSE_EXISTING="false"
+          EXISTING_IS_DRAFT="false"
 
-          # Same-tag rerun protection: if this tag already has published assets on
-          # GitHub Releases, NEVER overwrite them with freshly rebuilt artifacts
-          # (whose timestamps/hashes would diverge from published binaries). Instead,
-          # download and verify the published assets and only retry Homebrew tap sync!
-          if gh release view "$REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/existing-assets.txt" 2>/dev/null; then
+          # Same-tag rerun protection: if this tag already has a GitHub Release
+          # (published OR interrupted draft), NEVER overwrite its assets with
+          # rebuilt binaries whose hashes would diverge. Inspect isDraft explicitly,
+          # verify all 3 assets & SHA256SUMS, publish verified drafts cleanly, and
+          # verify unauthenticated public downloadability before touching the tap!
+          if gh release view "$REF_NAME" --json isDraft,assets > "$RUNNER_TEMP/existing-release.json" 2>/dev/null; then
+            EXISTING_IS_DRAFT="$(jq -r '.isDraft' "$RUNNER_TEMP/existing-release.json")"
+            jq -r '.assets[].name' "$RUNNER_TEMP/existing-release.json" > "$RUNNER_TEMP/existing-assets.txt"
             if grep -Fxq "$CLI_TAR" "$RUNNER_TEMP/existing-assets.txt" && \
                grep -Fxq "$DMG_FILE" "$RUNNER_TEMP/existing-assets.txt" && \
                grep -Fxq "SHA256SUMS.txt" "$RUNNER_TEMP/existing-assets.txt"; then
@@ -155,9 +159,9 @@ jobs:
                 --pattern "SHA256SUMS.txt" \
                 --dir dist --clobber
               (cd dist && shasum -a 256 -c SHA256SUMS.txt)
-              echo "Reusing verified already-published release assets for ${REF_NAME} (tap sync retry mode)."
+              echo "Verified existing release assets for ${REF_NAME} (isDraft=${EXISTING_IS_DRAFT})."
             else
-              echo "ERROR: GitHub Release ${REF_NAME} exists with incomplete assets; refuse to silently mutate live release." >&2
+              echo "ERROR: GitHub Release ${REF_NAME} exists (isDraft=${EXISTING_IS_DRAFT}) with incomplete assets; refuse to silently mutate or publish broken release." >&2
               cat "$RUNNER_TEMP/existing-assets.txt" >&2
               exit 1
             fi
@@ -166,6 +170,7 @@ jobs:
           echo "tag=${REF_NAME}" >> "$GITHUB_OUTPUT"
           echo "clean=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
           echo "reuse_existing=${REUSE_EXISTING}" >> "$GITHUB_OUTPUT"
+          echo "existing_is_draft=${EXISTING_IS_DRAFT}" >> "$GITHUB_OUTPUT"
 
       - name: Run full Go tests & vet
         if: steps.ver.outputs.reuse_existing != 'true'
@@ -250,6 +255,47 @@ jobs:
             "dist/SHA256SUMS.txt" \
             --title "$RELEASE_TAG" \
             --generate-notes
+
+      - name: Publish verified draft release (interrupted rerun recovery)
+        if: steps.ver.outputs.reuse_existing == 'true' && steps.ver.outputs.existing_is_draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "Publishing verified draft release ${RELEASE_TAG}..."
+          gh release edit "$RELEASE_TAG" --draft=false
+
+      - name: Verify release is published (not draft) and publicly downloadable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          CLEAN_VER: ${{ steps.ver.outputs.clean }}
+        run: |
+          set -euo pipefail
+          IS_DRAFT="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
+          if [ "$IS_DRAFT" != "false" ]; then
+            echo "ERROR: release ${RELEASE_TAG} is still a draft (isDraft=${IS_DRAFT}); refusing to update Homebrew tap." >&2
+            exit 1
+          fi
+
+          CLI_URL="https://github.com/1vk3y/nyxo/releases/download/${RELEASE_TAG}/nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
+          DMG_URL="https://github.com/1vk3y/nyxo/releases/download/${RELEASE_TAG}/Nyxo-${CLEAN_VER}-universal.dmg"
+          for url in "$CLI_URL" "$DMG_URL"; do
+            ok=0
+            for attempt in 1 2 3 4 5 6; do
+              if curl -fsSLI --max-time 20 "$url" >/dev/null; then
+                ok=1
+                break
+              fi
+              sleep 5
+            done
+            if [ "$ok" -ne 1 ]; then
+              echo "ERROR: public unauthenticated download check failed for ${url}; refusing to update Homebrew tap." >&2
+              exit 1
+            fi
+          done
+          echo "Verified ${RELEASE_TAG} is published (isDraft=false) and publicly downloadable."
 
       - name: Push & verify updated Formula & Cask in 1vk3y/homebrew-nyxo
         env:

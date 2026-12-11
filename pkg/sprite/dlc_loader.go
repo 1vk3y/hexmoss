@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -139,6 +140,8 @@ func LoadDLCDir(dir string, enabled bool) (*InstalledDLC, error) {
 			continue
 		}
 		th.DLCPack = m.ID
+		// DLC packs must never declare local_alias to remap another species slug.
+		th.LocalAlias = ""
 		inst.Themes = append(inst.Themes, th)
 		if th.IsEgg() {
 			inst.Eggs = append(inst.Eggs, th.Name)
@@ -338,36 +341,45 @@ func PackageDLCDirToZipWithOptions(srcDir, outZipPath string, overwrite bool) (*
 		return nil, fmt.Errorf("stat output path: %w", lerr)
 	}
 
-	// 1. Walk & verify EVERY entry in srcDir (rejecting symlinks & non-regular files
-	//    such as FIFOs/sockets/devices) BEFORE opening or reading any file contents!
+	// 1. Open srcDir via kernel-confined os.OpenRoot (rejects symlink srcDir,
+	//    blocks path escapes and final-component symlinks) and walk+read every
+	//    allowed file ONCE via non-blocking O_NOFOLLOW open + fstat regular check!
+	root, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return nil, fmt.Errorf("open dlc root dir: %w", err)
+	}
+	defer root.Close()
+
 	var files []string
 	var totalBytes int64
-	err = filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlinks are forbidden inside dlc bundles: %s", path)
+		if rel == "." {
+			return nil
 		}
-		if info.IsDir() {
-			if path != srcDir && strings.HasPrefix(info.Name(), ".") {
-				return filepath.SkipDir
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlinks are forbidden inside dlc bundles: %s", rel)
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") {
+				return fs.SkipDir
 			}
 			return nil
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("non-regular file is forbidden inside dlc bundles: %s", path)
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("non-regular file is forbidden inside dlc bundles: %s", rel)
 		}
-		rel, rerr := filepath.Rel(srcDir, path)
-		if rerr != nil {
-			return rerr
-		}
-		rel = filepath.ToSlash(rel)
-		if strings.HasPrefix(filepath.Base(rel), ".") || !isAllowedDLCFileExt(rel) {
+		if strings.HasPrefix(d.Name(), ".") || !isAllowedDLCFileExt(rel) {
 			return nil
 		}
 		if len(files)+1 > MaxDLCFilesPerBundle {
 			return fmt.Errorf("dlc exceeds maximum file count (%d)", MaxDLCFilesPerBundle)
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
 		}
 		totalBytes += info.Size()
 		if totalBytes > MaxDLCArchiveBytes {
@@ -381,45 +393,13 @@ func PackageDLCDirToZipWithOptions(srcDir, outZipPath string, overwrite bool) (*
 	}
 	sort.Strings(files)
 
-	// 2. Open srcDir via os.OpenRoot (kernel-confined, symlink-safe) and read each
-	//    verified regular file ONCE into memory so validation and zipping inspect the
-	//    exact same bytes (eliminating TOCTOU & FIFO blocking).
-	root, err := os.OpenRoot(srcDir)
-	if err != nil {
-		return nil, fmt.Errorf("open dlc root dir: %w", err)
-	}
-	defer root.Close()
-
 	fileBytes := make(map[string][]byte, len(files))
 	var readBytes int64
 	for _, rel := range files {
-		linfo, lerr := root.Lstat(rel)
-		if lerr != nil {
-			return nil, fmt.Errorf("lstat %s: %w", rel, lerr)
-		}
-		if linfo.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("symlinks are forbidden inside dlc bundles: %s", rel)
-		}
-		if !linfo.Mode().IsRegular() {
-			return nil, fmt.Errorf("non-regular file is forbidden inside dlc bundles: %s", rel)
-		}
-		sf, oerr := root.Open(rel)
-		if oerr != nil {
-			return nil, fmt.Errorf("open %s: %w", rel, oerr)
-		}
-		sinfo, serr := sf.Stat()
-		if serr != nil || !sinfo.Mode().IsRegular() {
-			_ = sf.Close()
-			return nil, fmt.Errorf("source file is not a regular file: %s", rel)
-		}
 		remaining := MaxDLCArchiveBytes - readBytes
-		data, rerr := io.ReadAll(io.LimitReader(sf, remaining+1))
-		_ = sf.Close()
+		data, rerr := readConfinedRegularFile(root, rel, remaining)
 		if rerr != nil {
-			return nil, fmt.Errorf("read %s: %w", rel, rerr)
-		}
-		if int64(len(data)) > remaining {
-			return nil, fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+			return nil, rerr
 		}
 		readBytes += int64(len(data))
 		fileBytes[rel] = data
@@ -463,8 +443,12 @@ func PackageDLCDirToZipWithOptions(srcDir, outZipPath string, overwrite bool) (*
 		if len(rawPack) > MaxThemeFileBytes {
 			return nil, fmt.Errorf("dlc validation warning: pack %q exceeds %d bytes", clean, MaxThemeFileBytes)
 		}
-		if _, lerr := LoadThemeBytes(rawPack, clean); lerr != nil {
+		th, lerr := LoadThemeBytes(rawPack, clean)
+		if lerr != nil {
 			return nil, fmt.Errorf("dlc validation warning: %s: %w", clean, lerr)
+		}
+		if strings.TrimSpace(th.LocalAlias) != "" {
+			return nil, fmt.Errorf("dlc validation warning: %s must not declare local_alias", clean)
 		}
 		validThemes++
 	}
@@ -573,30 +557,83 @@ func isAllowedDLCFileExt(name string) bool {
 	}
 }
 
+// readConfinedRegularFile opens rel strictly inside root with O_NONBLOCK and
+// os.Root's O_NOFOLLOW confinement, verifies fstat reports a regular file (never
+// blocking on a swapped-in FIFO or following a symlink), and reads <= maxBytes.
+func readConfinedRegularFile(root *os.Root, rel string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+	}
+	linfo, lerr := root.Lstat(rel)
+	if lerr != nil {
+		return nil, fmt.Errorf("lstat %s: %w", rel, lerr)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("symlinks are forbidden inside dlc bundles: %s", rel)
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("non-regular file is forbidden inside dlc bundles: %s", rel)
+	}
+	sf, oerr := root.OpenFile(rel, os.O_RDONLY|nonBlockOpenFlag, 0)
+	if oerr != nil {
+		return nil, fmt.Errorf("open %s: %w", rel, oerr)
+	}
+	defer sf.Close()
+
+	sinfo, serr := sf.Stat()
+	if serr != nil || !sinfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("non-regular file rejected: %s", rel)
+	}
+	data, rerr := io.ReadAll(io.LimitReader(sf, maxBytes+1))
+	if rerr != nil {
+		return nil, fmt.Errorf("read %s: %w", rel, rerr)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+	}
+	return data, nil
+}
+
 func copyAllowedDLCFiles(srcDir, dstDir string) error {
+	srcInfo, err := os.Lstat(srcDir)
+	if err != nil {
+		return fmt.Errorf("stat dlc source dir: %w", err)
+	}
+	if srcInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("symlinks are not allowed as dlc source directory: %s", srcDir)
+	}
+	if !srcInfo.IsDir() {
+		return fmt.Errorf("dlc source path is not a directory: %s", srcDir)
+	}
+
+	root, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return fmt.Errorf("open dlc root dir: %w", err)
+	}
+	defer root.Close()
+
 	var totalBytes int64
 	var fileCount int
-	return filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
+	return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlinks are not allowed in dlc directory: %s", path)
+		if rel == "." {
+			return nil
 		}
-		if info.IsDir() {
-			if path != srcDir && strings.HasPrefix(info.Name(), ".") {
-				return filepath.SkipDir
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlinks are not allowed in dlc directory: %s", rel)
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") {
+				return fs.SkipDir
 			}
 			return nil
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("non-regular files are not allowed in dlc directory: %s", path)
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("non-regular files are not allowed in dlc directory: %s", rel)
 		}
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if strings.HasPrefix(filepath.Base(rel), ".") || !isAllowedDLCFileExt(rel) {
+		if strings.HasPrefix(d.Name(), ".") || !isAllowedDLCFileExt(rel) {
 			return nil
 		}
 		fileCount++
@@ -604,28 +641,12 @@ func copyAllowedDLCFiles(srcDir, dstDir string) error {
 			return fmt.Errorf("dlc exceeds maximum file count (%d)", MaxDLCFilesPerBundle)
 		}
 		remaining := MaxDLCArchiveBytes - totalBytes
-		if remaining <= 0 {
-			return fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
-		}
-		sf, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		sinfo, serr := sf.Stat()
-		if serr != nil || !sinfo.Mode().IsRegular() {
-			_ = sf.Close()
-			return fmt.Errorf("non-regular file rejected: %s", rel)
-		}
-		data, err := io.ReadAll(io.LimitReader(sf, remaining+1))
-		_ = sf.Close()
-		if err != nil {
-			return err
-		}
-		if int64(len(data)) > remaining {
-			return fmt.Errorf("dlc exceeds maximum bundle size (%d bytes)", MaxDLCArchiveBytes)
+		data, rerr := readConfinedRegularFile(root, rel, remaining)
+		if rerr != nil {
+			return rerr
 		}
 		totalBytes += int64(len(data))
-		dst := filepath.Join(dstDir, rel)
+		dst := filepath.Join(dstDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 			return err
 		}

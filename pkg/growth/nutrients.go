@@ -1,6 +1,13 @@
 package growth
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
+
+// MaxNutrientValue caps any single nutrient dimension to prevent integer
+// overflow or abusive growth inflation from untrusted payloads.
+const MaxNutrientValue = 10_000_000
 
 // Nutrients tracks the 5-dimensional AI Agent feeding nutrients that drive
 // companion growth, egg incubation flavor, and future branching evolutions.
@@ -43,16 +50,54 @@ func NutrientLabel(key string) string {
 	return key
 }
 
-// Add merges delta into n.
+func addSaturatingNonNegative(cur, delta int) int {
+	if cur < 0 {
+		cur = 0
+	} else if cur > MaxNutrientValue {
+		cur = MaxNutrientValue
+	}
+	if delta <= 0 {
+		return cur
+	}
+	if delta >= MaxNutrientValue-cur {
+		return MaxNutrientValue
+	}
+	return cur + delta
+}
+
+// Validate checks that every nutrient dimension is within [0, maxPerDim].
+func (n Nutrients) Validate(maxPerDim int) error {
+	if maxPerDim <= 0 {
+		maxPerDim = MaxNutrientValue
+	}
+	dims := []struct {
+		name string
+		val  int
+	}{
+		{"compute", n.Compute},
+		{"craft", n.Craft},
+		{"swarm", n.Swarm},
+		{"grit", n.Grit},
+		{"night", n.Night},
+	}
+	for _, d := range dims {
+		if d.val < 0 || d.val > maxPerDim {
+			return fmt.Errorf("nutrient %s=%d out of bounds [0, %d]", d.name, d.val, maxPerDim)
+		}
+	}
+	return nil
+}
+
+// Add merges non-negative delta into n with overflow saturation at MaxNutrientValue.
 func (n *Nutrients) Add(delta Nutrients) {
 	if n == nil {
 		return
 	}
-	n.Compute += delta.Compute
-	n.Craft += delta.Craft
-	n.Swarm += delta.Swarm
-	n.Grit += delta.Grit
-	n.Night += delta.Night
+	n.Compute = addSaturatingNonNegative(n.Compute, delta.Compute)
+	n.Craft = addSaturatingNonNegative(n.Craft, delta.Craft)
+	n.Swarm = addSaturatingNonNegative(n.Swarm, delta.Swarm)
+	n.Grit = addSaturatingNonNegative(n.Grit, delta.Grit)
+	n.Night = addSaturatingNonNegative(n.Night, delta.Night)
 }
 
 // Total returns the sum across all 5 nutrient dimensions.

@@ -136,7 +136,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if strings.TrimSpace(apiKeyEnv) != "" {
-		cfg.APIKeyEnv = apiKeyEnv
+		cfg.SetAPIKeyEnv(apiKeyEnv)
 		mutated = true
 	}
 	if strings.TrimSpace(defaultMode) != "" {
@@ -156,7 +156,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if strings.TrimSpace(imageAPIKeyEnv) != "" {
-		cfg.ImageAPIKeyEnv = imageAPIKeyEnv
+		cfg.SetImageAPIKeyEnv(imageAPIKeyEnv)
 		mutated = true
 	}
 	if strings.TrimSpace(proxyURL) != "" {

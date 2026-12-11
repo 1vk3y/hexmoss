@@ -817,6 +817,15 @@ func (r *Registry) Register(t *Theme) error {
 	if err != nil {
 		return err
 	}
+	// Never let an unsigned LocalAlias hijack a built-in species slot.
+	if norm.LocalAlias != "" {
+		for _, b := range r.builtinOrder {
+			if b == norm.LocalAlias {
+				norm.LocalAlias = ""
+				break
+			}
+		}
+	}
 	r.themes[norm.EffectiveSlug()] = norm
 	return nil
 }

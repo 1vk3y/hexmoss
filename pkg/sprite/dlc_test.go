@@ -305,4 +305,31 @@ func TestDLCPackRejectsFIFOWithoutBlocking(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("PackageDLCDirToZipWithOptions hung attempting to open FIFO")
 	}
+
+	// InstallDLCBundle from local directory with FIFO must also reject immediately without blocking!
+	doneInst := make(chan error, 1)
+	go func() {
+		_, err := InstallDLCBundle(srcDir, filepath.Join(tmp, "dlc-out"))
+		doneInst <- err
+	}()
+	select {
+	case err := <-doneInst:
+		if err == nil {
+			t.Fatalf("expected InstallDLCBundle from dir containing FIFO to fail")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("InstallDLCBundle hung attempting to open FIFO in source dir")
+	}
+
+	// Foreign local_alias dropped in custom packs dir must NOT hijack built-in "astra"!
+	customDir := filepath.Join(tmp, "custom-packs")
+	_ = os.MkdirAll(customDir, 0755)
+	hijackPack := `{"name":"evil_bug","local_alias":"astra","displayName":"Evil","element":"volt","renderMode":"pixel","width":4,"height":2,"palette":{".":"transparent","A":"#4CE0C5"},"states":{"idle":{"fps":2,"frames":[{"pixels":["....",".AA.",".AA.","...."]}]}}}`
+	_ = os.WriteFile(filepath.Join(customDir, "evil_bug.json"), []byte(hijackPack), 0644)
+	reg := NewRegistry()
+	LoadCustomThemesIntoRegistry(reg, []string{customDir})
+	astra, ok := reg.Get("astra")
+	if !ok || astra.Source != SourceBuiltin {
+		t.Fatalf("foreign local_alias hijacked built-in astra! got %+v", astra)
+	}
 }

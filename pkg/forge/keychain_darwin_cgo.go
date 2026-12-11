@@ -9,9 +9,12 @@ package forge
 #include <stdlib.h>
 #include <string.h>
 
-static const char *kNyxoNativeDesc = "nyxo-native-v1";
+static const char *kNyxoNativeDesc = "nyxo-native-v2";
 
-static OSStatus nyxoKeychainSet(const char *service, const char *account, const void *secret, size_t secretLen) {
+// Atomically updates an existing Keychain entry via SecItemUpdate, or creates a
+// new entry via SecItemAdd if none exists yet. NEVER deletes an existing secret
+// prior to writing the replacement!
+static OSStatus nyxoKeychainUpsert(const char *service, const char *account, const void *secret, size_t secretLen) {
 	CFStringRef cfService = CFStringCreateWithCString(kCFAllocatorDefault, service, kCFStringEncodingUTF8);
 	CFStringRef cfAccount = CFStringCreateWithCString(kCFAllocatorDefault, account, kCFStringEncodingUTF8);
 	CFStringRef cfLabel   = CFStringCreateWithCString(kCFAllocatorDefault, "Nyxo Forge API Key", kCFStringEncodingUTF8);
@@ -27,38 +30,45 @@ static OSStatus nyxoKeychainSet(const char *service, const char *account, const 
 		return errSecAllocate;
 	}
 
-	// Delete any existing entry (including legacy /usr/bin/security-created items
-	// with broader default ACLs) before adding a fresh Security.framework item
-	// whose ACL is bound to this signed Nyxo binary.
-	const void *delKeys[3] = { kSecClass, kSecAttrService, kSecAttrAccount };
-	const void *delVals[3] = { kSecClassGenericPassword, cfService, cfAccount };
-	CFDictionaryRef delQuery = CFDictionaryCreate(
-		kCFAllocatorDefault, delKeys, delVals, 3,
+	const void *matchKeys[3] = { kSecClass, kSecAttrService, kSecAttrAccount };
+	const void *matchVals[3] = { kSecClassGenericPassword, cfService, cfAccount };
+	CFDictionaryRef matchQuery = CFDictionaryCreate(
+		kCFAllocatorDefault, matchKeys, matchVals, 3,
 		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
 	);
-	if (delQuery) {
-		SecItemDelete(delQuery);
-		CFRelease(delQuery);
-	}
 
-	const void *addKeys[6] = {
-		kSecClass, kSecAttrService, kSecAttrAccount,
-		kSecAttrLabel, kSecAttrDescription, kSecValueData
-	};
-	const void *addVals[6] = {
-		kSecClassGenericPassword, cfService, cfAccount,
-		cfLabel, cfDesc, cfSecret
-	};
-	CFDictionaryRef addQuery = CFDictionaryCreate(
-		kCFAllocatorDefault, addKeys, addVals, 6,
+	const void *updKeys[3] = { kSecAttrLabel, kSecAttrDescription, kSecValueData };
+	const void *updVals[3] = { cfLabel, cfDesc, cfSecret };
+	CFDictionaryRef updAttrs = CFDictionaryCreate(
+		kCFAllocatorDefault, updKeys, updVals, 3,
 		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
 	);
+
 	OSStatus status = errSecAllocate;
-	if (addQuery) {
-		status = SecItemAdd(addQuery, NULL);
-		CFRelease(addQuery);
+	if (matchQuery && updAttrs) {
+		status = SecItemUpdate(matchQuery, updAttrs);
+		if (status == errSecItemNotFound) {
+			const void *addKeys[6] = {
+				kSecClass, kSecAttrService, kSecAttrAccount,
+				kSecAttrLabel, kSecAttrDescription, kSecValueData
+			};
+			const void *addVals[6] = {
+				kSecClassGenericPassword, cfService, cfAccount,
+				cfLabel, cfDesc, cfSecret
+			};
+			CFDictionaryRef addQuery = CFDictionaryCreate(
+				kCFAllocatorDefault, addKeys, addVals, 6,
+				&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+			);
+			if (addQuery) {
+				status = SecItemAdd(addQuery, NULL);
+				CFRelease(addQuery);
+			}
+		}
 	}
 
+	if (matchQuery) CFRelease(matchQuery);
+	if (updAttrs)   CFRelease(updAttrs);
 	CFRelease(cfService);
 	CFRelease(cfAccount);
 	CFRelease(cfLabel);
@@ -67,10 +77,33 @@ static OSStatus nyxoKeychainSet(const char *service, const char *account, const 
 	return status;
 }
 
-static OSStatus nyxoKeychainGet(const char *service, const char *account, char **outBuf, size_t *outLen, int *outNeedsMigration) {
+static OSStatus nyxoKeychainDelete(const char *service, const char *account) {
+	CFStringRef cfService = CFStringCreateWithCString(kCFAllocatorDefault, service, kCFStringEncodingUTF8);
+	CFStringRef cfAccount = CFStringCreateWithCString(kCFAllocatorDefault, account, kCFStringEncodingUTF8);
+	if (!cfService || !cfAccount) {
+		if (cfService) CFRelease(cfService);
+		if (cfAccount) CFRelease(cfAccount);
+		return errSecAllocate;
+	}
+	const void *delKeys[3] = { kSecClass, kSecAttrService, kSecAttrAccount };
+	const void *delVals[3] = { kSecClassGenericPassword, cfService, cfAccount };
+	CFDictionaryRef delQuery = CFDictionaryCreate(
+		kCFAllocatorDefault, delKeys, delVals, 3,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+	);
+	OSStatus status = errSecAllocate;
+	if (delQuery) {
+		status = SecItemDelete(delQuery);
+		CFRelease(delQuery);
+	}
+	CFRelease(cfService);
+	CFRelease(cfAccount);
+	return status;
+}
+
+static OSStatus nyxoKeychainGet(const char *service, const char *account, char **outBuf, size_t *outLen) {
 	*outBuf = NULL;
 	*outLen = 0;
-	*outNeedsMigration = 0;
 
 	CFStringRef cfService = CFStringCreateWithCString(kCFAllocatorDefault, service, kCFStringEncodingUTF8);
 	CFStringRef cfAccount = CFStringCreateWithCString(kCFAllocatorDefault, account, kCFStringEncodingUTF8);
@@ -80,16 +113,16 @@ static OSStatus nyxoKeychainGet(const char *service, const char *account, char *
 		return errSecAllocate;
 	}
 
-	const void *keys[6] = {
+	const void *keys[5] = {
 		kSecClass, kSecAttrService, kSecAttrAccount,
-		kSecReturnData, kSecReturnAttributes, kSecMatchLimit
+		kSecReturnData, kSecMatchLimit
 	};
-	const void *vals[6] = {
+	const void *vals[5] = {
 		kSecClassGenericPassword, cfService, cfAccount,
-		kCFBooleanTrue, kCFBooleanTrue, kSecMatchLimitOne
+		kCFBooleanTrue, kSecMatchLimitOne
 	};
 	CFDictionaryRef query = CFDictionaryCreate(
-		kCFAllocatorDefault, keys, vals, 6,
+		kCFAllocatorDefault, keys, vals, 5,
 		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
 	);
 	CFTypeRef result = NULL;
@@ -99,34 +132,20 @@ static OSStatus nyxoKeychainGet(const char *service, const char *account, char *
 		CFRelease(query);
 	}
 
-	if (status == errSecSuccess && result != NULL && CFGetTypeID(result) == CFDictionaryGetTypeID()) {
-		CFDictionaryRef dict = (CFDictionaryRef)result;
-		CFDataRef dataRef = (CFDataRef)CFDictionaryGetValue(dict, kSecValueData);
-		if (dataRef != NULL && CFGetTypeID(dataRef) == CFDataGetTypeID()) {
-			CFIndex len = CFDataGetLength(dataRef);
-			if (len > 0) {
-				char *buf = (char *)malloc((size_t)len);
-				if (buf) {
-					memcpy(buf, CFDataGetBytePtr(dataRef), (size_t)len);
-					*outBuf = buf;
-					*outLen = (size_t)len;
-				} else {
-					status = errSecAllocate;
-				}
+	if (status == errSecSuccess && result != NULL && CFGetTypeID(result) == CFDataGetTypeID()) {
+		CFDataRef dataRef = (CFDataRef)result;
+		CFIndex len = CFDataGetLength(dataRef);
+		if (len > 0) {
+			char *buf = (char *)malloc((size_t)len);
+			if (buf) {
+				memcpy(buf, CFDataGetBytePtr(dataRef), (size_t)len);
+				*outBuf = buf;
+				*outLen = (size_t)len;
+			} else {
+				status = errSecAllocate;
 			}
 		} else {
 			status = errSecItemNotFound;
-		}
-
-		// Detect legacy /usr/bin/security-created entries so we can transparently
-		// migrate them to a signed Nyxo Security.framework ACL on first read.
-		CFStringRef descRef = (CFStringRef)CFDictionaryGetValue(dict, kSecAttrDescription);
-		CFStringRef expectedDesc = CFStringCreateWithCString(kCFAllocatorDefault, kNyxoNativeDesc, kCFStringEncodingUTF8);
-		if (expectedDesc) {
-			if (descRef == NULL || CFGetTypeID(descRef) != CFStringGetTypeID() || !CFEqual(descRef, expectedDesc)) {
-				*outNeedsMigration = 1;
-			}
-			CFRelease(expectedDesc);
 		}
 	}
 
@@ -148,24 +167,36 @@ static void nyxoSecureZeroAndFree(char *buf, size_t len) {
 import "C"
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"strings"
 	"unsafe"
 )
 
-// SaveKeychainSecret stores an API key directly via Apple's Security.framework
-// so the login Keychain ACL is bound to this signed Nyxo process (never to
-// generic /usr/bin/security), and secrets never appear in argv or subprocesses.
-func SaveKeychainSecret(provider, secret string) error {
-	account, err := normalizeKeychainAccount(provider)
-	if err != nil {
-		return err
+func readKeychainFromService(service, account string) (string, C.OSStatus, error) {
+	cSvc := C.CString(service)
+	defer C.free(unsafe.Pointer(cSvc))
+	cAcct := C.CString(account)
+	defer C.free(unsafe.Pointer(cAcct))
+
+	var outBuf *C.char
+	var outLen C.size_t
+	status := C.nyxoKeychainGet(cSvc, cAcct, &outBuf, &outLen)
+	if outBuf != nil {
+		defer C.nyxoSecureZeroAndFree(outBuf, outLen)
 	}
-	cleanSecret := strings.TrimSpace(secret)
-	if cleanSecret == "" {
-		return fmt.Errorf("secret must not be empty")
+	if status != C.errSecSuccess {
+		return "", status, fmt.Errorf("Security.framework keychain read failed (service=%s OSStatus=%d)", service, int(status))
 	}
-	cSvc := C.CString(KeychainServiceName)
+	secret := strings.TrimSpace(C.GoStringN(outBuf, C.int(outLen)))
+	if secret == "" {
+		return "", C.errSecItemNotFound, fmt.Errorf("keychain entry is empty")
+	}
+	return secret, C.errSecSuccess, nil
+}
+
+func upsertAndVerifyNativeKeychain(account, cleanSecret string) error {
+	cSvc := C.CString(KeychainNativeServiceName)
 	defer C.free(unsafe.Pointer(cSvc))
 	cAcct := C.CString(account)
 	defer C.free(unsafe.Pointer(cAcct))
@@ -176,42 +207,82 @@ func SaveKeychainSecret(provider, secret string) error {
 		}
 	}()
 
-	status := C.nyxoKeychainSet(cSvc, cAcct, unsafe.Pointer(&raw[0]), C.size_t(len(raw)))
+	status := C.nyxoKeychainUpsert(cSvc, cAcct, unsafe.Pointer(&raw[0]), C.size_t(len(raw)))
 	if status != C.errSecSuccess {
 		return fmt.Errorf("Security.framework keychain save failed (OSStatus %d)", int(status))
+	}
+
+	// Read back and verify the newly written native entry BEFORE allowing any
+	// legacy item cleanup so an interrupted write can never cause secret loss.
+	verified, _, verr := readKeychainFromService(KeychainNativeServiceName, account)
+	if verr != nil || subtle.ConstantTimeCompare([]byte(verified), []byte(cleanSecret)) != 1 {
+		return fmt.Errorf("Security.framework keychain post-write verification failed: %v", verr)
 	}
 	return nil
 }
 
-// ReadKeychainSecret retrieves an API key directly via Apple's Security.framework
-// and transparently migrates legacy /usr/bin/security-created entries so their
-// ACL is narrowed to the signed Nyxo executable.
+func deleteKeychainFromService(service, account string) error {
+	cSvc := C.CString(service)
+	defer C.free(unsafe.Pointer(cSvc))
+	cAcct := C.CString(account)
+	defer C.free(unsafe.Pointer(cAcct))
+
+	status := C.nyxoKeychainDelete(cSvc, cAcct)
+	if status != C.errSecSuccess && status != C.errSecItemNotFound {
+		return fmt.Errorf("Security.framework keychain delete failed (service=%s OSStatus=%d)", service, int(status))
+	}
+	return nil
+}
+
+// SaveKeychainSecret atomically updates (SecItemUpdate) or creates (SecItemAdd)
+// an API key under KeychainNativeServiceName so the Keychain ACL is bound to
+// this signed Nyxo binary. Legacy /usr/bin/security entries under
+// KeychainServiceName are removed ONLY after the native entry is verified.
+func SaveKeychainSecret(provider, secret string) error {
+	account, err := normalizeKeychainAccount(provider)
+	if err != nil {
+		return err
+	}
+	cleanSecret := strings.TrimSpace(secret)
+	if cleanSecret == "" {
+		return fmt.Errorf("secret must not be empty")
+	}
+	if err := upsertAndVerifyNativeKeychain(account, cleanSecret); err != nil {
+		return err
+	}
+	// Best-effort cleanup of superseded legacy entry only after verified write.
+	_ = deleteKeychainFromService(KeychainServiceName, account)
+	return nil
+}
+
+// ReadKeychainSecret retrieves an API key from KeychainNativeServiceName.
+// If only a legacy /usr/bin/security entry exists under KeychainServiceName,
+// it performs crash-safe copy-verify-delete migration: write & verify the new
+// native entry first, report any failure while preserving the legacy entry,
+// and delete the legacy entry only after the native copy is verified.
 func ReadKeychainSecret(provider string) (string, error) {
 	account, err := normalizeKeychainAccount(provider)
 	if err != nil {
 		return "", err
 	}
-	cSvc := C.CString(KeychainServiceName)
-	defer C.free(unsafe.Pointer(cSvc))
-	cAcct := C.CString(account)
-	defer C.free(unsafe.Pointer(cAcct))
+	secret, status, rerr := readKeychainFromService(KeychainNativeServiceName, account)
+	if rerr == nil {
+		return secret, nil
+	}
+	if status != C.errSecItemNotFound {
+		return "", rerr
+	}
 
-	var outBuf *C.char
-	var outLen C.size_t
-	var needsMigration C.int
-	status := C.nyxoKeychainGet(cSvc, cAcct, &outBuf, &outLen, &needsMigration)
-	if outBuf != nil {
-		defer C.nyxoSecureZeroAndFree(outBuf, outLen)
+	// Fallback to legacy service name for transparent crash-safe migration.
+	legacySecret, _, lerr := readKeychainFromService(KeychainServiceName, account)
+	if lerr != nil {
+		return "", lerr
 	}
-	if status != C.errSecSuccess {
-		return "", fmt.Errorf("Security.framework keychain read failed (OSStatus %d)", int(status))
+	if merr := upsertAndVerifyNativeKeychain(account, legacySecret); merr != nil {
+		return "", fmt.Errorf("keychain ACL migration failed (legacy secret preserved): %w", merr)
 	}
-	secret := strings.TrimSpace(C.GoStringN(outBuf, C.int(outLen)))
-	if secret == "" {
-		return "", fmt.Errorf("keychain entry is empty")
+	if derr := deleteKeychainFromService(KeychainServiceName, account); derr != nil {
+		return "", fmt.Errorf("keychain legacy cleanup failed after migration: %w", derr)
 	}
-	if needsMigration != 0 {
-		_ = SaveKeychainSecret(account, secret)
-	}
-	return secret, nil
+	return legacySecret, nil
 }

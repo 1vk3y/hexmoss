@@ -93,9 +93,25 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 		t.Fatalf("expected first_trade achievement unlocked for Alice")
 	}
 
-	// Anti-replay: Alice cannot re-apply the same NXA1 twice.
-	if _, _, err := CompleteTrade(acceptCode, profAlice, regAlice, alicePacks, idAlice, aliceTrades, now.Add(3*time.Minute)); err == nil {
-		t.Fatalf("expected replay CompleteTrade to fail")
+	// Idempotent confirmation resend: re-submitting Bob's exact verified NXA1 returns
+	// the original NXF1 finalize code WITHOUT mutating Alice's profile!
+	finResend, _, err := CompleteTrade(acceptCode, profAlice, regAlice, alicePacks, idAlice, aliceTrades, now.Add(3*time.Minute))
+	if err != nil || finResend != finCode {
+		t.Fatalf("expected idempotent finalize resend for exact same acceptCode: fin=%q err=%v", finResend, err)
+	}
+	if profAlice.TotalTrades != 1 {
+		t.Fatalf("idempotent finalize resend must not increment TotalTrades (got %d)", profAlice.TotalTrades)
+	}
+	// Anti-replay: a DIFFERENT acceptCode for the same trade MUST be rejected!
+	idCarol, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "carol.key"))
+	profCarol := growth.NewProfile()
+	sylva, _ := regBob.Get("sylva")
+	otherAccept, _, _, err := AcceptOffer(offerCode, profCarol, "sylva", sylva, idCarol, "@carol", filepath.Join(tmp, "trades-carol"), now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CompleteTrade(otherAccept, profAlice, regAlice, alicePacks, idAlice, aliceTrades, now.Add(3*time.Minute)); err == nil {
+		t.Fatalf("expected replay CompleteTrade with a different acceptCode to fail")
 	}
 
 	// Step 4: Bob verifies NXF1 (SHA256(nonce_a) == commit_a) & receives Alice's Astra
@@ -445,8 +461,19 @@ func TestStagedSettlementRecoversAfterInterruptedSaveAndBlocksOversizedProfile(t
 	if err := CommitTradeSession(ta, res1.TradeID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := CompleteTradeStaged(acceptCode, profAliceRetry, reg, filepath.Join(tmp, "pa"), idAlice, ta, now); err == nil {
-		t.Fatalf("expected replay blocked after CommitTradeSession")
+	// Exact same acceptCode after commit returns cached finalize code idempotently (no double credit).
+	fin3, _, err := CompleteTradeStaged(acceptCode, profAliceRetry, reg, filepath.Join(tmp, "pa"), idAlice, ta, now)
+	if err != nil || fin3 != fin1 {
+		t.Fatalf("expected idempotent finalize resend after CommitTradeSession: fin3=%q err=%v", fin3, err)
+	}
+	// Different acceptCode for the same trade MUST be rejected as replay!
+	idOther, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "other-staged.key"))
+	otherAcc, _, _, err := AcceptOffer(offerCode, growth.NewProfile(), "pyro", pyro, idOther, "@other", filepath.Join(tmp, "to"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CompleteTradeStaged(otherAcc, profAliceRetry, reg, filepath.Join(tmp, "pa"), idAlice, ta, now); err == nil {
+		t.Fatalf("expected different acceptCode replay blocked after CommitTradeSession")
 	}
 
 	huge := growth.NewProfile()
@@ -773,5 +800,103 @@ func TestAcceptOfferRejectsDifferentOfferAndPackCollisionKeepsSignature(t *testi
 	}
 	if ok, verr := forge.VerifyThemeSignature(reloaded); verr != nil || !ok {
 		t.Fatalf("reloaded colliding custom pack signature FAILED: ok=%v err=%v", ok, verr)
+	}
+}
+
+func TestTradeBlocksUnsignedPackForeignAliasBadNutrientsAndIdentityMismatch(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	reg := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+	idWrong, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "wrong.key"))
+
+	// 1. Unsigned custom pack (no Ed25519 creator signature) MUST be rejected!
+	unsignedPack := `{"name":"fake_bug","displayName":"FakeBug","element":"volt","locomotion":"walker","renderMode":"pixel","width":4,"height":2,"palette":{".":"transparent","A":"#4CE0C5"},"states":{"idle":{"fps":2,"frames":[{"pixels":["....",".AA.",".AA.","...."]}]}}}`
+	if err := validateCreatureSnapshot(&CreatureSnapshot{
+		Species:        "fake_bug",
+		Level:          1,
+		Stage:          1,
+		CustomPackJSON: []byte(unsignedPack),
+	}); err == nil {
+		t.Fatalf("expected unsigned custom pack to be rejected")
+	}
+
+	// 2. Custom pack declaring foreign local_alias MUST be rejected!
+	signedTh := &sprite.Theme{
+		ThemeMetadata: sprite.ThemeMetadata{
+			Name:        "alias_bug",
+			DisplayName: "AliasBug",
+			Element:     "volt",
+			Locomotion:  "walker",
+			RenderMode:  sprite.RenderModePixel,
+			Width:       4,
+			Height:      2,
+		},
+		Palette: map[string]string{".": "transparent", "A": "#4CE0C5"},
+		States: map[sprite.BuddyState]sprite.StateAnimation{
+			sprite.StateIdle: {FPS: 2, Frames: []sprite.Frame{{Pixels: []string{"....", ".AA.", ".AA.", "...."}}}},
+		},
+	}
+	norm, _ := sprite.NormalizeTheme(signedTh)
+	if err := forge.StampTheme(norm, idAlice, "@alice", "Lab", "test", now); err != nil {
+		t.Fatal(err)
+	}
+	norm.LocalAlias = "astra"
+	aliasBytes, _ := json.Marshal(norm)
+	if err := validateCreatureSnapshot(&CreatureSnapshot{
+		Species:        "alias_bug",
+		Level:          1,
+		Stage:          1,
+		GenomeHash:     norm.GenomeHash,
+		CustomPackJSON: aliasBytes,
+	}); err == nil {
+		t.Fatalf("expected custom pack with foreign local_alias to be rejected")
+	}
+
+	// 3. Negative & extreme nutrient bounds MUST be rejected and Nutrients.Add must saturate safely!
+	if err := validateCreatureSnapshot(&CreatureSnapshot{
+		Species:   "astra",
+		Level:     1,
+		Stage:     1,
+		Nutrients: growth.Nutrients{Compute: -5},
+	}); err == nil {
+		t.Fatalf("expected negative nutrients to be rejected")
+	}
+	if err := validateCreatureSnapshot(&CreatureSnapshot{
+		Species:   "astra",
+		Level:     1,
+		Stage:     1,
+		Nutrients: growth.Nutrients{Compute: growth.MaxNutrientValue + 1},
+	}); err == nil {
+		t.Fatalf("expected excessive nutrients to be rejected")
+	}
+	n := growth.Nutrients{Compute: 100}
+	n.Add(growth.Nutrients{Compute: -50})
+	if n.Compute != 100 {
+		t.Fatalf("negative nutrient delta reduced progress: got %d", n.Compute)
+	}
+	n.Add(growth.Nutrients{Compute: growth.MaxNutrientValue})
+	if n.Compute != growth.MaxNutrientValue {
+		t.Fatalf("nutrient add did not saturate at MaxNutrientValue: got %d", n.Compute)
+	}
+
+	// 4. CompleteTradeToProfile MUST reject a mismatched initiator identity key!
+	astra, _ := reg.Get("astra")
+	pyro, _ := reg.Get("pyro")
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	profAPath := filepath.Join(tmp, "a.json")
+	profA := growth.NewProfile()
+	_ = growth.SaveProfileAtomic(profAPath, profA)
+	off, _, err := CreateOffer(profA, "astra", astra, idAlice, "@alice", ta, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, _, _, err := AcceptOffer(off, growth.NewProfile(), "pyro", pyro, idBob, "@bob", tb, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := CompleteTradeToProfile(acc, profAPath, reg, filepath.Join(tmp, "pa"), idWrong, ta, now); err == nil {
+		t.Fatalf("expected CompleteTradeToProfile to reject mismatched creator identity key")
 	}
 }

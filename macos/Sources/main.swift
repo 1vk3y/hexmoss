@@ -776,6 +776,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             self.handleProfileUpdate(prof)
         }
+        watcher.onProfilePatchError = { [weak self] msg in
+            guard let self = self else { return }
+            self.showToast("⚠ \(msg)", accent: NSColor(hex: "#F59E0B")!, duration: 3.0)
+        }
         watcher.start()
     }
 

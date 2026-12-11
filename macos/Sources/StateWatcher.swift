@@ -25,6 +25,9 @@ final class StateWatcher {
 
     var onUpdate: (([StateEvent], StateEvent?) -> Void)?
     var onProfileUpdate: ((GrowthProfile) -> Void)?
+    var onProfilePatchError: ((String) -> Void)?
+
+    private let profileWriteQueue = DispatchQueue(label: "dev.nyxo.profile-writer", qos: .userInitiated)
 
     init(stateURL: URL = StateWatcher.defaultStateURL()) {
         self.stateURL = stateURL
@@ -83,12 +86,13 @@ final class StateWatcher {
         sessionsSource = nil
     }
 
-    private static let maxProfileBytes = 128 * 1024
-    private static let maxEventBytes = 64 * 1024
+    nonisolated private static let maxProfileBytes = 128 * 1024
+    nonisolated private static let maxEventBytes = 64 * 1024
 
     /// Acquires the same cross-process lockfile (.<profile>.lock) used by the Go CLI
-    /// so desktop preference patches and CLI hooks/trades never clobber each other.
-    private func acquireProfileLock(timeoutSeconds: TimeInterval = 2.5) -> String? {
+    /// off the main thread so desktop preference patches and CLI hooks/trades never
+    /// clobber each other or block the UI.
+    nonisolated private static func acquireProfileLock(for profileURL: URL, timeoutSeconds: TimeInterval = 2.5) -> String? {
         let lockPath = profileURL.deletingLastPathComponent()
             .appendingPathComponent(".\(profileURL.lastPathComponent).lock").path
         let deadline = Date().addingTimeInterval(timeoutSeconds)
@@ -118,103 +122,142 @@ final class StateWatcher {
         }
     }
 
-    /// Safely mutates selected trainer preference fields inside profile.json
-    /// while preserving all Go-owned statistics and session edge fields verbatim.
-    /// Acquires the shared cross-process profile lock and NEVER overwrites an
-    /// existing unreadable or corrupt profile.json.
-    func patchProfilePreferences(activeSpecies: String? = nil, speciesKey: String? = nil, locked: Bool? = nil, displayStageOverride: Int? = nil, nickname: String?? = nil, personality: String? = nil) {
-        ensureDirectories()
-        guard let lockPath = acquireProfileLock() else {
-            return
-        }
-        defer { unlink(lockPath) }
+    /// Safely mutates selected trainer preference fields inside profile.json on a
+    /// dedicated background serial queue (never blocking @MainActor), acquiring the
+    /// shared cross-process profile lock and NEVER overwriting an existing unreadable
+    /// or corrupt profile.json. Reports outcome back on @MainActor.
+    func patchProfilePreferences(
+        activeSpecies: String? = nil,
+        speciesKey: String? = nil,
+        locked: Bool? = nil,
+        displayStageOverride: Int? = nil,
+        nickname: String?? = nil,
+        personality: String? = nil,
+        completion: (@MainActor (Bool, String?) -> Void)? = nil
+    ) {
+        let targetProfileURL = profileURL
+        let targetStateDir = stateURL.deletingLastPathComponent()
+        let targetSessionsDir = sessionsDirURL
 
-        var root: [String: Any] = [:]
-        var st = stat()
-        if lstat(profileURL.path, &st) == 0 {
-            // File exists: MUST be a readable regular file within size limits and valid JSON.
-            // Any read/parse error preserves the original file untouched!
-            guard (st.st_mode & S_IFMT) == S_IFREG,
-                  st.st_size >= 0,
-                  st.st_size <= Int64(Self.maxProfileBytes) else {
-                return
-            }
-            let fd = open(profileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-            guard fd >= 0 else { return }
-            defer { close(fd) }
-            var fst = stat()
-            guard fstat(fd, &fst) == 0, (fst.st_mode & S_IFMT) == S_IFREG else { return }
-            let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-            guard let data = try? fh.read(upToCount: Self.maxProfileBytes + 1),
-                  data.count <= Self.maxProfileBytes,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return
-            }
-            root = obj
-        } else if errno == ENOENT {
-            root["version"] = 1
-            root["active_species"] = activeSpecies ?? "astra"
-            root["species"] = [String: Any]()
-            root["achievements"] = [String: Any]()
-            root["cli_counts"] = [String: Any]()
-        } else {
-            // Permission or I/O error inspecting existing profile: preserve original.
-            return
-        }
+        profileWriteQueue.async { [weak self] in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: targetStateDir, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: targetSessionsDir, withIntermediateDirectories: true)
 
-        if let active = activeSpecies, !active.isEmpty {
-            root["active_species"] = active.lowercased()
-        }
-        if let spKey = speciesKey?.lowercased(), !spKey.isEmpty {
-            var spMap = (root["species"] as? [String: Any]) ?? [:]
-            var entry = (spMap[spKey] as? [String: Any]) ?? [
-                "species": spKey,
-                "level": 1,
-                "xp": 0,
-                "total_xp": 0,
-                "stage": 1,
-                "unlocked_stages": [1],
-            ]
-            if let lk = locked {
-                entry["locked"] = lk
-            }
-            if let ov = displayStageOverride {
-                if ov <= 0 {
-                    entry.removeValue(forKey: "display_stage_override")
-                } else {
-                    entry["display_stage_override"] = ov
+            let finishOnMain: (Bool, String?) -> Void = { ok, errMsg in
+                Task { @MainActor [weak self] in
+                    if ok {
+                        self?.lastProfileData = nil
+                        self?.scanProfile(forceEmit: true)
+                    } else if let msg = errMsg {
+                        self?.onProfilePatchError?(msg)
+                    }
+                    completion?(ok, errMsg)
                 }
             }
-            if let nickOpt = nickname {
-                if let nick = nickOpt, case .valid(let clean) = NicknameValidator.validate(nick), !clean.isEmpty {
-                    entry["nickname"] = clean
-                } else {
-                    entry.removeValue(forKey: "nickname")
-                }
-            }
-            if let pers = personality?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-               PersonalityKind(rawValue: pers) != nil {
-                entry["personality"] = pers
-            }
-            spMap[spKey] = entry
-            root["species"] = spMap
-        }
 
-        guard let outData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
-              outData.count <= Self.maxProfileBytes else {
-            return
-        }
-        let tmpURL = profileURL.deletingLastPathComponent().appendingPathComponent(".profile-mac-\(UUID().uuidString).tmp")
-        do {
-            try outData.write(to: tmpURL, options: [.atomic])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmpURL.path)
-            if rename(tmpURL.path, profileURL.path) != 0 {
-                _ = try FileManager.default.replaceItemAt(profileURL, withItemAt: tmpURL)
+            guard let lockPath = Self.acquireProfileLock(for: targetProfileURL) else {
+                finishOnMain(false, "存档正忙（加锁超时），偏好未保存")
+                return
             }
-            lastProfileData = nil
-            scanProfile(forceEmit: true)
-        } catch {
-            try? FileManager.default.removeItem(at: tmpURL)
+            defer { unlink(lockPath) }
+
+            var root: [String: Any] = [:]
+            var st = stat()
+            if lstat(targetProfileURL.path, &st) == 0 {
+                // File exists: MUST be a readable regular file within size limits and valid JSON.
+                // Any read/parse error preserves the original file untouched!
+                guard (st.st_mode & S_IFMT) == S_IFREG,
+                      st.st_size >= 0,
+                      st.st_size <= Int64(Self.maxProfileBytes) else {
+                    finishOnMain(false, "现有存档异常或过大，已保留原文件未覆盖")
+                    return
+                }
+                let fd = open(targetProfileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+                guard fd >= 0 else {
+                    finishOnMain(false, "无法读取现有存档，已保留原文件")
+                    return
+                }
+                defer { close(fd) }
+                var fst = stat()
+                guard fstat(fd, &fst) == 0, (fst.st_mode & S_IFMT) == S_IFREG else {
+                    finishOnMain(false, "存档路径不是普通文件，已跳过写入")
+                    return
+                }
+                let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+                guard let data = try? fh.read(upToCount: Self.maxProfileBytes + 1),
+                      data.count <= Self.maxProfileBytes,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    finishOnMain(false, "现有存档 JSON 损坏，已保留原文件未覆盖")
+                    return
+                }
+                root = obj
+            } else if errno == ENOENT {
+                root["version"] = 1
+                root["active_species"] = activeSpecies ?? "astra"
+                root["species"] = [String: Any]()
+                root["achievements"] = [String: Any]()
+                root["cli_counts"] = [String: Any]()
+            } else {
+                finishOnMain(false, "无法访问存档路径，已保留原文件")
+                return
+            }
+
+            if let active = activeSpecies, !active.isEmpty {
+                root["active_species"] = active.lowercased()
+            }
+            if let spKey = speciesKey?.lowercased(), !spKey.isEmpty {
+                var spMap = (root["species"] as? [String: Any]) ?? [:]
+                var entry = (spMap[spKey] as? [String: Any]) ?? [
+                    "species": spKey,
+                    "level": 1,
+                    "xp": 0,
+                    "total_xp": 0,
+                    "stage": 1,
+                    "unlocked_stages": [1],
+                ]
+                if let lk = locked {
+                    entry["locked"] = lk
+                }
+                if let ov = displayStageOverride {
+                    if ov <= 0 {
+                        entry.removeValue(forKey: "display_stage_override")
+                    } else {
+                        entry["display_stage_override"] = ov
+                    }
+                }
+                if let nickOpt = nickname {
+                    if let nick = nickOpt, case .valid(let clean) = NicknameValidator.validate(nick), !clean.isEmpty {
+                        entry["nickname"] = clean
+                    } else {
+                        entry.removeValue(forKey: "nickname")
+                    }
+                }
+                if let pers = personality?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   PersonalityKind(rawValue: pers) != nil {
+                    entry["personality"] = pers
+                }
+                spMap[spKey] = entry
+                root["species"] = spMap
+            }
+
+            guard let outData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
+                  outData.count <= Self.maxProfileBytes else {
+                finishOnMain(false, "存档体积超出 128 KiB 上限，未写入")
+                return
+            }
+            let tmpURL = targetProfileURL.deletingLastPathComponent().appendingPathComponent(".profile-mac-\(UUID().uuidString).tmp")
+            do {
+                try outData.write(to: tmpURL, options: [.atomic])
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmpURL.path)
+                if rename(tmpURL.path, targetProfileURL.path) != 0 {
+                    _ = try fm.replaceItemAt(targetProfileURL, withItemAt: tmpURL)
+                }
+                finishOnMain(true, nil)
+            } catch {
+                try? fm.removeItem(at: tmpURL)
+                finishOnMain(false, "保存存档失败：\(error.localizedDescription)")
+            }
         }
     }
 
