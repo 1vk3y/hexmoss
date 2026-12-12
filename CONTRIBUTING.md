@@ -1,4 +1,4 @@
-# Contributing to Nyxo (霓索)
+# Contributing to Nyxo
 
 Thank you for your interest in contributing to **Nyxo**! Whether you are improving terminal compatibility, refining habitat physics, adding a new AI coding CLI adapter, or sharing original pixel creatures, we welcome thoughtful contributions.
 

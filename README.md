@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero-banner.png" alt="Nyxo (霓索) — AI-Era Digital Creature Atlas & Split-Free macOS Terminal Companion" width="100%" />
+  <img src="docs/assets/hero-banner.png" alt="Nyxo (/ˈnɪk.soʊ/) — AI-Era Digital Creature Atlas & Split-Free macOS Terminal Companion" width="100%" />
 </p>
 
 <p align="center">
@@ -10,9 +10,9 @@
   <a href="ASSETS_LICENSE.md"><img src="https://img.shields.io/badge/Official%20Assets-Proprietary-f59e0b" alt="Official Assets License" /></a>
 </p>
 
-# nyxo · 霓索
+# nyxo
 
-**Nyxo (霓索)** is an AI-era cyberpunk-naturalist digital creature atlas, pixel creative workshop, and split-free macOS desktop companion for **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **OpenCode**.
+**Nyxo** (`/ˈnɪk.soʊ/`) is an AI-era cyberpunk-naturalist digital creature atlas, pixel creative workshop, and split-free macOS desktop companion for **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **OpenCode**.
 
 Every real coding turn, tool execution, parallel subagent swarm, approval review, and error recovery feeds your companion—leveling it up, unlocking bilingual **图鉴 / Atlas** evolutions, hatching Mystery Eggs, and earning developer achievements—while rendering natively inside your terminal window via a lightweight Swift + AppKit transparent overlay (`Nyxo.app`) with **zero split panes**, **zero `statusLine` edits**, and **zero Screen Recording permissions**.
 
@@ -141,6 +141,6 @@ NOTARY_PROFILE="nyxo-notary" \
 Nyxo follows a **Defensive Open-Source + Dual-License** model:
 
 - **Engine Source Code (`cmd/`, `pkg/`, `macos/Sources/`, `scripts/`)**: Licensed under **[GNU AGPL-3.0-only](LICENSE)**.
-- **Official Core Atlas Art, Mystery Eggs, Official DLC & Branding (`pkg/sprite/packs/*.json`, `AppIcon.icns`, `Nyxo` / `霓索` marks)**: Proprietary copyright — free for personal use and official builds, closed against unauthorized commercial repackaging. See **[ASSETS_LICENSE.md](ASSETS_LICENSE.md)**.
+- **Official Core Atlas Art, Mystery Eggs, Official DLC & Branding (`pkg/sprite/packs/*.json`, `AppIcon.icns`, `Nyxo` marks)**: Proprietary copyright — free for personal use and official builds, closed against unauthorized commercial repackaging. See **[ASSETS_LICENSE.md](ASSETS_LICENSE.md)**.
 - **Commercial / Enterprise Licensing**: Available for closed-source embedding, branded companions, or custom commercial packs. See **[COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md)**.
 - **Community Egg Pool Submissions**: Creators keep copyright with permanent Ed25519 attribution under strict zero-IP-infringement screening. See **[COMMUNITY_POOL_POLICY.md](COMMUNITY_POOL_POLICY.md)**.

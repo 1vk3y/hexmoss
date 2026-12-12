@@ -88,7 +88,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `nyxo %s — 霓索 · AI 终端数字共生图鉴与免分屏伴侣
+	fmt.Fprintf(w, `nyxo %s (/ˈnɪk.soʊ/) — AI 终端数字共生图鉴与免分屏伴侣
 
 Usage:
   nyxo <command> [flags]

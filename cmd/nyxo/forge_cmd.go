@@ -48,7 +48,7 @@ func runForgeCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func printForgeUsage(w io.Writer) {
-	fmt.Fprintf(w, `nyxo forge — 霓索创意工坊 (PNG 4帧切图 · BYOK 生图直连流水线 · 创作者蛋池)
+	fmt.Fprintf(w, `nyxo forge — Nyxo 创意工坊 (PNG 4帧切图 · BYOK 生图直连流水线 · 创作者蛋池)
 
 Usage:
   nyxo forge config [flags]                 查看/配置 BYOK 生图/文本插槽与创作者专属标签
