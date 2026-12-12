@@ -36,19 +36,44 @@ const (
 	lanRedirectBlockText = "refusing redirect on authenticated LAN trade request"
 )
 
+// DeliveryPendingError indicates the host settled and persisted its local side
+// of the trade, but the LAN room ended before receiving the peer's /v1/ack
+// delivery confirmation. The host can safely redeliver the exact same FinalCode
+// without double-crediting via `nyxo trade code <TradeID>` or
+// `nyxo trade host --resume <TradeID>`.
+type DeliveryPendingError struct {
+	TradeID   string
+	FinalCode string
+	Result    *TradeResult
+	Cause     error
+}
+
+func (e *DeliveryPendingError) Error() string {
+	return fmt.Sprintf("host settled trade %s locally, but peer delivery ACK was not received before room closed (%v); recover without double-crediting via `nyxo trade code %s` or `nyxo trade host --resume %s`",
+		e.TradeID, e.Cause, e.TradeID, e.TradeID)
+}
+
+func (e *DeliveryPendingError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
 // LANHostOptions configures an ephemeral zero-dependency LAN direct trade room.
 type LANHostOptions struct {
-	ListenAddr  string // e.g. ":0" (auto-pick ephemeral port) or "127.0.0.1:0"
-	Profile     *growth.Profile
-	ProfilePath string // when set, reloads & atomically saves profile.json under lock BEFORE committing/replying
-	Registry    *sprite.Registry
-	Species     string
-	Identity    *forge.CreatorIdentity
-	Handle      string
-	PacksDir    string
-	TradesDir   string
-	Timeout     time.Duration
-	OnReady     func(connectAddr, roomToken, tradeID string)
+	ListenAddr    string // e.g. ":0" (auto-pick ephemeral port) or "127.0.0.1:0"
+	Profile       *growth.Profile
+	ProfilePath   string // when set, reloads & atomically saves profile.json under lock BEFORE replying
+	ResumeTradeID string // optional: reopen a delivery-only room for an already-settled trade_id without mutating profile
+	Registry      *sprite.Registry
+	Species       string
+	Identity      *forge.CreatorIdentity
+	Handle        string
+	PacksDir      string
+	TradesDir     string
+	Timeout       time.Duration
+	OnReady       func(connectAddr, roomToken, tradeID string)
 }
 
 // LANJoinOptions configures joining a peer's LAN direct trade room.
@@ -56,7 +81,7 @@ type LANJoinOptions struct {
 	PeerAddr    string // "host:port"
 	RoomToken   string // "<6-char-secret>-<24-hex-cert-pin>" printed by HostLANTrade
 	Profile     *growth.Profile
-	ProfilePath string // when set, reloads & atomically saves profile.json under lock BEFORE committing session
+	ProfilePath string // when set, reloads & atomically saves profile.json under lock BEFORE sending /v1/ack
 	Registry    *sprite.Registry
 	Species     string
 	Identity    *forge.CreatorIdentity
@@ -120,7 +145,7 @@ func generateEphemeralLANTLS(hostIP string) (tls.Certificate, []byte, error) {
 	return cert, pin, nil
 }
 
-// ParseLANPairingToken splits "<ROOM_SECRET>-<CERT_FP_HEX>" into its room
+// parseLANPairingToken splits "<ROOM_SECRET>-<CERT_FP_HEX>" into its room
 // secret and pinned TLS server certificate fingerprint bytes.
 func parseLANPairingToken(raw string) (secret string, pin []byte, err error) {
 	cleaned := strings.ToUpper(strings.TrimSpace(raw))
@@ -183,36 +208,85 @@ func buildPinnedLANHTTPClient(base *http.Client, expectedPin []byte) *http.Clien
 
 // HostLANTrade opens a single-use TLS 1.3 authenticated LAN trade room that runs
 // the full Ed25519 Commit-Reveal 3-step protocol automatically with one peer.
-// When opts.ProfilePath is set, the host reloads the latest profile.json under
-// the cross-process lock, applies & persists the trade atomically, and commits
-// the session BEFORE sending the FinalizeCode response.
+//
+// Reliability & concurrency guarantees:
+//   - All network I/O (reading request bodies & writing responses) happens OUTSIDE
+//     the room mutex with strict per-request ReadTimeout/WriteTimeout so a stalled
+//     peer can never block room timeout or shutdown.
+//   - When opts.ProfilePath is set, the host reloads & persists profile.json under
+//     cross-process lock BEFORE returning FinalizeCode.
+//   - The host reports clean success ONLY AFTER receiving the peer's POST /v1/ack
+//     (which JoinLANTrade sends after persisting its own profile). If the room
+//     times out or is cancelled after local settlement without ACK, HostLANTrade
+//     returns *DeliveryPendingError so the host can recover via `nyxo trade code`
+//     or `nyxo trade host --resume <TRADE_ID>` with zero double-crediting.
 func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error) {
 	if opts.Registry == nil || opts.Identity == nil {
 		return nil, fmt.Errorf("missing required LAN host dependencies")
 	}
-	initialProf := opts.Profile
-	if initialProf == nil && strings.TrimSpace(opts.ProfilePath) != "" {
-		loaded, err := growth.LoadProfile(opts.ProfilePath)
-		if err != nil {
-			return nil, fmt.Errorf("load host profile: %w", err)
+
+	var (
+		offerCode     string
+		sess          *TradeSession
+		completed     bool
+		cachedAccHash string
+		cachedFinCode string
+		cachedResult  *TradeResult
+	)
+
+	if resumeID := strings.TrimSpace(opts.ResumeTradeID); resumeID != "" {
+		finCode, existing, gerr := GetFinalizeCode(opts.TradesDir, resumeID)
+		if gerr != nil {
+			return nil, fmt.Errorf("resume LAN trade %s: %w", resumeID, gerr)
 		}
-		initialProf = loaded
-	}
-	if initialProf == nil {
-		return nil, fmt.Errorf("missing required LAN host profile")
-	}
-	species := strings.TrimSpace(opts.Species)
-	if species == "" {
-		species = initialProf.ActiveSpecies
-	}
-	theme, ok := opts.Registry.Get(species)
-	if !ok {
-		return nil, fmt.Errorf("unknown species %q", species)
-	}
-	now := time.Now().UTC()
-	offerCode, sess, err := CreateOffer(initialProf, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
-	if err != nil {
-		return nil, err
+		if subtle.ConstantTimeCompare([]byte(existing.MyPubKey), []byte(opts.Identity.PubKeyB64)) != 1 {
+			return nil, fmt.Errorf("local creator identity does not match initiator key of trade %s", resumeID)
+		}
+		if strings.TrimSpace(existing.OfferCode) == "" || strings.TrimSpace(existing.AcceptDigest) == "" {
+			return nil, fmt.Errorf("trade %s lacks offer metadata for LAN resume; deliver finalize code manually via `nyxo trade code %s`", resumeID, resumeID)
+		}
+		sess = existing
+		offerCode = existing.OfferCode
+		completed = true
+		cachedAccHash = existing.AcceptDigest
+		cachedFinCode = finCode
+		cachedResult = existing.SettledResult
+		if cachedResult == nil {
+			cachedResult = &TradeResult{
+				TradeID:         existing.TradeID,
+				Role:            "initiator",
+				SentSpecies:     existing.MyCreature.Species,
+				ReceivedSpecies: existing.PeerCreature.Species,
+				ReceivedName:    existing.PeerCreature.DisplayName,
+				PeerHandle:      existing.PeerHandle,
+			}
+		}
+	} else {
+		initialProf := opts.Profile
+		if initialProf == nil && strings.TrimSpace(opts.ProfilePath) != "" {
+			loaded, err := growth.LoadProfile(opts.ProfilePath)
+			if err != nil {
+				return nil, fmt.Errorf("load host profile: %w", err)
+			}
+			initialProf = loaded
+		}
+		if initialProf == nil {
+			return nil, fmt.Errorf("missing required LAN host profile")
+		}
+		species := strings.TrimSpace(opts.Species)
+		if species == "" {
+			species = initialProf.ActiveSpecies
+		}
+		theme, ok := opts.Registry.Get(species)
+		if !ok {
+			return nil, fmt.Errorf("unknown species %q", species)
+		}
+		now := time.Now().UTC()
+		var err error
+		offerCode, sess, err = CreateOffer(initialProf, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	roomSecret, err := generateRoomToken(lanRoomSecretLen)
@@ -247,44 +321,18 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 	})
 
 	var (
-		mu            sync.Mutex
-		completed     bool
-		cachedAccHash string
-		cachedFinCode string
-		cachedResult  *TradeResult
-		graceTimer    *time.Timer
-		resultCh      = make(chan *TradeResult, 1)
+		mu          sync.Mutex
+		ackReceived bool
+		resultCh    = make(chan *TradeResult, 1)
 	)
 
-	signalDone := func(res *TradeResult) {
+	signalAcked := func(res *TradeResult) {
 		if res == nil {
 			return
 		}
 		select {
 		case resultCh <- res:
 		default:
-		}
-	}
-
-	writeFinalizeResp := func(w http.ResponseWriter, r *http.Request, finCode string, res *TradeResult) {
-		payload, _ := json.Marshal(lanAcceptResponse{FinalizeCode: finCode})
-		payload = append(payload, '\n')
-		w.Header().Set("Content-Type", "application/json")
-		_, werr := w.Write(payload)
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		// Only start a fallback shutdown grace timer when the response bytes were
-		// actually written cleanly to a live peer connection. If the write failed
-		// (disconnect mid-response), keep the room open so the peer can reconnect
-		// and retrieve cachedFinCode idempotently!
-		if werr == nil && r.Context().Err() == nil {
-			if graceTimer != nil {
-				graceTimer.Stop()
-			}
-			graceTimer = time.AfterFunc(2*time.Second, func() {
-				signalDone(res)
-			})
 		}
 	}
 
@@ -303,8 +351,10 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			http.Error(w, "invalid room token", http.StatusUnauthorized)
 			return
 		}
+		payload, _ := json.Marshal(lanOfferResponse{OfferCode: offerCode})
+		payload = append(payload, '\n')
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(lanOfferResponse{OfferCode: offerCode})
+		_, _ = w.Write(payload)
 	})
 
 	mux.HandleFunc("/v1/accept", func(w http.ResponseWriter, r *http.Request) {
@@ -316,8 +366,8 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			http.Error(w, "invalid room token", http.StatusUnauthorized)
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
+		// Perform ALL network reads and envelope parsing OUTSIDE mu.Lock so a
+		// stalled peer can never block room shutdown, timeout, or concurrent calls!
 		body, rerr := io.ReadAll(io.LimitReader(r.Body, MaxCodePayloadBytes*2))
 		if rerr != nil {
 			http.Error(w, "read body failed", http.StatusBadRequest)
@@ -338,40 +388,63 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			http.Error(w, "accept trade_id does not match this LAN room", http.StatusForbidden)
 			return
 		}
-		accDigest, _ := envelopeDigest(acceptPreview)
-		if completed {
-			if accDigest != "" && subtle.ConstantTimeCompare([]byte(accDigest), []byte(cachedAccHash)) == 1 && cachedFinCode != "" {
-				writeFinalizeResp(w, r, cachedFinCode, cachedResult)
-				return
-			}
-			http.Error(w, "trade already finalized", http.StatusConflict)
+		accDigest, derr := envelopeDigest(acceptPreview)
+		if derr != nil || accDigest == "" {
+			http.Error(w, "invalid accept digest", http.StatusBadRequest)
 			return
 		}
 
+		// Acquire mu ONLY for fast state transition / settlement, releasing BEFORE writing HTTP response.
+		mu.Lock()
 		var (
-			finCode string
-			res     *TradeResult
-			cerr    error
+			finCode    string
+			httpStatus int
+			errText    string
 		)
-		if strings.TrimSpace(opts.ProfilePath) != "" {
-			var updatedProf *growth.Profile
-			finCode, res, updatedProf, cerr = CompleteTradeToProfile(req.AcceptCode, opts.ProfilePath, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
-			if cerr == nil && opts.Profile != nil && updatedProf != nil {
-				*opts.Profile = *updatedProf
+		if completed {
+			if subtle.ConstantTimeCompare([]byte(accDigest), []byte(cachedAccHash)) == 1 && cachedFinCode != "" {
+				finCode = cachedFinCode
+			} else {
+				httpStatus = http.StatusConflict
+				errText = "trade already finalized"
 			}
 		} else {
-			finCode, res, cerr = CompleteTrade(req.AcceptCode, opts.Profile, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
+			var (
+				res  *TradeResult
+				cerr error
+			)
+			if strings.TrimSpace(opts.ProfilePath) != "" {
+				var updatedProf *growth.Profile
+				finCode, res, updatedProf, cerr = CompleteTradeToProfile(req.AcceptCode, opts.ProfilePath, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
+				if cerr == nil && opts.Profile != nil && updatedProf != nil {
+					*opts.Profile = *updatedProf
+				}
+			} else {
+				finCode, res, cerr = CompleteTrade(req.AcceptCode, opts.Profile, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC())
+			}
+			if cerr != nil {
+				httpStatus = http.StatusBadRequest
+				errText = cerr.Error()
+			} else {
+				completed = true
+				cachedAccHash = accDigest
+				cachedFinCode = finCode
+				cachedResult = res
+			}
 		}
-		if cerr != nil {
-			http.Error(w, cerr.Error(), http.StatusBadRequest)
+		mu.Unlock()
+
+		if httpStatus != 0 {
+			http.Error(w, errText, httpStatus)
 			return
 		}
-
-		completed = true
-		cachedAccHash = accDigest
-		cachedFinCode = finCode
-		cachedResult = res
-		writeFinalizeResp(w, r, finCode, res)
+		payload, _ := json.Marshal(lanAcceptResponse{FinalizeCode: finCode})
+		payload = append(payload, '\n')
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
 	})
 
 	mux.HandleFunc("/v1/ack", func(w http.ResponseWriter, r *http.Request) {
@@ -384,21 +457,29 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			return
 		}
 		mu.Lock()
-		defer mu.Unlock()
 		if !completed || cachedResult == nil {
+			mu.Unlock()
 			http.Error(w, "trade not finalized yet", http.StatusConflict)
 			return
 		}
-		if graceTimer != nil {
-			graceTimer.Stop()
-		}
+		ackReceived = true
+		res := cachedResult
+		mu.Unlock()
+
+		_ = MarkTradeDelivered(opts.TradesDir, sess.TradeID)
 		w.WriteHeader(http.StatusNoContent)
-		signalDone(cachedResult)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		signalAcked(res)
 	})
 
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       20 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       30 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
@@ -420,14 +501,32 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 	defer timer.Stop()
 
 	shutdown := func() {
-		mu.Lock()
-		if graceTimer != nil {
-			graceTimer.Stop()
-		}
-		mu.Unlock()
-		shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		shCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
-		_ = srv.Shutdown(shCtx)
+		if err := srv.Shutdown(shCtx); err != nil {
+			_ = srv.Close()
+		}
+	}
+
+	checkPendingOrErr := func(cause error) (*TradeResult, error) {
+		mu.Lock()
+		isDone := completed
+		isAcked := ackReceived
+		res := cachedResult
+		fin := cachedFinCode
+		mu.Unlock()
+		if isDone && isAcked && res != nil {
+			return res, nil
+		}
+		if isDone && !isAcked {
+			return res, &DeliveryPendingError{
+				TradeID:   sess.TradeID,
+				FinalCode: fin,
+				Result:    res,
+				Cause:     cause,
+			}
+		}
+		return nil, cause
 	}
 
 	select {
@@ -436,26 +535,21 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		return res, nil
 	case serr := <-errCh:
 		shutdown()
-		return nil, serr
+		return checkPendingOrErr(serr)
 	case <-timer.C:
-		mu.Lock()
-		res := cachedResult
-		mu.Unlock()
 		shutdown()
-		if res != nil {
-			return res, nil
-		}
-		return nil, fmt.Errorf("LAN trade room timed out waiting for a peer (%s)", timeout)
+		return checkPendingOrErr(fmt.Errorf("LAN trade room timed out waiting for peer confirmation (%s)", timeout))
 	case <-ctx.Done():
 		shutdown()
-		return nil, ctx.Err()
+		return checkPendingOrErr(ctx.Err())
 	}
 }
 
 // JoinLANTrade connects to a peer's TLS 1.3 LAN direct trade room, verifies the
 // peer's ephemeral TLS certificate fingerprint from RoomToken before transmitting
-// the room secret, refuses any HTTP redirects, and executes the full Ed25519
-// Commit-Reveal exchange with atomic profile persistence.
+// the room secret, refuses any HTTP redirects, executes the full Ed25519
+// Commit-Reveal exchange with atomic profile persistence, and sends POST /v1/ack
+// ONLY after its local profile is durably saved.
 func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error) {
 	if opts.Registry == nil || opts.Identity == nil {
 		return nil, fmt.Errorf("missing required LAN join dependencies")
@@ -525,7 +619,7 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 		return nil, fmt.Errorf("decode offer response: %w", err)
 	}
 
-	// 2. Verify Alice's offer & generate Bob's signed NXA1 accept code.
+	// 2. Verify Alice's offer & generate Bob's signed NXA1 accept code (idempotent on reconnect!).
 	now := time.Now().UTC()
 	acceptCode, _, _, err := AcceptOffer(offerResp.OfferCode, initialProf, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
 	if err != nil {
@@ -573,7 +667,7 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 		finalRes = res
 	}
 
-	// 5. Acknowledge receipt to host so the LAN room can close immediately (best-effort).
+	// 5. Acknowledge durable local settlement to host so the LAN room closes cleanly.
 	if reqAck, aerr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/ack", nil); aerr == nil {
 		reqAck.Header.Set(roomTokenHeader, roomSecret)
 		if respAck, derr := client.Do(reqAck); derr == nil && respAck != nil {

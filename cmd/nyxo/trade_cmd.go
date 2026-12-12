@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -39,6 +40,8 @@ func runTradeCmd(args []string, stdout, stderr io.Writer) int {
 		return runTradeFinishCmd(rest, stdout, stderr)
 	case "inspect":
 		return runTradeInspectCmd(rest, stdout, stderr)
+	case "code":
+		return runTradeCodeCmd(rest, stdout, stderr)
 	case "host":
 		return runTradeHostCmd(rest, stdout, stderr)
 	case "join":
@@ -66,10 +69,11 @@ Usage:
     4) Bob 验签收货: nyxo trade finish <NXF1...>                             -> 校验承诺防作弊并收到 Alice 伙伴
 
   局域网一键直连交换（同一 Wi-Fi / 办公室免复制粘贴）:
-    Host (Alice):    nyxo trade host [--species astra] [--port 0]
+    Host (Alice):    nyxo trade host [--species astra] [--port 0] [--resume <TRADE_ID>]
     Join (Bob):      nyxo trade join <ip:port> --code <TOKEN> [--species pyro]
 
-  辅助与单人体验:
+  辅助、断线取码与单人体验:
+    nyxo trade code <TRADE_ID>                 按交易编号取回已结算但对方未收到的 NXF1 确认码（不重复计账）
     nyxo trade inspect <CODE>                  验签并预览任意 NXO1/NXA1/NXF1 交换码内容
     nyxo trade demo [--chroma] [--apply]       与虚拟实验室 @nyxo-lab 执行真实签名交换（默认预览，--apply 写入档案并触发桌面光球演出）
 `, trade.TradeLinkBonusXP)
@@ -115,6 +119,10 @@ func runTradeOfferCmd(args []string, stdout, stderr io.Writer) int {
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument %q (use `--species %s` to select a species)\n", fs.Arg(0), fs.Arg(0))
 		return 2
 	}
 
@@ -179,8 +187,8 @@ func runTradeAcceptCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() < 1 {
-		fmt.Fprintln(stderr, "error: missing NXO1 offer code: usage `nyxo trade accept <NXO1_CODE> [--species pyro]`")
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "error: expected exactly 1 NXO1 offer code: usage `nyxo trade accept <NXO1_CODE> [--species pyro]`")
 		return 2
 	}
 	offerCode := fs.Arg(0)
@@ -245,8 +253,8 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() < 1 {
-		fmt.Fprintln(stderr, "error: missing NXA1 accept code: usage `nyxo trade complete <NXA1_CODE>`")
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "error: expected exactly 1 NXA1 accept code: usage `nyxo trade complete <NXA1_CODE>`")
 		return 2
 	}
 
@@ -292,8 +300,8 @@ func runTradeFinishCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() < 1 {
-		fmt.Fprintln(stderr, "error: missing NXF1 finalize code: usage `nyxo trade finish <NXF1_CODE>`")
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "error: expected exactly 1 NXF1 finalize code: usage `nyxo trade finish <NXF1_CODE>`")
 		return 2
 	}
 
@@ -311,7 +319,7 @@ func runTradeFinishCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func runTradeInspectCmd(args []string, stdout, stderr io.Writer) int {
-	if len(args) < 1 {
+	if len(args) != 1 {
 		fmt.Fprintln(stderr, "error: usage `nyxo trade inspect <NXO1|NXA1|NXF1>`")
 		return 2
 	}
@@ -324,21 +332,55 @@ func runTradeInspectCmd(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func runTradeCodeCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("trade code", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var tradesDir string
+	fs.StringVar(&tradesDir, "trades-dir", trade.DefaultTradesDir(), "Trade session directory")
+	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "error: usage `nyxo trade code <TRADE_ID>`")
+		return 2
+	}
+	finCode, sess, err := trade.GetFinalizeCode(tradesDir, fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	statusLabel := "已结算 · 待对方送达 (delivery pending)"
+	if sess.DeliveryConfirmed {
+		statusLabel = "已送达确认 (delivery confirmed)"
+	}
+	fmt.Fprintf(stdout, "交易编号 Trade ID : %s\n", sess.TradeID)
+	fmt.Fprintf(stdout, "送达状态 Delivery : %s\n", statusLabel)
+	fmt.Fprintf(stdout, "对方训练家 Peer   : %s\n\n", sess.PeerHandle)
+	fmt.Fprintln(stdout, finCode)
+	fmt.Fprintln(stdout)
+	return 0
+}
+
 func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trade host", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		species     string
-		handle      string
-		port        int
-		timeout     time.Duration
-		profileFile string
-		tradesDir   string
-		packsDir    string
-		customDir   string
+		species       string
+		handle        string
+		resumeTradeID string
+		port          int
+		timeout       time.Duration
+		profileFile   string
+		tradesDir     string
+		packsDir      string
+		customDir     string
 	)
 	fs.StringVar(&species, "species", "", "Species slug to trade (defaults to active species)")
 	fs.StringVar(&handle, "handle", "", "Your trainer handle")
+	fs.StringVar(&resumeTradeID, "resume", "", "Resume LAN delivery room for an already-settled trade_id whose peer missed ACK")
 	fs.IntVar(&port, "port", 0, "TCP port to listen on (0 = auto ephemeral port)")
 	fs.DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum wait time for a peer to join")
 	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
@@ -349,6 +391,10 @@ func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument %q (use `--species %s` to select a species)\n", fs.Arg(0), fs.Arg(0))
 		return 2
 	}
 
@@ -369,33 +415,47 @@ func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 
 	r := newUIRenderer(stdout)
 	res, err := trade.HostLANTrade(ctx, trade.LANHostOptions{
-		ListenAddr:  fmt.Sprintf(":%d", port),
-		Profile:     prof,
-		ProfilePath: profileFile,
-		Registry:    reg,
-		Species:     species,
-		Identity:    id,
-		Handle:      resolvedHandle,
-		PacksDir:    packsDir,
-		TradesDir:   tradesDir,
-		Timeout:     timeout,
+		ListenAddr:    fmt.Sprintf(":%d", port),
+		Profile:       prof,
+		ProfilePath:   profileFile,
+		ResumeTradeID: resumeTradeID,
+		Registry:      reg,
+		Species:       species,
+		Identity:      id,
+		Handle:        resolvedHandle,
+		PacksDir:      packsDir,
+		TradesDir:     tradesDir,
+		Timeout:       timeout,
 		OnReady: func(connectAddr, roomToken, tradeID string) {
-			fmt.Fprintln(stdout, renderBrandHeader(r, "局域网直连交换房间 / LAN Direct Trade Room"))
+			title := "局域网直连交换房间 / LAN Direct Trade Room"
+			if strings.TrimSpace(resumeTradeID) != "" {
+				title = "局域网确认码补发房间 / LAN Delivery Resume Room"
+			}
+			fmt.Fprintln(stdout, renderBrandHeader(r, title))
 			fmt.Fprintln(stdout)
 			fmt.Fprintf(stdout, "  交易编号 Trade ID : %s\n", tradeID)
 			fmt.Fprintf(stdout, "  房主签名 Host     : %s\n", resolvedHandle)
 			fmt.Fprintf(stdout, "  等待对方加入命令  :\n\n    %s\n\n",
 				r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).
 					Render(fmt.Sprintf("nyxo trade join %s --code %s", connectAddr, roomToken)))
-			fmt.Fprintln(stdout, "  等待连接中（TLS 1.3 加密 · 证书指纹绑定，按 Ctrl+C 取消）...")
+			fmt.Fprintln(stdout, "  等待连接与对方落盘确认（TLS 1.3 加密 · 证书指纹绑定，按 Ctrl+C 取消）...")
 		},
 	})
 	if err != nil {
+		var pendingErr *trade.DeliveryPendingError
+		if errors.As(err, &pendingErr) {
+			syncActiveSpeciesConfigAfterTrade(profileFile, pendingErr.Result)
+			fmt.Fprintf(stderr, "⚠ 交易 %s 已在本机完成结算，但尚未收到对方落盘确认（状态：已结算·待送达）！\n", pendingErr.TradeID)
+			fmt.Fprintf(stderr, "  不会重复计账。请将下方 NXF1 确认码发给对方执行 `nyxo trade finish <CODE>`，\n")
+			fmt.Fprintf(stderr, "  或运行 `nyxo trade host --resume %s` 重新开放补发房间，也可随时用 `nyxo trade code %s` 取回：\n\n", pendingErr.TradeID, pendingErr.TradeID)
+			fmt.Fprintln(stdout, pendingErr.FinalCode)
+			return 1
+		}
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	syncActiveSpeciesConfigAfterTrade(profileFile, res)
-	printTradeOutcomeCard(stdout, reg, prof, res, "局域网直连交换成功 / LAN Trade Completed")
+	printTradeOutcomeCard(stdout, reg, prof, res, "局域网直连交换成功（双方落盘已确认）/ LAN Trade Completed")
 	return 0
 }
 
@@ -424,7 +484,7 @@ func runTradeJoinCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() < 1 || strings.TrimSpace(roomCode) == "" {
+	if fs.NArg() != 1 || strings.TrimSpace(roomCode) == "" {
 		fmt.Fprintln(stderr, "error: usage `nyxo trade join <ip:port> --code <TOKEN> [--species pyro]`")
 		return 2
 	}
@@ -490,6 +550,10 @@ func runTradeDemoCmd(args []string, stdout, stderr io.Writer) int {
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument %q (use `--species %s` to select a species)\n", fs.Arg(0), fs.Arg(0))
 		return 2
 	}
 

@@ -112,27 +112,29 @@ type FinalizeEnvelope struct {
 
 // TradeSession stores local pending/settling/completed Commit-Reveal state per trade_id.
 type TradeSession struct {
-	Version       int              `json:"version"`
-	TradeID       string           `json:"trade_id"`
-	Role          string           `json:"role"`   // "initiator" | "responder"
-	Status        string           `json:"status"` // "pending" | "accepted" | "settling" | "completed"
-	CommitA       string           `json:"commit_a"`
-	NonceA        string           `json:"nonce_a,omitempty"`
-	NonceB        string           `json:"nonce_b,omitempty"`
-	OfferDigest   string           `json:"offer_digest,omitempty"`
-	AcceptDigest  string           `json:"accept_digest,omitempty"`
-	AcceptCode    string           `json:"accept_code,omitempty"`
-	FinalCode     string           `json:"final_code,omitempty"`
-	SettledResult *TradeResult     `json:"settled_result,omitempty"`
-	MyHandle      string           `json:"my_handle"`
-	MyPubKey      string           `json:"my_pubkey"`
-	MyCreature    CreatureSnapshot `json:"my_creature"`
-	PeerHandle    string           `json:"peer_handle,omitempty"`
-	PeerPubKey    string           `json:"peer_pubkey,omitempty"`
-	PeerCreature  CreatureSnapshot `json:"peer_creature,omitempty"`
-	TradeSeedHex  string           `json:"trade_seed_hex,omitempty"`
-	CreatedAt     time.Time        `json:"created_at"`
-	CompletedAt   time.Time        `json:"completed_at,omitempty"`
+	Version           int              `json:"version"`
+	TradeID           string           `json:"trade_id"`
+	Role              string           `json:"role"`   // "initiator" | "responder"
+	Status            string           `json:"status"` // "pending" | "accepted" | "settling" | "completed"
+	CommitA           string           `json:"commit_a"`
+	NonceA            string           `json:"nonce_a,omitempty"`
+	NonceB            string           `json:"nonce_b,omitempty"`
+	OfferDigest       string           `json:"offer_digest,omitempty"`
+	AcceptDigest      string           `json:"accept_digest,omitempty"`
+	OfferCode         string           `json:"offer_code,omitempty"`
+	AcceptCode        string           `json:"accept_code,omitempty"`
+	FinalCode         string           `json:"final_code,omitempty"`
+	DeliveryConfirmed bool             `json:"delivery_confirmed,omitempty"`
+	SettledResult     *TradeResult     `json:"settled_result,omitempty"`
+	MyHandle          string           `json:"my_handle"`
+	MyPubKey          string           `json:"my_pubkey"`
+	MyCreature        CreatureSnapshot `json:"my_creature"`
+	PeerHandle        string           `json:"peer_handle,omitempty"`
+	PeerPubKey        string           `json:"peer_pubkey,omitempty"`
+	PeerCreature      CreatureSnapshot `json:"peer_creature,omitempty"`
+	TradeSeedHex      string           `json:"trade_seed_hex,omitempty"`
+	CreatedAt         time.Time        `json:"created_at"`
+	CompletedAt       time.Time        `json:"completed_at,omitempty"`
 }
 
 // MutationOutcome describes the deterministic mutation and link resonance
@@ -287,11 +289,28 @@ func BuildCreatureSnapshot(prof *growth.Profile, species string, theme *sprite.T
 			}
 		}
 		// Embed custom species pack JSON so the peer automatically receives
-		// original Workshop creatures without needing external file transfer!
+		// original Workshop / DLC creatures without needing external file transfer.
+		// Fail fast up front if a non-builtin pack lacks a verified Ed25519 creator
+		// signature so the initiator never produces an offer the peer must reject!
 		if theme.Source == sprite.SourceCustom {
-			if raw, err := marshalCompactPack(theme); err == nil {
-				snap.CustomPackJSON = raw
+			verified, verr := forge.VerifyThemeSignature(theme)
+			if verr != nil || !verified {
+				return CreatureSnapshot{}, fmt.Errorf("物种 %q 缺少已验证的 Ed25519 创作者签名，暂不支持交易（仅官方内置物种或带合法 Ed25519 签名的工坊/DLC 物种可交换）", theme.Name)
 			}
+			// Never leak a local conflict-disambiguation alias into outbound trade payloads.
+			cleanTheme := *theme
+			cleanTheme.LocalAlias = ""
+			raw, merr := marshalCompactPack(&cleanTheme)
+			if merr != nil {
+				return CreatureSnapshot{}, fmt.Errorf("marshal custom pack %q: %w", theme.Name, merr)
+			}
+			snap.Species = cleanTheme.Name
+			snap.GenomeHash = cleanTheme.GenomeHash
+			if cleanTheme.Creator != nil {
+				snap.CreatorHandle = cleanTheme.Creator.Handle
+				snap.CreatorTag = cleanTheme.Creator.Tag
+			}
+			snap.CustomPackJSON = raw
 		}
 	}
 	if snap.DisplayName == "" {
@@ -365,6 +384,7 @@ func CreateOffer(prof *growth.Profile, species string, theme *sprite.Theme, id *
 		CommitA:     commitA,
 		NonceA:      nonceA,
 		OfferDigest: offerDigest,
+		OfferCode:   code,
 		MyHandle:    cleanHandle,
 		MyPubKey:    id.PubKeyB64,
 		MyCreature:  snap,
@@ -966,6 +986,52 @@ func CommitTradeSession(tradesDir, tradeID string) error {
 	}
 	sess.Status = "completed"
 	return saveTradeSession(tradesDir, sess)
+}
+
+// MarkTradeDelivered records that the responder confirmed receipt & persistence
+// of the FinalizeCode (e.g. via LAN POST /v1/ack).
+func MarkTradeDelivered(tradesDir, tradeID string) error {
+	if strings.TrimSpace(tradesDir) == "" {
+		tradesDir = DefaultTradesDir()
+	}
+	unlock, err := acquireTradeLock(tradesDir, tradeID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	sess, err := loadTradeSession(tradesDir, tradeID)
+	if err != nil {
+		return err
+	}
+	if sess.DeliveryConfirmed {
+		return nil
+	}
+	sess.DeliveryConfirmed = true
+	return saveTradeSession(tradesDir, sess)
+}
+
+// GetFinalizeCode retrieves the persisted NXF1 finalize code and session metadata
+// for an initiator trade by tradeID without mutating profile or session state,
+// allowing safe recovery if a peer missed the confirmation code over LAN/chat.
+func GetFinalizeCode(tradesDir, tradeID string) (string, *TradeSession, error) {
+	if strings.TrimSpace(tradesDir) == "" {
+		tradesDir = DefaultTradesDir()
+	}
+	id := strings.TrimSpace(tradeID)
+	if id == "" {
+		return "", nil, fmt.Errorf("trade_id is required")
+	}
+	sess, err := loadTradeSession(tradesDir, id)
+	if err != nil {
+		return "", nil, fmt.Errorf("no local trade session found for %q: %w", id, err)
+	}
+	if sess.Role != "initiator" {
+		return "", nil, fmt.Errorf("trade %q belongs to role %q (only the initiator holds an NXF1 finalize code)", id, sess.Role)
+	}
+	if strings.TrimSpace(sess.FinalCode) == "" {
+		return "", nil, fmt.Errorf("trade %q has not settled an NXF1 finalize code yet (status=%s)", id, sess.Status)
+	}
+	return sess.FinalCode, sess, nil
 }
 
 // InspectCode decodes and verifies any NXO1 / NXA1 / NXF1 trade code without

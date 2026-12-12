@@ -301,6 +301,33 @@ func PackageDLCDirToZip(srcDir, outZipPath string) (*DLCManifest, error) {
 	return PackageDLCDirToZipWithOptions(srcDir, outZipPath, true)
 }
 
+// openVerifiedRootDir opens srcDir as a kernel-confined *os.Root and verifies
+// via os.SameFile(lstat, fstat) that the opened directory FD matches the
+// non-symlink directory inspected by Lstat (closing the Lstat -> OpenRoot swap
+// window on concurrently writable parent directories).
+func openVerifiedRootDir(srcDir string) (*os.Root, error) {
+	linfo, err := os.Lstat(srcDir)
+	if err != nil {
+		return nil, fmt.Errorf("stat dlc source dir: %w", err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("symlinks are forbidden as dlc source directory: %s", srcDir)
+	}
+	if !linfo.IsDir() {
+		return nil, fmt.Errorf("dlc source path is not a directory: %s", srcDir)
+	}
+	root, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return nil, fmt.Errorf("open dlc root dir: %w", err)
+	}
+	rinfo, serr := root.Stat(".")
+	if serr != nil || !rinfo.IsDir() || !os.SameFile(linfo, rinfo) {
+		_ = root.Close()
+		return nil, fmt.Errorf("dlc source directory identity changed during open (possible symlink swap rejected): %s", srcDir)
+	}
+	return root, nil
+}
+
 // PackageDLCDirToZipWithOptions validates a DLC folder and atomically packages
 // allowed regular files into outZipPath without ever truncating a target prior
 // to full validation, opening non-regular files (such as FIFOs), or writing
@@ -312,18 +339,6 @@ func PackageDLCDirToZipWithOptions(srcDir, outZipPath string, overwrite bool) (*
 	}
 	if strings.TrimSpace(outZipPath) == "" {
 		return nil, fmt.Errorf("output zip path is empty")
-	}
-
-	// Refuse symlink or non-directory srcDir up front.
-	srcInfo, err := os.Lstat(srcDir)
-	if err != nil {
-		return nil, fmt.Errorf("stat dlc source dir: %w", err)
-	}
-	if srcInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("symlinks are forbidden as dlc source directory: %s", srcDir)
-	}
-	if !srcInfo.IsDir() {
-		return nil, fmt.Errorf("dlc source path is not a directory: %s", srcDir)
 	}
 
 	// Refuse writing through an existing symlink or clobbering an existing file unless overwrite=true.
@@ -341,12 +356,12 @@ func PackageDLCDirToZipWithOptions(srcDir, outZipPath string, overwrite bool) (*
 		return nil, fmt.Errorf("stat output path: %w", lerr)
 	}
 
-	// 1. Open srcDir via kernel-confined os.OpenRoot (rejects symlink srcDir,
-	//    blocks path escapes and final-component symlinks) and walk+read every
+	// 1. Open srcDir via kernel-confined os.OpenRoot, verify opened root FD
+	//    matches non-symlink Lstat identity via os.SameFile, and walk+read every
 	//    allowed file ONCE via non-blocking O_NOFOLLOW open + fstat regular check!
-	root, err := os.OpenRoot(srcDir)
+	root, err := openVerifiedRootDir(srcDir)
 	if err != nil {
-		return nil, fmt.Errorf("open dlc root dir: %w", err)
+		return nil, err
 	}
 	defer root.Close()
 
@@ -595,20 +610,9 @@ func readConfinedRegularFile(root *os.Root, rel string, maxBytes int64) ([]byte,
 }
 
 func copyAllowedDLCFiles(srcDir, dstDir string) error {
-	srcInfo, err := os.Lstat(srcDir)
+	root, err := openVerifiedRootDir(srcDir)
 	if err != nil {
-		return fmt.Errorf("stat dlc source dir: %w", err)
-	}
-	if srcInfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("symlinks are not allowed as dlc source directory: %s", srcDir)
-	}
-	if !srcInfo.IsDir() {
-		return fmt.Errorf("dlc source path is not a directory: %s", srcDir)
-	}
-
-	root, err := os.OpenRoot(srcDir)
-	if err != nil {
-		return fmt.Errorf("open dlc root dir: %w", err)
+		return err
 	}
 	defer root.Close()
 

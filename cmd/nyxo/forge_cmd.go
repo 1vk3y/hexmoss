@@ -73,23 +73,24 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var (
-		cfgPath        string
-		keyPath        string
-		provider       string
-		model          string
-		baseURL        string
-		apiKeyEnv      string
-		defaultMode    string
-		imageProvider  string
-		imageModel     string
-		imageBaseURL   string
-		imageAPIKeyEnv string
-		proxyURL       string
-		handle         string
-		tag            string
-		defaultSize    string
-		saveKeychain   bool
-		asJSON         bool
+		cfgPath         string
+		keyPath         string
+		provider        string
+		model           string
+		baseURL         string
+		apiKeyEnv       string
+		defaultMode     string
+		imageProvider   string
+		imageModel      string
+		imageBaseURL    string
+		imageAPIKeyEnv  string
+		proxyURL        string
+		handle          string
+		tag             string
+		defaultSize     string
+		saveKeychain    bool
+		migrateKeychain bool
+		asJSON          bool
 	)
 	fs.StringVar(&cfgPath, "config", forge.DefaultForgeConfigPath(), "Forge config JSON path")
 	fs.StringVar(&keyPath, "key", forge.DefaultIdentityKeyPath(), "Creator Ed25519 key path")
@@ -107,6 +108,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&tag, "tag", "", "Personal creator badge/tagline (<= 24 chars)")
 	fs.StringVar(&defaultSize, "size", "", "Default canvas size: 32x32 | 24x24 | 22x16")
 	fs.BoolVar(&saveKeychain, "save-keychain", false, "Prompt for API key and store securely in macOS Keychain")
+	fs.BoolVar(&migrateKeychain, "migrate-keychain", false, "Explicitly migrate a legacy custom-gateway Keychain entry to the confirmed full-origin account")
 	fs.BoolVar(&asJSON, "json", false, "Output forge config status as JSON")
 
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
@@ -181,6 +183,28 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	cfg.Normalize()
+
+	if migrateKeychain {
+		var oldAcct, newAcct string
+		if strings.TrimSpace(imageProvider) != "" || strings.TrimSpace(imageBaseURL) != "" {
+			oldAcct = cfg.LegacyKeychainAccountForImage()
+			newAcct = cfg.KeychainAccountForImage()
+		} else {
+			oldAcct = cfg.LegacyKeychainAccountForText()
+			newAcct = cfg.KeychainAccountForText()
+		}
+		if oldAcct == "" {
+			fmt.Fprintf(stderr, "error: --migrate-keychain requires an active custom --base-url or --image-base-url to confirm the origin\n")
+			return 2
+		}
+		if err := forge.MigrateKeychainSecret(oldAcct, newAcct); err != nil {
+			fmt.Fprintf(stderr, "error migrating keychain secret: %v\n", err)
+			return 1
+		}
+		cfg.UseKeychain = true
+		mutated = true
+		fmt.Fprintf(stdout, "✓ 已安全迁移自定义端点钥匙串凭据 (%s -> %s)\n", oldAcct, newAcct)
+	}
 
 	if saveKeychain {
 		kcTarget := cfg.KeychainAccountForText()

@@ -750,12 +750,20 @@ struct ActiveEggModel: Decodable, Equatable {
         guard let started = startedAt else { return 0 }
         let req = max(1, requiredMinutes ?? 120)
         let elapsedMin = max(0, now.timeIntervalSince(started) / 60.0)
-        return min(100, Int((elapsedMin * 100.0) / Double(req)))
+        if !elapsedMin.isFinite || elapsedMin <= 0 { return 0 }
+        let ratio = elapsedMin / Double(req)
+        if !ratio.isFinite || ratio >= 1.0 { return 100 }
+        return min(100, max(0, Int(ratio * 100.0)))
     }
 
     var heatPercent: Int {
         let req = max(1, requiredHeat ?? 100)
-        return min(100, max(0, ((currentHeat ?? 0) * 100) / req))
+        let cur = currentHeat ?? 0
+        if cur <= 0 { return 0 }
+        if cur >= req { return 100 }
+        let ratio = Double(cur) / Double(req)
+        if !ratio.isFinite { return 100 }
+        return min(100, max(0, Int(ratio * 100.0)))
     }
 
     func isReady(now: Date = Date()) -> Bool {

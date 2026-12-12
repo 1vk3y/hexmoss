@@ -11,6 +11,50 @@ package forge
 
 static const char *kNyxoNativeDesc = "nyxo-native-v2";
 
+// Exclusive insert via SecItemAdd ONLY (returns errSecDuplicateItem if an item
+// already exists so concurrent migration NEVER overwrites a freshly saved key).
+static OSStatus nyxoKeychainAddExclusive(const char *service, const char *account, const void *secret, size_t secretLen) {
+	CFStringRef cfService = CFStringCreateWithCString(kCFAllocatorDefault, service, kCFStringEncodingUTF8);
+	CFStringRef cfAccount = CFStringCreateWithCString(kCFAllocatorDefault, account, kCFStringEncodingUTF8);
+	CFStringRef cfLabel   = CFStringCreateWithCString(kCFAllocatorDefault, "Nyxo Forge API Key", kCFStringEncodingUTF8);
+	CFStringRef cfDesc    = CFStringCreateWithCString(kCFAllocatorDefault, kNyxoNativeDesc, kCFStringEncodingUTF8);
+	CFDataRef   cfSecret  = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)secret, (CFIndex)secretLen);
+
+	if (!cfService || !cfAccount || !cfLabel || !cfDesc || !cfSecret) {
+		if (cfService) CFRelease(cfService);
+		if (cfAccount) CFRelease(cfAccount);
+		if (cfLabel)   CFRelease(cfLabel);
+		if (cfDesc)    CFRelease(cfDesc);
+		if (cfSecret)  CFRelease(cfSecret);
+		return errSecAllocate;
+	}
+
+	const void *addKeys[6] = {
+		kSecClass, kSecAttrService, kSecAttrAccount,
+		kSecAttrLabel, kSecAttrDescription, kSecValueData
+	};
+	const void *addVals[6] = {
+		kSecClassGenericPassword, cfService, cfAccount,
+		cfLabel, cfDesc, cfSecret
+	};
+	CFDictionaryRef addQuery = CFDictionaryCreate(
+		kCFAllocatorDefault, addKeys, addVals, 6,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+	);
+	OSStatus status = errSecAllocate;
+	if (addQuery) {
+		status = SecItemAdd(addQuery, NULL);
+		CFRelease(addQuery);
+	}
+
+	CFRelease(cfService);
+	CFRelease(cfAccount);
+	CFRelease(cfLabel);
+	CFRelease(cfDesc);
+	CFRelease(cfSecret);
+	return status;
+}
+
 // Atomically updates an existing Keychain entry via SecItemUpdate, or creates a
 // new entry via SecItemAdd if none exists yet. NEVER deletes an existing secret
 // prior to writing the replacement!
@@ -212,13 +256,40 @@ func upsertAndVerifyNativeKeychain(account, cleanSecret string) error {
 		return fmt.Errorf("Security.framework keychain save failed (OSStatus %d)", int(status))
 	}
 
-	// Read back and verify the newly written native entry BEFORE allowing any
-	// legacy item cleanup so an interrupted write can never cause secret loss.
 	verified, _, verr := readKeychainFromService(KeychainNativeServiceName, account)
 	if verr != nil || subtle.ConstantTimeCompare([]byte(verified), []byte(cleanSecret)) != 1 {
 		return fmt.Errorf("Security.framework keychain post-write verification failed: %v", verr)
 	}
 	return nil
+}
+
+// addExclusiveAndVerifyNativeKeychain creates a brand-new native entry via
+// SecItemAdd ONLY. If a concurrent writer already created target account, it
+// returns (duplicate=true, nil) without overwriting the newer secret!
+func addExclusiveAndVerifyNativeKeychain(account, cleanSecret string) (duplicate bool, err error) {
+	cSvc := C.CString(KeychainNativeServiceName)
+	defer C.free(unsafe.Pointer(cSvc))
+	cAcct := C.CString(account)
+	defer C.free(unsafe.Pointer(cAcct))
+	raw := []byte(cleanSecret)
+	defer func() {
+		for i := range raw {
+			raw[i] = 0
+		}
+	}()
+
+	status := C.nyxoKeychainAddExclusive(cSvc, cAcct, unsafe.Pointer(&raw[0]), C.size_t(len(raw)))
+	if status == C.errSecDuplicateItem {
+		return true, nil
+	}
+	if status != C.errSecSuccess {
+		return false, fmt.Errorf("Security.framework keychain exclusive add failed (OSStatus %d)", int(status))
+	}
+	verified, _, verr := readKeychainFromService(KeychainNativeServiceName, account)
+	if verr != nil || subtle.ConstantTimeCompare([]byte(verified), []byte(cleanSecret)) != 1 {
+		return false, fmt.Errorf("Security.framework keychain post-migration verification failed: %v", verr)
+	}
+	return false, nil
 }
 
 func deleteKeychainFromService(service, account string) error {
@@ -250,16 +321,16 @@ func SaveKeychainSecret(provider, secret string) error {
 	if err := upsertAndVerifyNativeKeychain(account, cleanSecret); err != nil {
 		return err
 	}
-	// Best-effort cleanup of superseded legacy entry only after verified write.
 	_ = deleteKeychainFromService(KeychainServiceName, account)
 	return nil
 }
 
 // ReadKeychainSecret retrieves an API key from KeychainNativeServiceName.
 // If only a legacy /usr/bin/security entry exists under KeychainServiceName,
-// it performs crash-safe copy-verify-delete migration: write & verify the new
-// native entry first, report any failure while preserving the legacy entry,
-// and delete the legacy entry only after the native copy is verified.
+// it performs crash-safe, non-overwriting migration: exclusive SecItemAdd +
+// read-back verification first (if a concurrent writer already created the
+// native entry, returns that newer secret untouched!), and deletes the legacy
+// entry ONLY after the native copy is verified.
 func ReadKeychainSecret(provider string) (string, error) {
 	account, err := normalizeKeychainAccount(provider)
 	if err != nil {
@@ -273,16 +344,68 @@ func ReadKeychainSecret(provider string) (string, error) {
 		return "", rerr
 	}
 
-	// Fallback to legacy service name for transparent crash-safe migration.
 	legacySecret, _, lerr := readKeychainFromService(KeychainServiceName, account)
 	if lerr != nil {
 		return "", lerr
 	}
-	if merr := upsertAndVerifyNativeKeychain(account, legacySecret); merr != nil {
+	dup, merr := addExclusiveAndVerifyNativeKeychain(account, legacySecret)
+	if merr != nil {
 		return "", fmt.Errorf("keychain ACL migration failed (legacy secret preserved): %w", merr)
+	}
+	if dup {
+		// Another process concurrently wrote a newer native entry; return it without overwriting!
+		newer, _, nerr := readKeychainFromService(KeychainNativeServiceName, account)
+		if nerr != nil {
+			return "", fmt.Errorf("concurrent keychain entry detected but unreadable: %w", nerr)
+		}
+		return newer, nil
 	}
 	if derr := deleteKeychainFromService(KeychainServiceName, account); derr != nil {
 		return "", fmt.Errorf("keychain legacy cleanup failed after migration: %w", derr)
 	}
 	return legacySecret, nil
+}
+
+// MigrateKeychainSecret explicitly migrates a user-confirmed legacy Keychain
+// account (e.g. old hostname-based custom gateway key from pre-RFC-6454 builds)
+// to newAccount under KeychainNativeServiceName without overwriting an existing
+// target entry or deleting the source before post-write verification succeeds.
+func MigrateKeychainSecret(oldAccount, newAccount string) error {
+	oldAcct, err := normalizeKeychainAccount(oldAccount)
+	if err != nil {
+		return err
+	}
+	newAcct, err := normalizeKeychainAccount(newAccount)
+	if err != nil {
+		return err
+	}
+	if oldAcct == newAcct {
+		_, rerr := ReadKeychainSecret(newAcct)
+		return rerr
+	}
+
+	srcService := KeychainNativeServiceName
+	secret, status, rerr := readKeychainFromService(KeychainNativeServiceName, oldAcct)
+	if rerr != nil {
+		if status != C.errSecItemNotFound {
+			return rerr
+		}
+		srcService = KeychainServiceName
+		secret, _, rerr = readKeychainFromService(KeychainServiceName, oldAcct)
+		if rerr != nil {
+			return fmt.Errorf("legacy keychain entry %q not found: %w", oldAcct, rerr)
+		}
+	}
+
+	dup, merr := addExclusiveAndVerifyNativeKeychain(newAcct, secret)
+	if merr != nil {
+		return fmt.Errorf("migrate %q -> %q failed (old entry preserved): %w", oldAcct, newAcct, merr)
+	}
+	if dup {
+		return fmt.Errorf("target keychain entry %q already exists (refusing to overwrite; use --save-keychain to replace)", newAcct)
+	}
+	if derr := deleteKeychainFromService(srcService, oldAcct); derr != nil {
+		return fmt.Errorf("migrated %q -> %q, but failed to delete legacy entry: %w", oldAcct, newAcct, derr)
+	}
+	return nil
 }

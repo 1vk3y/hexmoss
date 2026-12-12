@@ -1,8 +1,10 @@
 package trade
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -898,5 +900,217 @@ func TestTradeBlocksUnsignedPackForeignAliasBadNutrientsAndIdentityMismatch(t *t
 	}
 	if _, _, _, err := CompleteTradeToProfile(acc, profAPath, reg, filepath.Join(tmp, "pa"), idWrong, ta, now); err == nil {
 		t.Fatalf("expected CompleteTradeToProfile to reject mismatched creator identity key")
+	}
+}
+
+func TestLANHostDeliveryPendingWithoutACKAndResumeWithoutDoubleCredit(t *testing.T) {
+	tmp := t.TempDir()
+	regAlice := sprite.NewRegistry()
+	regBob := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+
+	profAlicePath := filepath.Join(tmp, "alice-prof.json")
+	profBobPath := filepath.Join(tmp, "bob-prof.json")
+	profAlice := growth.NewProfile()
+	profAlice.ActiveSpecies = "astra"
+	profBob := growth.NewProfile()
+	profBob.ActiveSpecies = "sylva"
+	_ = growth.SaveProfileAtomic(profAlicePath, profAlice)
+	_ = growth.SaveProfileAtomic(profBobPath, profBob)
+
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	pa, pb := filepath.Join(tmp, "pa"), filepath.Join(tmp, "pb")
+
+	type readyInfo struct {
+		addr    string
+		token   string
+		tradeID string
+	}
+	readyCh := make(chan readyInfo, 1)
+	hostDone := make(chan error, 1)
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel1()
+	go func() {
+		_, err := HostLANTrade(ctx1, LANHostOptions{
+			ListenAddr:  "127.0.0.1:0",
+			ProfilePath: profAlicePath,
+			Registry:    regAlice,
+			Species:     "astra",
+			Identity:    idAlice,
+			Handle:      "@alice",
+			PacksDir:    pa,
+			TradesDir:   ta,
+			Timeout:     800 * time.Millisecond,
+			OnReady: func(connectAddr, roomToken, tradeID string) {
+				readyCh <- readyInfo{addr: connectAddr, token: roomToken, tradeID: tradeID}
+			},
+		})
+		hostDone <- err
+	}()
+
+	info := <-readyCh
+	secret, pin, err := parseLANPairingToken(info.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := buildPinnedLANHTTPClient(nil, pin)
+
+	// Bob fetches offer & submits accept, then SIMULATES DISCONNECT before sending /v1/ack!
+	reqOff, _ := http.NewRequestWithContext(ctx1, http.MethodGet, "https://"+info.addr+"/v1/offer", nil)
+	reqOff.Header.Set(roomTokenHeader, secret)
+	respOff, err := client.Do(reqOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offResp lanOfferResponse
+	_ = json.NewDecoder(respOff.Body).Decode(&offResp)
+	_ = respOff.Body.Close()
+
+	sylva, _ := regBob.Get("sylva")
+	accCode, _, _, err := AcceptOffer(offResp.OfferCode, profBob, "sylva", sylva, idBob, "@bob", tb, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	accBody, _ := json.Marshal(lanAcceptRequest{AcceptCode: accCode})
+	reqAcc, _ := http.NewRequestWithContext(ctx1, http.MethodPost, "https://"+info.addr+"/v1/accept", bytes.NewReader(accBody))
+	reqAcc.Header.Set("Content-Type", "application/json")
+	reqAcc.Header.Set(roomTokenHeader, secret)
+	respAcc, err := client.Do(reqAcc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accResp lanAcceptResponse
+	_ = json.NewDecoder(respAcc.Body).Decode(&accResp)
+	_ = respAcc.Body.Close()
+
+	// Host MUST return DeliveryPendingError (NOT nil!) when room expires without /v1/ack!
+	hostErr := <-hostDone
+	var pendingErr *DeliveryPendingError
+	if !errors.As(hostErr, &pendingErr) {
+		t.Fatalf("expected DeliveryPendingError without /v1/ack, got %v", hostErr)
+	}
+	if pendingErr.TradeID != info.tradeID || pendingErr.FinalCode != accResp.FinalizeCode {
+		t.Fatalf("unexpected DeliveryPendingError payload: %+v", pendingErr)
+	}
+
+	// GetFinalizeCode retrieves original NXF1 with DeliveryConfirmed == false.
+	gotCode, sess, err := GetFinalizeCode(ta, info.tradeID)
+	if err != nil || gotCode != accResp.FinalizeCode || sess.DeliveryConfirmed {
+		t.Fatalf("GetFinalizeCode mismatch: codeOk=%v confirmed=%v err=%v", gotCode == accResp.FinalizeCode, sess != nil && sess.DeliveryConfirmed, err)
+	}
+
+	// Now Alice re-opens a resume delivery room for info.tradeID; Bob joins cleanly,
+	// persists Bob's profile, sends /v1/ack, and Alice's TotalTrades stays 1 (no double credit)!
+	readyCh2 := make(chan readyInfo, 1)
+	hostDone2 := make(chan error, 1)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	go func() {
+		_, err := HostLANTrade(ctx2, LANHostOptions{
+			ListenAddr:    "127.0.0.1:0",
+			ProfilePath:   profAlicePath,
+			ResumeTradeID: info.tradeID,
+			Registry:      regAlice,
+			Identity:      idAlice,
+			Handle:        "@alice",
+			PacksDir:      pa,
+			TradesDir:     ta,
+			Timeout:       4 * time.Second,
+			OnReady: func(connectAddr, roomToken, tradeID string) {
+				readyCh2 <- readyInfo{addr: connectAddr, token: roomToken, tradeID: tradeID}
+			},
+		})
+		hostDone2 <- err
+	}()
+	info2 := <-readyCh2
+	if _, err := JoinLANTrade(ctx2, LANJoinOptions{
+		PeerAddr:    info2.addr,
+		RoomToken:   info2.token,
+		ProfilePath: profBobPath,
+		Registry:    regBob,
+		Species:     "sylva",
+		Identity:    idBob,
+		Handle:      "@bob",
+		PacksDir:    pb,
+		TradesDir:   tb,
+	}); err != nil {
+		t.Fatalf("JoinLANTrade resume: %v", err)
+	}
+	if err := <-hostDone2; err != nil {
+		t.Fatalf("HostLANTrade resume failed: %v", err)
+	}
+
+	_, sessAfter, err := GetFinalizeCode(ta, info.tradeID)
+	if err != nil || !sessAfter.DeliveryConfirmed {
+		t.Fatalf("expected DeliveryConfirmed=true after resume ACK, got %+v err=%v", sessAfter, err)
+	}
+	reloadedAlice, _ := growth.LoadProfile(profAlicePath)
+	reloadedBob, _ := growth.LoadProfile(profBobPath)
+	if reloadedAlice.TotalTrades != 1 || reloadedBob.TotalTrades != 1 {
+		t.Fatalf("unexpected trade counts after resume: alice=%d bob=%d", reloadedAlice.TotalTrades, reloadedBob.TotalTrades)
+	}
+}
+
+func TestOfficialExampleDLCSpeciesTradeEndToEndAndUnsignedFailsFast(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 12, 1, 0, 0, 0, time.UTC)
+	sampleDir := filepath.Join("..", "..", "examples", "dlc", "insect_micro")
+	dlcRoot := filepath.Join(tmp, "dlc")
+	if _, err := sprite.InstallDLCBundle(sampleDir, dlcRoot); err != nil {
+		t.Fatalf("InstallDLCBundle(insect_micro): %v", err)
+	}
+	regAlice := sprite.NewRegistry()
+	sprite.LoadDLCsIntoRegistry(regAlice, dlcRoot, nil)
+	regBob := sprite.NewRegistry()
+
+	mantis, ok := regAlice.Get("prism_mantis")
+	if !ok {
+		t.Fatalf("expected prism_mantis loaded from official example DLC")
+	}
+	pyro, _ := regBob.Get("pyro")
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+	profA, profB := growth.NewProfile(), growth.NewProfile()
+	profA.ActiveSpecies = "prism_mantis"
+	profB.ActiveSpecies = "pyro"
+
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	off, _, err := CreateOffer(profA, "prism_mantis", mantis, idAlice, "@alice", ta, now)
+	if err != nil {
+		t.Fatalf("CreateOffer(prism_mantis): %v", err)
+	}
+	acc, _, _, err := AcceptOffer(off, profB, "pyro", pyro, idBob, "@bob", tb, now)
+	if err != nil {
+		t.Fatalf("AcceptOffer(prism_mantis): %v", err)
+	}
+	fin, _, err := CompleteTrade(acc, profA, regAlice, filepath.Join(tmp, "pa"), idAlice, ta, now)
+	if err != nil {
+		t.Fatalf("CompleteTrade(prism_mantis): %v", err)
+	}
+	resB, err := FinishTrade(fin, profB, regBob, filepath.Join(tmp, "pb"), tb, now)
+	if err != nil || resB.ReceivedSpecies != "prism_mantis" {
+		t.Fatalf("FinishTrade(prism_mantis): res=%+v err=%v", resB, err)
+	}
+
+	// Unsigned custom theme MUST fail fast at CreateOffer (never emitting an unreceivable offer)!
+	unsigned, _ := sprite.NormalizeTheme(&sprite.Theme{
+		ThemeMetadata: sprite.ThemeMetadata{
+			Name:        "unsigned_bug",
+			DisplayName: "Unsigned",
+			Element:     "volt",
+			RenderMode:  sprite.RenderModePixel,
+			Width:       4,
+			Height:      2,
+			Source:      sprite.SourceCustom,
+		},
+		Palette: map[string]string{".": "transparent", "A": "#4CE0C5"},
+		States: map[sprite.BuddyState]sprite.StateAnimation{
+			sprite.StateIdle: {FPS: 2, Frames: []sprite.Frame{{Pixels: []string{"....", ".AA.", ".AA.", "...."}}}},
+		},
+	})
+	if _, _, err := CreateOffer(profA, "unsigned_bug", unsigned, idAlice, "@alice", filepath.Join(tmp, "tu"), now); err == nil {
+		t.Fatalf("expected unsigned custom pack to fail fast at CreateOffer")
 	}
 }

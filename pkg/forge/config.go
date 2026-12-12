@@ -47,6 +47,7 @@ type ForgeConfig struct {
 	Model                  string   `json:"model,omitempty"`                      // text model ID
 	APIKeyEnv              string   `json:"api_key_env,omitempty"`                // env var holding API key
 	APIKeyEnvProvider      string   `json:"api_key_env_provider,omitempty"`       // provider bound to APIKeyEnv
+	APIKeyEnvOrigin        string   `json:"api_key_env_origin,omitempty"`         // RFC 6454 origin key bound to APIKeyEnv
 	DefaultMode            string   `json:"default_mode,omitempty"`               // auto | image | text
 	ImageProvider          string   `json:"image_provider,omitempty"`             // gemini | openai | openrouter | custom
 	ImageBaseURL           string   `json:"image_base_url,omitempty"`             // optional image endpoint override (e.g. ComfyUI/Flux proxy)
@@ -54,6 +55,7 @@ type ForgeConfig struct {
 	ImageModel             string   `json:"image_model,omitempty"`                // image model ID (e.g. gemini-2.5-flash-image, gpt-image-1)
 	ImageAPIKeyEnv         string   `json:"image_api_key_env,omitempty"`          // optional separate env var for image provider
 	ImageAPIKeyEnvProvider string   `json:"image_api_key_env_provider,omitempty"` // provider bound to ImageAPIKeyEnv
+	ImageAPIKeyEnvOrigin   string   `json:"image_api_key_env_origin,omitempty"`   // RFC 6454 origin key bound to ImageAPIKeyEnv
 	ProxyURL               string   `json:"proxy_url,omitempty"`                  // optional outbound HTTP/SOCKS5 proxy override
 	UseKeychain            bool     `json:"use_keychain,omitempty"`               // read key from macOS Keychain
 	CreatorHandle          string   `json:"creator_handle,omitempty"`             // e.g. "@1vk3y"
@@ -145,8 +147,10 @@ func (c *ForgeConfig) Normalize() {
 	c.Model = strings.TrimSpace(c.Model)
 	c.APIKeyEnv = strings.TrimSpace(c.APIKeyEnv)
 	c.APIKeyEnvProvider = normalizeKnownProvider(c.APIKeyEnvProvider)
+	c.APIKeyEnvOrigin = strings.TrimSpace(c.APIKeyEnvOrigin)
 	if c.APIKeyEnv == "" {
 		c.APIKeyEnvProvider = ""
+		c.APIKeyEnvOrigin = ""
 	}
 	switch strings.ToLower(strings.TrimSpace(c.DefaultMode)) {
 	case "image", "text", "auto":
@@ -169,8 +173,10 @@ func (c *ForgeConfig) Normalize() {
 	c.ImageModel = strings.TrimSpace(c.ImageModel)
 	c.ImageAPIKeyEnv = strings.TrimSpace(c.ImageAPIKeyEnv)
 	c.ImageAPIKeyEnvProvider = normalizeKnownImageProvider(c.ImageAPIKeyEnvProvider)
+	c.ImageAPIKeyEnvOrigin = strings.TrimSpace(c.ImageAPIKeyEnvOrigin)
 	if c.ImageAPIKeyEnv == "" {
 		c.ImageAPIKeyEnvProvider = ""
+		c.ImageAPIKeyEnvOrigin = ""
 	}
 	c.ProxyURL = strings.TrimSpace(c.ProxyURL)
 	c.CreatorHandle = sanitizeCreatorHandle(c.CreatorHandle)
@@ -336,6 +342,56 @@ func EndpointOriginKey(rawURL string) string {
 	return "o:" + hex.EncodeToString(sum[:16])
 }
 
+// LegacyEndpointOriginKey reproduces the pre-hash host[:port] origin key used
+// by earlier builds (e.g. commit 14590f2) exclusively for explicit user-confirmed
+// Keychain migration (`nyxo forge config --migrate-keychain`).
+func LegacyEndpointOriginKey(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port != "" &&
+		!(strings.EqualFold(u.Scheme, "https") && port == "443") &&
+		!(strings.EqualFold(u.Scheme, "http") && port == "80") {
+		host = host + ":" + port
+	}
+	var b strings.Builder
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' || r == ':' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 80 {
+			break
+		}
+	}
+	return b.String()
+}
+
+// LegacyKeychainAccountForText returns the legacy hostname-based Keychain
+// account name for a custom text endpoint (used only during explicit migration).
+func (c ForgeConfig) LegacyKeychainAccountForText() string {
+	if c.HasCustomBaseURL() {
+		if leg := LegacyEndpointOriginKey(c.EffectiveBaseURL()); leg != "" {
+			return c.Provider + "@" + leg
+		}
+	}
+	return ""
+}
+
+// LegacyKeychainAccountForImage returns the legacy hostname-based Keychain
+// account name for a custom image endpoint (used only during explicit migration).
+func (c ForgeConfig) LegacyKeychainAccountForImage() string {
+	prov := c.EffectiveImageProvider()
+	if c.HasCustomImageBaseURL() {
+		if leg := LegacyEndpointOriginKey(c.EffectiveImageBaseURL()); leg != "" {
+			return "image:" + prov + "@" + leg
+		}
+	}
+	return ""
+}
+
 // SetProvider switches the text BYOK provider and clears stale provider-bound
 // overrides (BaseURL, Model, APIKeyEnv) when the provider changes so credentials
 // for the new provider are never dispatched to an old endpoint. If the effective
@@ -355,41 +411,53 @@ func (c *ForgeConfig) SetProvider(provider string) {
 		c.Model = ""
 		c.APIKeyEnv = ""
 		c.APIKeyEnvProvider = ""
+		c.APIKeyEnvOrigin = ""
 		if c.ImageProvider == "" && c.EffectiveImageProvider() != prevEffImg {
 			c.ImageBaseURL = ""
 			c.ImageBaseURLProvider = ""
 			c.ImageModel = ""
 			c.ImageAPIKeyEnv = ""
 			c.ImageAPIKeyEnvProvider = ""
+			c.ImageAPIKeyEnvOrigin = ""
 		}
 	}
 }
 
-// SetAPIKeyEnv binds or clears a custom text API key env var for the active provider.
+// SetAPIKeyEnv binds or clears a custom text API key env var for the active
+// provider AND effective endpoint origin.
 func (c *ForgeConfig) SetAPIKeyEnv(envName string) {
 	c.Normalize()
 	trimmed := strings.TrimSpace(envName)
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
 		c.APIKeyEnv = ""
 		c.APIKeyEnvProvider = ""
+		c.APIKeyEnvOrigin = ""
 		return
 	}
 	c.APIKeyEnv = trimmed
 	c.APIKeyEnvProvider = c.Provider
+	c.APIKeyEnvOrigin = EndpointOriginKey(c.EffectiveBaseURL())
 }
 
 // SetBaseURL sets or clears the custom text endpoint override, binding it to
-// the currently active text provider.
+// the currently active text provider and clearing any APIKeyEnv bound to a
+// different origin.
 func (c *ForgeConfig) SetBaseURL(raw string) {
 	c.Normalize()
+	prevOrigin := EndpointOriginKey(c.EffectiveBaseURL())
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
 		c.BaseURL = ""
 		c.BaseURLProvider = ""
-		return
+	} else {
+		c.BaseURL = trimmed
+		c.BaseURLProvider = c.Provider
 	}
-	c.BaseURL = trimmed
-	c.BaseURLProvider = c.Provider
+	if nextOrigin := EndpointOriginKey(c.EffectiveBaseURL()); nextOrigin != prevOrigin {
+		c.APIKeyEnv = ""
+		c.APIKeyEnvProvider = ""
+		c.APIKeyEnvOrigin = ""
+	}
 }
 
 // SetImageProvider switches the image BYOK provider and clears stale
@@ -407,35 +475,46 @@ func (c *ForgeConfig) SetImageProvider(provider string) {
 		c.ImageModel = ""
 		c.ImageAPIKeyEnv = ""
 		c.ImageAPIKeyEnvProvider = ""
+		c.ImageAPIKeyEnvOrigin = ""
 	}
 	c.ImageProvider = next
 }
 
-// SetImageAPIKeyEnv binds or clears a custom image API key env var for the active image provider.
+// SetImageAPIKeyEnv binds or clears a custom image API key env var for the
+// active image provider AND effective image endpoint origin.
 func (c *ForgeConfig) SetImageAPIKeyEnv(envName string) {
 	c.Normalize()
 	trimmed := strings.TrimSpace(envName)
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
 		c.ImageAPIKeyEnv = ""
 		c.ImageAPIKeyEnvProvider = ""
+		c.ImageAPIKeyEnvOrigin = ""
 		return
 	}
 	c.ImageAPIKeyEnv = trimmed
 	c.ImageAPIKeyEnvProvider = c.EffectiveImageProvider()
+	c.ImageAPIKeyEnvOrigin = EndpointOriginKey(c.EffectiveImageBaseURL())
 }
 
 // SetImageBaseURL sets or clears the custom image endpoint override, binding it
-// to the active image provider.
+// to the active image provider and clearing any ImageAPIKeyEnv bound to a
+// different origin.
 func (c *ForgeConfig) SetImageBaseURL(raw string) {
 	c.Normalize()
+	prevOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
 		c.ImageBaseURL = ""
 		c.ImageBaseURLProvider = ""
-		return
+	} else {
+		c.ImageBaseURL = trimmed
+		c.ImageBaseURLProvider = c.EffectiveImageProvider()
 	}
-	c.ImageBaseURL = trimmed
-	c.ImageBaseURLProvider = c.EffectiveImageProvider()
+	if nextOrigin := EndpointOriginKey(c.EffectiveImageBaseURL()); nextOrigin != prevOrigin {
+		c.ImageAPIKeyEnv = ""
+		c.ImageAPIKeyEnvProvider = ""
+		c.ImageAPIKeyEnvOrigin = ""
+	}
 }
 
 // EffectiveBaseURL returns the configured or default API endpoint for c.Provider.
@@ -490,10 +569,19 @@ func (c ForgeConfig) EffectiveModel() string {
 	}
 }
 
-// EffectiveAPIKeyEnv returns the default environment variable name for c.Provider.
+// EffectiveAPIKeyEnv returns the configured or default environment variable name
+// for c.Provider. For a custom non-default gateway origin, official default env
+// vars (e.g. OPENAI_API_KEY) are NEVER returned unless explicitly bound to that
+// exact origin via SetAPIKeyEnv so official keys cannot leak to custom gateways.
 func (c ForgeConfig) EffectiveAPIKeyEnv() string {
-	if c.APIKeyEnv != "" && (c.APIKeyEnvProvider == "" || c.APIKeyEnvProvider == c.Provider) {
+	curOrigin := EndpointOriginKey(c.EffectiveBaseURL())
+	if c.APIKeyEnv != "" &&
+		(c.APIKeyEnvProvider == "" || c.APIKeyEnvProvider == c.Provider) &&
+		(c.APIKeyEnvOrigin == "" || c.APIKeyEnvOrigin == curOrigin) {
 		return c.APIKeyEnv
+	}
+	if c.HasCustomBaseURL() {
+		return ""
 	}
 	switch c.Provider {
 	case ProviderOpenAI:
@@ -514,15 +602,33 @@ func (c ForgeConfig) EffectiveAPIKeyEnv() string {
 }
 
 // ResolveAPIKey reads the user's BYOK key from environment or macOS Keychain.
-// Returns ("", "none", nil) for Ollama (local, keyless).
+// Returns ("ollama", "local", nil) for Ollama (local, keyless).
+// For custom non-default gateway endpoints, ONLY origin-bound Keychain entries
+// or an env var explicitly bound to that origin are accepted (never default
+// official provider env vars like OPENAI_API_KEY / ANTHROPIC_API_KEY).
 func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 	if c.Provider == ProviderOllama {
-		if envName := c.APIKeyEnv; envName != "" {
+		if envName := c.EffectiveAPIKeyEnv(); envName != "" {
 			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 				return v, "env:" + envName, nil
 			}
 		}
 		return "ollama", "local", nil
+	}
+	if c.HasCustomBaseURL() {
+		if envName := c.EffectiveAPIKeyEnv(); envName != "" {
+			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+				return v, "env:" + envName, nil
+			}
+		}
+		if c.UseKeychain && runtime.GOOS == "darwin" {
+			acct := c.KeychainAccountForText()
+			v, kerr := ReadKeychainSecret(acct)
+			if kerr == nil && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), "keychain:" + acct, nil
+			}
+		}
+		return "", "", fmt.Errorf("自定义端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `nyxo forge config --provider %s --base-url %s --save-keychain` 或显式指定 `--api-key-env <ENV_VAR>`", c.EffectiveBaseURL(), c.Provider, c.EffectiveBaseURL())
 	}
 	if envName := c.EffectiveAPIKeyEnv(); envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
@@ -618,13 +724,26 @@ func SupportsNativeTransparentBG(provider, model string) bool {
 }
 
 // EffectiveImageAPIKeyEnv returns the env var name used for image generation.
+// For a custom non-default image gateway origin, official default env vars
+// (e.g. GEMINI_API_KEY / OPENAI_API_KEY) are NEVER returned unless explicitly
+// bound to that exact origin.
 func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
 	prov := c.EffectiveImageProvider()
-	if c.ImageAPIKeyEnv != "" && (c.ImageAPIKeyEnvProvider == "" || c.ImageAPIKeyEnvProvider == prov) {
+	curOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
+	if c.ImageAPIKeyEnv != "" &&
+		(c.ImageAPIKeyEnvProvider == "" || c.ImageAPIKeyEnvProvider == prov) &&
+		(c.ImageAPIKeyEnvOrigin == "" || c.ImageAPIKeyEnvOrigin == curOrigin) {
 		return c.ImageAPIKeyEnv
 	}
-	if prov == c.Provider && c.APIKeyEnv != "" && (c.APIKeyEnvProvider == "" || c.APIKeyEnvProvider == prov) {
+	if prov == c.Provider &&
+		c.APIKeyEnv != "" &&
+		(c.APIKeyEnvProvider == "" || c.APIKeyEnvProvider == prov) &&
+		sameEndpointOrigin(c.EffectiveImageBaseURL(), c.EffectiveBaseURL()) &&
+		(c.APIKeyEnvOrigin == "" || c.APIKeyEnvOrigin == curOrigin) {
 		return c.APIKeyEnv
+	}
+	if c.HasCustomImageBaseURL() {
+		return ""
 	}
 	switch prov {
 	case ProviderGemini:
@@ -640,8 +759,30 @@ func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
 
 // ResolveImageAPIKey resolves the API key for BYOK image-sheet generation
 // from env vars or macOS Keychain (never stored in plaintext JSON).
+// For custom non-default image gateway origins, ONLY origin-bound Keychain
+// entries or an env var explicitly bound to that origin are accepted.
 func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error) {
 	prov := c.EffectiveImageProvider()
+	if c.HasCustomImageBaseURL() {
+		if envName := c.EffectiveImageAPIKeyEnv(); envName != "" {
+			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+				return v, "env:" + envName, nil
+			}
+		}
+		if c.UseKeychain && runtime.GOOS == "darwin" {
+			imgAcct := c.KeychainAccountForImage()
+			if v, kerr := ReadKeychainSecret(imgAcct); kerr == nil && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), "keychain:" + imgAcct, nil
+			}
+			if prov == c.Provider && sameEndpointOrigin(c.EffectiveImageBaseURL(), c.EffectiveBaseURL()) {
+				textAcct := c.KeychainAccountForText()
+				if v, kerr := ReadKeychainSecret(textAcct); kerr == nil && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v), "keychain:" + textAcct, nil
+				}
+			}
+		}
+		return "", "", fmt.Errorf("自定义生图端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `nyxo forge config --image-provider %s --image-base-url %s --save-keychain` 或显式指定 `--image-api-key-env <ENV_VAR>`", c.EffectiveImageBaseURL(), prov, c.EffectiveImageBaseURL())
+	}
 	if envName := c.EffectiveImageAPIKeyEnv(); envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			return v, "env:" + envName, nil
@@ -658,18 +799,8 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 		if v, kerr := ReadKeychainSecret(imgAcct); kerr == nil && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v), "keychain:" + imgAcct, nil
 		}
-		// Only fall back to the shared text keychain entry when it is bound to the
-		// exact same provider AND endpoint origin (never send a default-origin key
-		// to an arbitrary third-party custom gateway).
-		if !c.HasCustomImageBaseURL() {
-			if v, kerr := ReadKeychainSecret(prov); kerr == nil && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v), "keychain:" + prov, nil
-			}
-		} else if prov == c.Provider && sameEndpointOrigin(c.EffectiveImageBaseURL(), c.EffectiveBaseURL()) {
-			textAcct := c.KeychainAccountForText()
-			if v, kerr := ReadKeychainSecret(textAcct); kerr == nil && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v), "keychain:" + textAcct, nil
-			}
+		if v, kerr := ReadKeychainSecret(prov); kerr == nil && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), "keychain:" + prov, nil
 		}
 	}
 	return "", "", fmt.Errorf("未检测到 %s 生图 API Key：请设置环境变量 %s，或运行 `nyxo forge config --image-provider %s --save-keychain`", prov, c.EffectiveImageAPIKeyEnv(), prov)

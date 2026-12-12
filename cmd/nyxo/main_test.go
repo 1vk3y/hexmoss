@@ -567,4 +567,23 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 	if got, _ := os.ReadFile(corruptProf); string(got) != string(origBytes) {
 		t.Fatalf("corrupt profile was overwritten by `nyxo start`: %q", string(got))
 	}
+
+	// Custom gateway with official OPENAI_API_KEY in env MUST NOT report ready or pick up OPENAI_API_KEY!
+	t.Setenv("OPENAI_API_KEY", "sk-official-do-not-leak")
+	t.Setenv("GEMINI_API_KEY", "AIza-official-do-not-leak")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", cfgPath, "--key", keyPath, "--provider", "openai", "--base-url", "https://gateway.example.com/v1", "--image-provider", "gemini", "--image-base-url", "https://img-gw.example.com/v1beta", "--json"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("forge config custom gateway failed: %s", errBuf.String())
+	}
+	if strings.Contains(out.String(), "env:OPENAI_API_KEY") || strings.Contains(out.String(), "env:GEMINI_API_KEY") {
+		t.Fatalf("custom gateway picked up official provider env var!\n%s", out.String())
+	}
+
+	// `nyxo trade offer astra` (stray positional arg) MUST be rejected with helpful hint!
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"trade", "offer", "astra", "--profile-file", filepath.Join(tmp, "p.json"), "--trades-dir", filepath.Join(tmp, "tr")}, nil, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "--species astra") {
+		t.Fatalf("expected `trade offer astra` exit 2 with --species hint, got code=%d stderr=%q", code, errBuf.String())
+	}
 }

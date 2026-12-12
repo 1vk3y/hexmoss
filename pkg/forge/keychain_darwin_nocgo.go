@@ -44,3 +44,31 @@ func ReadKeychainSecret(provider string) (string, error) {
 	}
 	return strings.TrimSpace(string(out)), nil
 }
+
+// MigrateKeychainSecret migrates a legacy Keychain account to a new origin-bound
+// account when built without CGo.
+func MigrateKeychainSecret(oldAccount, newAccount string) error {
+	oldAcct, err := normalizeKeychainAccount(oldAccount)
+	if err != nil {
+		return err
+	}
+	newAcct, err := normalizeKeychainAccount(newAccount)
+	if err != nil {
+		return err
+	}
+	if _, rerr := ReadKeychainSecret(newAcct); rerr == nil {
+		return fmt.Errorf("target keychain entry %q already exists (refusing to overwrite; use --save-keychain to replace)", newAcct)
+	}
+	secret, err := ReadKeychainSecret(oldAcct)
+	if err != nil {
+		return fmt.Errorf("legacy keychain entry %q not found: %w", oldAcct, err)
+	}
+	if err := SaveKeychainSecret(newAcct, secret); err != nil {
+		return err
+	}
+	if got, verr := ReadKeychainSecret(newAcct); verr != nil || got != secret {
+		return fmt.Errorf("post-migration verification failed (old entry preserved)")
+	}
+	_ = exec.Command("/usr/bin/security", "delete-generic-password", "-s", KeychainServiceName, "-a", oldAcct).Run()
+	return nil
+}

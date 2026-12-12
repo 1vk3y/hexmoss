@@ -111,7 +111,7 @@ nyxo config                         # Interactive behavior switch & companion TU
 nyxo personality driven             # Switch personality (calm | driven | playful | feisty)
 nyxo forge config --image-provider gemini --image-model gemini-nano-banana-3 --save-keychain
 nyxo forge "一只水晶外壳的深海小寄居蟹" --element aqua --locomotion swimmer --stages 3 --equip
-nyxo trade offer astra              # Generate signed Commit-Reveal trade code
+nyxo trade offer --species astra    # Generate signed Commit-Reveal trade code
 nyxo dlc list                       # Manage installed themed expansion packs
 ```
 

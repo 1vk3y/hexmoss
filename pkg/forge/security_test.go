@@ -283,3 +283,47 @@ func TestEnsureCreatorIdentityPreservesCorruptKeyAndConvergesConcurrently(t *tes
 		}
 	}
 }
+
+func TestCustomGatewayNeverReadsOfficialProviderEnvVars(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-official-openai-secret")
+	t.Setenv("GEMINI_API_KEY", "AIza-official-gemini-secret")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-official-secret")
+	t.Setenv("NYXO_FORGE_API_KEY", "sk-generic-forge-secret")
+	t.Setenv("NYXO_FORGE_IMAGE_API_KEY", "sk-generic-img-secret")
+	t.Setenv("MY_GATEWAY_KEY", "gw-bound-secret")
+
+	// 1. Custom text gateway WITHOUT explicit origin-bound env MUST NOT read OPENAI_API_KEY or NYXO_FORGE_API_KEY!
+	cfg := DefaultForgeConfig()
+	cfg.SetProvider(ProviderOpenAI)
+	cfg.SetBaseURL("https://my-gateway.example.com/v1")
+	if env := cfg.EffectiveAPIKeyEnv(); env != "" {
+		t.Fatalf("custom text gateway leaked default env var %q", env)
+	}
+	if key, src, err := cfg.ResolveAPIKey(); err == nil || key != "" {
+		t.Fatalf("custom text gateway must not resolve official/generic env var: key=%q src=%q err=%v", key, src, err)
+	}
+	if leg := cfg.LegacyKeychainAccountForText(); leg != "openai@my-gateway.example.com" {
+		t.Fatalf("unexpected legacy keychain account: %q", leg)
+	}
+
+	// 2. Custom image gateway WITHOUT explicit origin-bound env MUST NOT read GEMINI_API_KEY or NYXO_FORGE_IMAGE_API_KEY!
+	imgCfg := DefaultForgeConfig()
+	imgCfg.SetImageProvider(ProviderGemini)
+	imgCfg.SetImageBaseURL("https://my-img-gateway.example.com/v1beta")
+	if env := imgCfg.EffectiveImageAPIKeyEnv(); env != "" {
+		t.Fatalf("custom image gateway leaked default env var %q", env)
+	}
+	if key, src, err := imgCfg.ResolveImageAPIKey(); err == nil || key != "" {
+		t.Fatalf("custom image gateway must not resolve official/generic env var: key=%q src=%q err=%v", key, src, err)
+	}
+
+	// 3. Explicit origin-bound env var WORKS for that exact origin, and clears when base URL changes!
+	cfg.SetAPIKeyEnv("MY_GATEWAY_KEY")
+	if key, src, err := cfg.ResolveAPIKey(); err != nil || key != "gw-bound-secret" || src != "env:MY_GATEWAY_KEY" {
+		t.Fatalf("expected explicit origin-bound env var to resolve: key=%q src=%q err=%v", key, src, err)
+	}
+	cfg.SetBaseURL("https://other-gateway.example.com/v1")
+	if key, src, err := cfg.ResolveAPIKey(); err == nil || key != "" {
+		t.Fatalf("changing custom gateway origin must invalidate previous APIKeyEnv: key=%q src=%q err=%v", key, src, err)
+	}
+}
