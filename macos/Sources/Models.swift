@@ -183,12 +183,12 @@ enum TextInteractionMode: String, CaseIterable {
 
     func title(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.terrain, .zh): return "生态地形互动（踩字/飞行/游弋/瞬移/扎根）"
-        case (.dodge, .zh): return "经典轻量避让（滑离 + 满屏淡出）"
-        case (.off, .zh): return "关闭文字避让（固定停靠）"
-        case (.terrain, .en): return "Habitat Terrain (Walk / Fly / Swim / Phase / Root)"
-        case (.dodge, .en): return "Classic Dodge (Glide + Ghost-Fade)"
-        case (.off, .en): return "Off (Fixed Dock)"
+        case (.terrain, .zh): return "生态漫游"
+        case (.dodge, .zh): return "轻量避让"
+        case (.off, .zh): return "固定停靠"
+        case (.terrain, .en): return "Habitat Roam"
+        case (.dodge, .en): return "Classic Dodge"
+        case (.off, .en): return "Fixed Dock"
         }
     }
 }
@@ -220,18 +220,33 @@ enum LocomotionKind: String, CaseIterable, Sendable {
         }
     }
 
+    func shortTitle(for locale: UILocale) -> String {
+        switch (self, locale) {
+        case (.walker, .zh): return "陆行"
+        case (.flier, .zh): return "飞行"
+        case (.swimmer, .zh): return "游弋"
+        case (.phaser, .zh): return "跃迁"
+        case (.rooted, .zh): return "扎根"
+        case (.walker, .en): return "Walker"
+        case (.flier, .en): return "Flier"
+        case (.swimmer, .en): return "Swimmer"
+        case (.phaser, .en): return "Phaser"
+        case (.rooted, .en): return "Rooted"
+        }
+    }
+
     func menuTitle(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.walker, .zh): return "陆行 (Walker) — 踩文字行走跳跃 · 末端跳落/挂壁"
-        case (.flier, .zh): return "飞行 (Flier) — 空中避让滑翔 · 偶发文字顶部短歇"
-        case (.swimmer, .zh): return "游弋 (Swimmer) — 视窗水域畅游 · 绕开文字礁石"
-        case (.phaser, .zh): return "跃迁 (Phaser) — 瞬移闪现 · 相位显现与隐蔽"
-        case (.rooted, .zh): return "扎根 (Rooted) — 窗沿扎根生长 · 随活跃度绽放"
-        case (.walker, .en): return "Walker — Walk & Jump on Text · Ledge Drop / Hang"
-        case (.flier, .en): return "Flier — Aerial Cruise · Brief Perch on Text"
-        case (.swimmer, .en): return "Swimmer — Swim Across Terminal · Dodge Text Reefs"
-        case (.phaser, .en): return "Phaser — Blink Teleport · Stealth Phase Cloak"
-        case (.rooted, .en): return "Rooted — Anchor on Window Edge · Grow & Bloom"
+        case (.walker, .zh): return "陆行 · 行走跳跃"
+        case (.flier, .zh): return "飞行 · 空中滑翔"
+        case (.swimmer, .zh): return "游弋 · 自由畅游"
+        case (.phaser, .zh): return "跃迁 · 相位瞬移"
+        case (.rooted, .zh): return "扎根 · 窗沿生长"
+        case (.walker, .en): return "Walker · Walk & Jump"
+        case (.flier, .en): return "Flier · Aerial Cruise"
+        case (.swimmer, .en): return "Swimmer · Free Swim"
+        case (.phaser, .en): return "Phaser · Blink Teleport"
+        case (.rooted, .en): return "Rooted · Edge Anchor"
         }
     }
 }
@@ -284,14 +299,14 @@ enum PersonalityKind: String, CaseIterable, Sendable {
 
     func menuTitle(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.calm, .zh): return "安静 (Calm) — 少动静谧陪伴 · 轻戳冒爱心"
-        case (.driven, .zh): return "进取 (Driven) — 编码繁忙期自动「超燃」气场"
-        case (.playful, .zh): return "调皮 (Playful) — 好奇轻跟鼠标 · 一碰就溜"
-        case (.feisty, .zh): return "暴躁 (Feisty) — 高冷傲娇 · 点击戳它原地炸毛暴跳"
-        case (.calm, .en): return "Calm — Serene & Quiet · Gentle Heart on Poke"
-        case (.driven, .en): return "Driven — Ignites Hyper-Drive Aura When Busy"
-        case (.playful, .en): return "Playful — Curious Cursor Peek · Scampers Away"
-        case (.feisty, .en): return "Feisty — Proud & Fiery · Pixel Tantrum on Click"
+        case (.calm, .zh): return "安静 · 静谧陪伴"
+        case (.driven, .zh): return "进取 · 繁忙超燃"
+        case (.playful, .zh): return "调皮 · 好奇爱溜"
+        case (.feisty, .zh): return "暴躁 · 高冷炸毛"
+        case (.calm, .en): return "Calm · Quiet Companion"
+        case (.driven, .en): return "Driven · Busy Hyper-Aura"
+        case (.playful, .en): return "Playful · Curious & Quick"
+        case (.feisty, .en): return "Feisty · Fiery Tantrum"
         }
     }
 
@@ -366,6 +381,30 @@ enum ElementCatalog {
         default: return element.isEmpty ? "自定义 / Custom" : element
         }
     }
+
+    static func shortLabel(_ element: String, for locale: UILocale) -> String {
+        switch (element.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), locale) {
+        case ("cosmic", .zh): return "星"
+        case ("flame", .zh): return "火"
+        case ("grass", .zh): return "草"
+        case ("volt", .zh): return "电"
+        case ("shadow", .zh): return "暗"
+        case ("cyber", .zh): return "机"
+        case ("aqua", .zh): return "水"
+        case ("light", .zh): return "光"
+        case ("cosmic", .en): return "Cosmic"
+        case ("flame", .en): return "Flame"
+        case ("grass", .en): return "Grass"
+        case ("volt", .en): return "Volt"
+        case ("shadow", .en): return "Shadow"
+        case ("cyber", .en): return "Cyber"
+        case ("aqua", .en): return "Aqua"
+        case ("light", .en): return "Light"
+        default:
+            if element.isEmpty { return locale == .en ? "Custom" : "自定义" }
+            return element
+        }
+    }
 }
 
 enum PlacementMode: String, CaseIterable {
@@ -374,10 +413,10 @@ enum PlacementMode: String, CaseIterable {
 
     func title(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.attached, .zh): return "精准贴附在 Agent 窗口 / Pane 内"
-        case (.floating, .zh): return "自由全局悬浮"
-        case (.attached, .en): return "Dock inside Agent Terminal / Pane"
-        case (.floating, .en): return "Float Globally on Screen"
+        case (.attached, .zh): return "贴附终端窗口"
+        case (.floating, .zh): return "全局自由悬浮"
+        case (.attached, .en): return "Dock to Terminal"
+        case (.floating, .en): return "Float Globally"
         }
     }
 }
@@ -389,10 +428,10 @@ enum WindowDockPreset: String, CaseIterable {
 
     func title(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.bottomRight, .zh): return "窗口右下空白处（避开底部栏）"
-        case (.middleRight, .zh): return "窗口右侧居中"
-        case (.topRight, .zh): return "窗口右上空白处"
-        case (.bottomRight, .en): return "Bottom-Right (above status bar)"
+        case (.bottomRight, .zh): return "右下角"
+        case (.middleRight, .zh): return "右侧居中"
+        case (.topRight, .zh): return "右上角"
+        case (.bottomRight, .en): return "Bottom-Right"
         case (.middleRight, .en): return "Middle-Right"
         case (.topRight, .en): return "Top-Right"
         }
