@@ -763,10 +763,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupWorkspaceObserver() {
-        NSWorkspace.shared.notificationCenter.addObserver(
+        let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(
             self,
             selector: #selector(frontmostAppChanged(_:)),
             name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(activeSpaceChanged(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil
         )
     }
@@ -774,6 +781,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func frontmostAppChanged(_ notification: Notification) {
         tracker.triggerImmediateRefresh()
         reconcileAll(forceOrder: true)
+    }
+
+    @objc private func activeSpaceChanged(_ notification: Notification) {
+        tracker.triggerImmediateRefresh()
+        reconcileAll(forceOrder: true)
+        // Re-sync once macOS Space transition animation settles.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.tracker.triggerImmediateRefresh()
+            self?.reconcileAll(forceOrder: true)
+        }
     }
 
     private func setupStateWatcher() {

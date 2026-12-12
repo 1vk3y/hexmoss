@@ -900,30 +900,41 @@ final class WindowTracker {
             allLive.append(fb)
         }
 
+        let petSize = petSizeProvider?() ?? CGSize(width: 168, height: 154)
+        let minW = petSize.width + 160
+        let minH = petSize.height + 90
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+
+        var firstCandidate: AnchorTarget?
+
         for (idx, win) in windows.enumerated() {
             guard isKnownTerminalOwner(win.ownerName) else { continue }
+            // Skip tiny transient sheets, popovers, search bars, or utility windows so
+            // they never shadow the real terminal window behind them and trigger hidePanel().
+            guard win.appKitFrame.width >= minW && win.appKitFrame.height >= minH else { continue }
+
             let needsReorder = occlusionSyncEnabled && (myWindowIndex != idx)
             let isITerm = win.ownerName.lowercased().contains("iterm")
 
+            var candidate: AnchorTarget?
             if let (matched, matchedUUID, paneRect) = matchSessionAndPane(for: win, liveSessions: allLive, fallback: fallback) {
-                let occluded = isCornerOccluded(targetIdx: idx, windows: windows, targetFrame: paneRect)
-                return AnchorTarget(
+                let effectiveRect = (paneRect.width >= minW && paneRect.height >= minH) ? paneRect : win.appKitFrame
+                let occluded = isCornerOccluded(targetIdx: idx, windows: windows, targetFrame: effectiveRect)
+                candidate = AnchorTarget(
                     windowID: win.windowID,
                     ownerName: win.ownerName,
                     ownerPID: win.ownerPID,
                     windowFrame: win.appKitFrame,
-                    anchorFrame: paneRect,
+                    anchorFrame: effectiveRect,
                     matchedSession: matched,
                     matchedITermUUID: matchedUUID,
                     isITerm: isITerm,
                     isOccludedAtDefaultCorner: occluded,
                     needsZOrderSync: needsReorder
                 )
-            }
-
-            if allowPreviewAnchor {
+            } else if allowPreviewAnchor {
                 let occluded = isCornerOccluded(targetIdx: idx, windows: windows, targetFrame: win.appKitFrame)
-                return AnchorTarget(
+                candidate = AnchorTarget(
                     windowID: win.windowID,
                     ownerName: win.ownerName,
                     ownerPID: win.ownerPID,
@@ -936,8 +947,17 @@ final class WindowTracker {
                     needsZOrderSync: needsReorder
                 )
             }
+
+            if let c = candidate {
+                if frontPID != nil && c.ownerPID == frontPID {
+                    return c
+                }
+                if firstCandidate == nil {
+                    firstCandidate = c
+                }
+            }
         }
-        return nil
+        return firstCandidate
     }
 
     private func matchSessionAndPane(for win: RawWindow, liveSessions: [StateEvent], fallback: StateEvent?) -> (StateEvent, String?, NSRect)? {
@@ -966,7 +986,8 @@ final class WindowTracker {
                         return (exact, s.uuid, paneRect)
                     }
                 }
-                // 3. Title-based agy fallback so already-open agy tabs never drop their anchor.
+                // 3. Title-based agy / codex fallback (Codex CLI shares one app-server
+                //    daemon ITERM_SESSION_ID across tabs, so title matching preserves anchoring).
                 if matchesAgyWindowTitle(win.windowName) {
                     if let anyAgy = liveSessions.first(where: { $0.source == "agy" && ($0.terminalSessionID?.isEmpty ?? true) }) {
                         return (anyAgy, tab.activeSessionID, win.appKitFrame)
@@ -976,6 +997,12 @@ final class WindowTracker {
                     }
                     let synth = synthesizeAgyEvent(fromTitle: win.windowName, sessionUUID: tab.activeSessionID)
                     return (synth, tab.activeSessionID, win.appKitFrame)
+                }
+                if win.windowName.lowercased().contains("codex") {
+                    if let codexEv = liveSessions.first(where: { $0.source == "codex" && terminalProgramMatches(owner: win.ownerName, program: $0.terminalProgram) })
+                        ?? liveSessions.first(where: { $0.source == "codex" }) {
+                        return (codexEv, tab.activeSessionID, win.appKitFrame)
+                    }
                 }
                 return nil
             }
@@ -1091,6 +1118,7 @@ final class WindowTracker {
             || o.contains("warp")
             || o.contains("alacritty")
             || o == "code"
+            || o.contains("visual studio code")
             || o.contains("cursor")
             || o.contains("goland")
             || o.contains("webstorm")
@@ -1115,7 +1143,7 @@ final class WindowTracker {
         if prog.contains("kitty") && o.contains("kitty") { return true }
         if prog.contains("warp") && o.contains("warp") { return true }
         if prog.contains("alacritty") && o.contains("alacritty") { return true }
-        if prog.contains("vscode") && (o == "code" || o.contains("cursor")) { return true }
+        if prog.contains("vscode") && (o == "code" || o.contains("visual studio code") || o.contains("cursor")) { return true }
         if prog.contains("jetbrains") && (o.contains("goland") || o.contains("intellij") || o.contains("webstorm") || o.contains("rustrover")) { return true }
         return false
     }

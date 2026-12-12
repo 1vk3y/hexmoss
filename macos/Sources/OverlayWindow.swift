@@ -27,7 +27,7 @@ final class OverlayPanel: NSPanel {
         let desiredLevel: NSWindow.Level = wantFloating ? .floating : .normal
         let desiredBehavior: NSWindow.CollectionBehavior = wantFloating
             ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            : [.fullScreenAuxiliary, .ignoresCycle]
+            : [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
 
         if isFloatingPanel != wantFloating {
             isFloatingPanel = wantFloating
