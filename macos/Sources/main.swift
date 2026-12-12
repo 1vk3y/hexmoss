@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var placementMode: PlacementMode = .attached
     private var terminalOnly: Bool = true
     private var occlusionSync: Bool = true
+    private var itermAutomation: Bool = false
     private var clickThrough: Bool = false
     private var textAvoidance: Bool = true
     private var textInteractionMode: TextInteractionMode = .terrain
@@ -364,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let placementChanged = (placementMode != cfg.placementMode)
         let terminalOnlyChanged = (terminalOnly != cfg.terminalOnly)
         let occlusionChanged = (occlusionSync != cfg.occlusionSync)
+        let itermAutoChanged = (itermAutomation != cfg.itermAutomation)
         let dodgeChanged = (textAvoidance != cfg.avoidText)
         let textModeChanged = (textInteractionMode != cfg.textInteractionMode)
         let clickThroughChanged = (clickThrough != cfg.clickThrough)
@@ -379,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         placementMode = cfg.placementMode
         terminalOnly = cfg.terminalOnly
         occlusionSync = cfg.occlusionSync
+        itermAutomation = cfg.itermAutomation
         textInteractionMode = cfg.textInteractionMode
         textAvoidance = (textInteractionMode != .off)
         clickThrough = cfg.clickThrough
@@ -389,9 +392,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         floatingOriginX = cfg.floatingX
         floatingOriginY = cfg.floatingY
 
+        tracker.isAttachedMode = (placementMode == .attached)
         tracker.occlusionSyncEnabled = occlusionSync
+        tracker.itermAutomationEnabled = itermAutomation
         tracker.textAvoidanceEnabled = textAvoidance
-        if !textAvoidance {
+        if !textAvoidance || !itermAutomation {
             activeTextDodge = nil
             habitat.updateTerrain(nil)
         }
@@ -405,6 +410,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     occlusionSync ? t("✓ 层级：同层自然遮挡", "✓ Layer: Occlusion Sync") : t("✓ 层级：悬浮置顶", "✓ Layer: Always on Top"),
                     accent: NSColor(hex: "#4CE0C5")!,
                     duration: 2.2
+                )
+            } else if itermAutoChanged {
+                showToast(
+                    itermAutomation
+                        ? t("✓ iTerm2 增强联动已开启（分屏与文字读屏）", "✓ iTerm2 Enhanced Bridge: ON")
+                        : t("✓ iTerm2 增强联动已关闭（零自动化模式）", "✓ iTerm2 Enhanced Bridge: OFF"),
+                    accent: NSColor(hex: "#4CE0C5")!,
+                    duration: 2.4
                 )
             } else if placementChanged {
                 showToast(
@@ -472,7 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        if (textModeChanged || dodgeChanged || insetsChanged || scaleChanged) && textAvoidance {
+        if (itermAutoChanged || textModeChanged || dodgeChanged || insetsChanged || scaleChanged) && itermAutomation && textAvoidance {
             tracker.triggerImmediateTextScan()
         }
     }
@@ -998,7 +1011,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.preferredBottomInsetProvider = { [weak self] in
             self?.anchorInsetBottom ?? 78
         }
+        tracker.isAttachedMode = (placementMode == .attached)
         tracker.occlusionSyncEnabled = occlusionSync
+        tracker.itermAutomationEnabled = itermAutomation
         tracker.textAvoidanceEnabled = textAvoidance
         tracker.allowPreviewAnchor = isPreviewActive
         tracker.onTargetChanged = { [weak self] target in
@@ -1056,10 +1071,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if isShowingEgg, let egg = growthProfile?.activeEgg {
             if egg.isReady() {
-                return t("✨ 神秘蛋可破壳！(点菜单孵化)", "✨ Egg Ready! (Hatch in Menu)")
+                return t("神秘蛋可破壳（点菜单孵化）", "Egg Ready (Hatch in Menu)")
             }
             let pct = egg.overallPercent()
-            return t("🥚 孵化中 \(pct)% · 时长\(egg.timePercent())% 热量\(egg.heatPercent)%", "🥚 Incubating \(pct)% · T:\(egg.timePercent())% H:\(egg.heatPercent)%")
+            return t("孵化中 \(pct)% · 时长\(egg.timePercent())% 热量\(egg.heatPercent)%", "Incubating \(pct)% · T:\(egg.timePercent())% H:\(egg.heatPercent)%")
         }
         if let ev = activeEvent {
             return ev.caption(effectiveState: displayedState, isStale: displayedStale, levelTag: "Lv.\(lv)")
@@ -1511,6 +1526,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.menu = buildMenu()
     }
 
+    private func menuSymbol(_ name: String) -> NSImage? {
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+            return nil
+        }
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        let configured = img.withSymbolConfiguration(cfg) ?? img
+        configured.isTemplate = true
+        return configured
+    }
+
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         let sp = currentSpeciesProgress()
@@ -1524,31 +1549,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let displayHeaderName = customNick.map { "\($0) · \(stageTitle)" } ?? stageTitle
         let dexPrefix = stageObj?.dexTag ?? ""
         let elemLabel = ElementCatalog.label(theme?.element ?? "")
-        let chromaSuffix = sp.isChroma ? " · ✦\(t("棱彩", "Chroma"))" : ""
+        let chromaSuffix = sp.isChroma ? t(" · 棱彩", " · Chroma") : ""
         let headerLvBadge = formattedLevelBadge(for: sp.level, theme: theme)
         let growthHeader = NSMenuItem(
-            title: "★ \(dexPrefix) \(headerLvBadge) \(displayHeaderName) [\(elemLabel)\(chromaSuffix)] · [\(bar)] \(pct)%",
+            title: "\(dexPrefix) \(headerLvBadge) \(displayHeaderName) [\(elemLabel)\(chromaSuffix)] · [\(bar)] \(pct)%",
             action: nil,
             keyEquivalent: ""
         )
+        growthHeader.image = menuSymbol(sp.isChroma ? "sparkles" : "star.fill")
         growthHeader.isEnabled = false
         menu.addItem(growthHeader)
 
         if let dlcID = theme?.dlcPack {
             let dlcName = loadedDLCs[dlcID]?.effectiveTitle(for: uiLocale) ?? dlcID
-            let dlcRow = NSMenuItem(title: "  📦 \(t("资料片", "DLC")): \(dlcName)", action: nil, keyEquivalent: "")
+            let dlcRow = NSMenuItem(title: "\(t("资料片", "DLC")): \(dlcName)", action: nil, keyEquivalent: "")
+            dlcRow.image = menuSymbol("shippingbox")
             dlcRow.isEnabled = false
             menu.addItem(dlcRow)
         }
 
         if let ot = sp.originalTrainer, !ot.isEmpty {
-            let otRow = NSMenuItem(title: "  ⇄ \(t("原始训练家", "Original Trainer")): \(ot)", action: nil, keyEquivalent: "")
+            let otRow = NSMenuItem(title: "\(t("原始训练家", "Original Trainer")): \(ot)", action: nil, keyEquivalent: "")
+            otRow.image = menuSymbol("arrow.left.arrow.right")
             otRow.isEnabled = false
             menu.addItem(otRow)
         }
 
         if let badge = theme?.creatorBadge {
-            let cRow = NSMenuItem(title: "  ✦ \(t("创作者", "Creator")): \(badge)", action: nil, keyEquivalent: "")
+            let cRow = NSMenuItem(title: "\(t("创作者", "Creator")): \(badge)", action: nil, keyEquivalent: "")
+            cRow.image = menuSymbol("person.crop.circle")
             cRow.isEnabled = false
             menu.addItem(cRow)
         }
@@ -1558,36 +1587,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let curName = stageObj?.shortName(for: uiLocale) ?? activeThemeName
             let nextName = nextObj.shortName(for: uiLocale)
             let evolveBtn = NSMenuItem(
-                title: t("✨ 确认进化仪式：\(curName) → \(nextName)！", "✨ Confirm Evolution: \(curName) → \(nextName)!"),
+                title: t("确认进化仪式：\(curName) → \(nextName)", "Confirm Evolution: \(curName) → \(nextName)"),
                 action: #selector(confirmEvolutionFromMenu),
                 keyEquivalent: ""
             )
+            evolveBtn.image = menuSymbol("sparkles")
             evolveBtn.target = self
             menu.addItem(evolveBtn)
         }
 
         if isShowingEgg, let activeEgg = growthProfile?.activeEgg, activeEgg.isReady() {
             let hatchTopBtn = NSMenuItem(
-                title: t("✨ 神秘蛋已就绪：点击确认破壳孵化！", "✨ Egg Ready: Click to Hatch Now!"),
+                title: t("神秘蛋已就绪：点击破壳孵化", "Egg Ready: Click to Hatch"),
                 action: #selector(hatchEggFromMenu),
                 keyEquivalent: ""
             )
+            hatchTopBtn.image = menuSymbol("sparkles")
             hatchTopBtn.target = self
             menu.addItem(hatchTopBtn)
         }
 
         let editNickTitle: String
         if let nick = customNick {
-            editNickTitle = t("✎ 修改昵称（当前：\(nick)）…", "✎ Edit Nickname (\(nick))…")
+            editNickTitle = t("修改昵称（当前：\(nick)）…", "Edit Nickname (\(nick))…")
         } else {
-            editNickTitle = t("✎ 编辑小怪兽昵称…", "✎ Edit Creature Nickname…")
+            editNickTitle = t("编辑伙伴昵称…", "Edit Partner Nickname…")
         }
         let editNickItem = NSMenuItem(title: editNickTitle, action: #selector(editNicknameFromMenu), keyEquivalent: "")
+        editNickItem.image = menuSymbol("pencil")
         editNickItem.target = self
         menu.addItem(editNickItem)
 
         // 2. Live anchor status
         let statusLine: String
+        let statusLive: Bool
         if let anchor = currentAnchor, activeEvent != nil || isPreviewActive {
             var line = "\(currentCaption()) · \(t("贴附", "Docked:")) \(anchor.ownerName)"
             if isHabitatTerrainActive, let pose = latestHabitatPose {
@@ -1600,24 +1633,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 line += t(" (已上下滑离·槽位 \(slot + 1))", " (Dodged · Slot \(slot + 1))")
             }
             statusLine = line
+            statusLive = true
         } else if placementMode == .attached && terminalOnly {
             let count = allLiveSessions.count
             statusLine = count > 0
-                ? t("○ 当前窗口/Tab 未开启 Agent CLI（后台存活 \(count) 个会话）", "○ No Agent CLI in active tab (\(count) live in background)")
-                : t("○ 等待 Agent CLI 启动...", "○ Waiting for Agent CLI...")
+                ? t("当前窗口/Tab 未开启 Agent CLI（后台存活 \(count) 个会话）", "No Agent CLI in active tab (\(count) live in background)")
+                : t("等待 Agent CLI 启动…", "Waiting for Agent CLI…")
+            statusLive = false
         } else {
             statusLine = currentCaption()
+            statusLive = (activeEvent != nil || isPreviewActive)
         }
         let statusItemRow = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
+        statusItemRow.image = menuSymbol(statusLive ? "dot.radiowaves.left.and.right" : "circle")
         statusItemRow.isEnabled = false
         menu.addItem(statusItemRow)
 
-        if tracker.itermStatus == .denied {
+        if itermAutomation && tracker.itermStatus == .denied {
             let warn = NSMenuItem(
-                title: t("⚠ iTerm2 Tab 识别未授权（点此重试）", "⚠ iTerm2 Automation Denied (Click to Retry)"),
+                title: t("iTerm2 自动化权限未授权（点此重试）", "iTerm2 Automation Denied (Click to Retry)"),
                 action: #selector(retryITermPermission),
                 keyEquivalent: ""
             )
+            warn.image = menuSymbol("exclamationmark.triangle")
             warn.target = self
             menu.addItem(warn)
         }
@@ -1625,6 +1663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 3. Atlas & Achievements Submenu
         let atlasMenuRoot = NSMenuItem(title: t("图鉴与成长", "Atlas & Growth"), action: nil, keyEquivalent: "")
+        atlasMenuRoot.image = menuSymbol("book.closed")
         let atlasMenu = NSMenu()
 
         let turns = growthProfile?.totalTurns ?? 0
@@ -1646,20 +1685,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lockItem.state = sp.isLocked ? .on : .off
         atlasMenu.addItem(lockItem)
 
-        let evoDemoItem = NSMenuItem(title: t("✨ 演示像素进化确认交互", "✨ Preview Pixel Ceremony UI"), action: #selector(triggerDemoPixelCeremony), keyEquivalent: "")
+        let evoDemoItem = NSMenuItem(title: t("演示像素进化确认交互", "Preview Pixel Ceremony UI"), action: #selector(triggerDemoPixelCeremony), keyEquivalent: "")
+        evoDemoItem.image = menuSymbol("sparkles")
         evoDemoItem.target = self
         atlasMenu.addItem(evoDemoItem)
 
-        let tradeOrbDemoItem = NSMenuItem(title: t("⚡ 演示通信光球交换演出", "⚡ Preview Trade Orb Transfer"), action: #selector(triggerDemoTradeOrb), keyEquivalent: "")
+        let tradeOrbDemoItem = NSMenuItem(title: t("演示通信光球交换演出", "Preview Trade Orb Transfer"), action: #selector(triggerDemoTradeOrb), keyEquivalent: "")
+        tradeOrbDemoItem.image = menuSymbol("arrow.triangle.2.circlepath")
         tradeOrbDemoItem.target = self
         atlasMenu.addItem(tradeOrbDemoItem)
 
-        let chromaPreviewItem = NSMenuItem(title: t("✦ 预览棱彩异变配色 (Chroma)", "✦ Preview Chroma Variant"), action: #selector(toggleChromaPreview), keyEquivalent: "")
+        let chromaPreviewItem = NSMenuItem(title: t("预览棱彩异变配色 (Chroma)", "Preview Chroma Variant"), action: #selector(toggleChromaPreview), keyEquivalent: "")
         chromaPreviewItem.target = self
         chromaPreviewItem.state = (chromaPreviewHueShift != nil) ? .on : .off
         atlasMenu.addItem(chromaPreviewItem)
 
-        let reloadPacksItem = NSMenuItem(title: t("↻ 刷新工坊与资料片 (packs + dlc)", "↻ Reload Workshop & DLC Packs"), action: #selector(reloadCustomPacksFromMenu), keyEquivalent: "")
+        let reloadPacksItem = NSMenuItem(title: t("刷新工坊与资料片", "Reload Workshop & DLC Packs"), action: #selector(reloadCustomPacksFromMenu), keyEquivalent: "")
+        reloadPacksItem.image = menuSymbol("arrow.clockwise")
         reloadPacksItem.target = self
         atlasMenu.addItem(reloadPacksItem)
 
@@ -1668,7 +1710,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return (id, m, pt)
         }
         if !dlcsWithSkins.isEmpty {
-            let skinRoot = NSMenuItem(title: t("✦ 成长等级皮肤 (Progression Skin)", "✦ Progression Rank Skin"), action: nil, keyEquivalent: "")
+            let skinRoot = NSMenuItem(title: t("成长等级皮肤", "Progression Rank Skin"), action: nil, keyEquivalent: "")
+            skinRoot.image = menuSymbol("seal")
             let skinMenu = NSMenu()
             let autoSkin = NSMenuItem(title: t("自动（跟随 DLC 物种）", "Auto (Follow DLC Species)"), action: #selector(selectProgressionThemeFromMenu(_:)), keyEquivalent: "")
             autoSkin.target = self
@@ -1685,7 +1728,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             skinMenu.addItem(.separator())
             for (dlcID, m, pt) in dlcsWithSkins {
                 let skinTitle = pt.displayName ?? m.effectiveTitle(for: uiLocale)
-                let mi = NSMenuItem(title: "📦 \(skinTitle)", action: #selector(selectProgressionThemeFromMenu(_:)), keyEquivalent: "")
+                let mi = NSMenuItem(title: skinTitle, action: #selector(selectProgressionThemeFromMenu(_:)), keyEquivalent: "")
+                mi.image = menuSymbol("shippingbox")
                 mi.target = self
                 mi.representedObject = dlcID
                 mi.state = (progressionThemePref == dlcID) ? .on : .off
@@ -1714,18 +1758,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let thElem = ElementCatalog.label(th.element)
             for st in th.stages {
                 let unlocked = prog?.hasUnlocked(stage: st.stage) ?? (st.stage == 1)
-                let mark = unlocked ? "★" : "🔒"
                 let req = unlocked
                     ? t("已解锁", "Unlocked")
                     : t("Lv.\(st.minLevel)解锁 · 预览", "Lv.\(st.minLevel) · Preview")
                 let creatorSuffix = th.creatorBadge.map { " · \($0)" } ?? ""
-                let dlcSuffix = th.dlcPack.map { id in " · 📦\(loadedDLCs[id]?.effectiveTitle(for: uiLocale) ?? id)" } ?? ""
-                let chromaTag = (prog?.isChroma == true) ? " · ✦" : ""
+                let dlcSuffix = th.dlcPack.map { id in " · \(loadedDLCs[id]?.effectiveTitle(for: uiLocale) ?? id)" } ?? ""
+                let chromaTag = (prog?.isChroma == true) ? t(" · 棱彩", " · Chroma") : ""
                 let mi = NSMenuItem(
-                    title: "\(mark) \(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)\(chromaTag)\(dlcSuffix)\(creatorSuffix)]",
+                    title: "\(st.dexTag) \(st.fullLabel) [\(thElem) · \(req)\(chromaTag)\(dlcSuffix)\(creatorSuffix)]",
                     action: #selector(selectAtlasForm(_:)),
                     keyEquivalent: ""
                 )
+                mi.image = menuSymbol(unlocked ? "star.fill" : "lock")
                 mi.target = self
                 mi.representedObject = "\(th.name):\(st.stage):\(unlocked ? "1" : "0")"
                 let isCurrent = (!isShowingEgg && th.name == activeThemeName && resolvedStageNumber() == st.stage)
@@ -1738,7 +1782,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 5-Dimensional AI Nutrients Submenu
         let nut = growthProfile?.nutrients
         let activePT = activeProgressionTheme(for: theme)
-        let nutRoot = NSMenuItem(title: t("⚡ 5 维 AI 养分", "⚡ 5D AI Nutrients"), action: nil, keyEquivalent: "")
+        let nutRoot = NSMenuItem(title: t("5 维 AI 养分", "5D AI Nutrients"), action: nil, keyEquivalent: "")
+        nutRoot.image = menuSymbol("bolt")
         let nutMenu = NSMenu()
         let nutRows: [(String, String, Int)] = [
             ("compute", "算力 / Compute", nut?.computeVal ?? 0),
@@ -1757,19 +1802,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         atlasMenu.addItem(nutRoot)
 
         // Mystery Egg Hatchery Submenu
-        let eggRoot = NSMenuItem(title: t("🥚 神秘蛋孵化屋", "🥚 Mystery Egg Hatchery"), action: nil, keyEquivalent: "")
+        let eggRoot = NSMenuItem(title: t("神秘蛋孵化屋", "Mystery Egg Hatchery"), action: nil, keyEquivalent: "")
+        eggRoot.image = menuSymbol("gift")
         let eggMenu = NSMenu()
         if let activeEgg = growthProfile?.activeEgg {
             let eggTitle = eggThemes.first(where: { $0.name == activeEgg.eggID.lowercased() })?.displayName ?? activeEgg.eggID
             let statusStr = activeEgg.isReady()
-                ? t("✨ \(eggTitle) 已就绪！(100%)", "✨ \(eggTitle) Ready to Hatch! (100%)")
-                : t("🥚 \(eggTitle) · 时长 \(activeEgg.timePercent())% · 热量 \(activeEgg.heatPercent)%", "🥚 \(eggTitle) · Time \(activeEgg.timePercent())% · Heat \(activeEgg.heatPercent)%")
+                ? t("\(eggTitle) 已就绪 (100%)", "\(eggTitle) Ready to Hatch (100%)")
+                : t("\(eggTitle) · 时长 \(activeEgg.timePercent())% · 热量 \(activeEgg.heatPercent)%", "\(eggTitle) · Time \(activeEgg.timePercent())% · Heat \(activeEgg.heatPercent)%")
             let stRow = NSMenuItem(title: statusStr, action: nil, keyEquivalent: "")
+            stRow.image = menuSymbol(activeEgg.isReady() ? "sparkles" : "clock")
             stRow.isEnabled = false
             eggMenu.addItem(stRow)
 
             if activeEgg.isReady() {
-                let hatchNow = NSMenuItem(title: t("✨ 立即破壳孵化！", "✨ Hatch Mystery Egg Now!"), action: #selector(hatchEggFromMenu), keyEquivalent: "")
+                let hatchNow = NSMenuItem(title: t("立即破壳孵化", "Hatch Mystery Egg Now"), action: #selector(hatchEggFromMenu), keyEquivalent: "")
+                hatchNow.image = menuSymbol("sparkles")
                 hatchNow.target = self
                 eggMenu.addItem(hatchNow)
             }
@@ -1784,15 +1832,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 action: #selector(adoptEggFromMenu(_:)),
                 keyEquivalent: ""
             )
+            mi.image = menuSymbol("gift")
             mi.target = self
             mi.representedObject = "\(eg.name):0"
             eggMenu.addItem(mi)
 
             let miFast = NSMenuItem(
-                title: t("  ⚡ 快速体验：\(eg.displayName) (1分钟速孵)", "  ⚡ Fast Demo: \(eg.displayName) (1m)"),
+                title: t("快速体验：\(eg.displayName) (1分钟速孵)", "Fast Demo: \(eg.displayName) (1m)"),
                 action: #selector(adoptEggFromMenu(_:)),
                 keyEquivalent: ""
             )
+            miFast.image = menuSymbol("bolt")
             miFast.target = self
             miFast.representedObject = "\(eg.name):1"
             eggMenu.addItem(miFast)
@@ -1807,12 +1857,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             action: nil,
             keyEquivalent: ""
         )
+        achRoot.image = menuSymbol("trophy")
         let achMenu = NSMenu()
         for a in AchievementCatalog.all {
             let got = unlockedAchMap[a.id] != nil
-            let prefix = got ? "🏆" : "○"
             let achLabel = uiLocale == .en ? a.name : a.title
-            let mi = NSMenuItem(title: "\(prefix) \(achLabel)  +\(a.rewardXP) XP", action: nil, keyEquivalent: "")
+            let mi = NSMenuItem(title: "\(achLabel)  +\(a.rewardXP) XP", action: nil, keyEquivalent: "")
+            mi.image = menuSymbol(got ? "trophy.fill" : "circle")
             mi.isEnabled = false
             achMenu.addItem(mi)
         }
@@ -1823,15 +1874,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(atlasMenuRoot)
 
         let forgeItem = NSMenuItem(
-            title: t("🎨 创意工坊（拖图 / BYOK AI 造兽）...", "🎨 Forge Workshop (Drop PNG / BYOK AI)..."),
+            title: t("创意工坊（拖图 / BYOK AI 造兽）…", "Forge Workshop (Drop PNG / BYOK AI)…"),
             action: #selector(openForgeWorkshopFromMenu),
             keyEquivalent: ""
         )
+        forgeItem.image = menuSymbol("paintbrush")
         forgeItem.target = self
         menu.addItem(forgeItem)
 
         // 4. Placement mode & dock presets
         let modeItem = NSMenuItem(title: t("显示模式", "Placement"), action: nil, keyEquivalent: "")
+        modeItem.image = menuSymbol("macwindow")
         let modeMenu = NSMenu()
         for pm in PlacementMode.allCases {
             let mi = NSMenuItem(title: pm.title(for: uiLocale), action: #selector(selectPlacementMode(_:)), keyEquivalent: "")
@@ -1848,6 +1901,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             action: nil,
             keyEquivalent: ""
         )
+        posItem.image = menuSymbol("square.grid.2x2")
         let posMenu = NSMenu()
         if placementMode == .attached {
             for preset in WindowDockPreset.allCases {
@@ -1869,13 +1923,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 5. Species / Personality / Size / Speed
         let themeItem = NSMenuItem(title: t("物种", "Species"), action: nil, keyEquivalent: "")
+        themeItem.image = menuSymbol("pawprint")
         let themeMenu = NSMenu()
         let makeSpeciesItem: (CompiledTheme) -> NSMenuItem = { spTheme in
             let prog = self.growthProfile?.progress(for: spTheme.name)
             let lvStr = self.formattedLevelBadge(for: prog?.level ?? 1, theme: spTheme)
-            let pIcon = (prog?.effectivePersonality ?? PersonalityKind.defaultFor(species: spTheme.name)).icon
+            let pers = prog?.effectivePersonality ?? PersonalityKind.defaultFor(species: spTheme.name)
             let mi = NSMenuItem(
-                title: "\(spTheme.displayName) (\(spTheme.name) · \(ElementCatalog.label(spTheme.element)) · \(pIcon) · \(lvStr))",
+                title: "\(spTheme.displayName) (\(spTheme.name) · \(ElementCatalog.label(spTheme.element)) · \(pers.shortTitle(for: self.uiLocale)) · \(lvStr))",
                 action: #selector(self.selectTheme(_:)),
                 keyEquivalent: ""
             )
@@ -1889,7 +1944,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hasGroups = !loadedDLCOrder.isEmpty || !forgedSpecies.isEmpty
 
         if hasGroups {
-            let coreHeader = NSMenuItem(title: t("✦ 核心图鉴 / Core Atlas (\(coreSpecies.count))", "✦ Core Atlas (\(coreSpecies.count))"), action: nil, keyEquivalent: "")
+            let coreHeader = NSMenuItem(title: t("核心图鉴 (\(coreSpecies.count))", "Core Atlas (\(coreSpecies.count))"), action: nil, keyEquivalent: "")
             coreHeader.isEnabled = false
             themeMenu.addItem(coreHeader)
         }
@@ -1903,7 +1958,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let dlcSpecies = speciesThemes.filter { $0.dlcPack == dlcID }
                 guard !dlcSpecies.isEmpty else { continue }
                 let dlcTitle = loadedDLCs[dlcID]?.effectiveTitle(for: uiLocale) ?? dlcID
-                let dlcRoot = NSMenuItem(title: "📦 \(dlcTitle) (\(dlcSpecies.count))", action: nil, keyEquivalent: "")
+                let dlcRoot = NSMenuItem(title: "\(dlcTitle) (\(dlcSpecies.count))", action: nil, keyEquivalent: "")
+                dlcRoot.image = menuSymbol("shippingbox")
                 let dlcSub = NSMenu()
                 for spTheme in dlcSpecies {
                     dlcSub.addItem(makeSpeciesItem(spTheme))
@@ -1915,7 +1971,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if !forgedSpecies.isEmpty {
             themeMenu.addItem(.separator())
-            let forgedRoot = NSMenuItem(title: t("🎨 工坊原创 / Forged (\(forgedSpecies.count))", "🎨 Workshop Forged (\(forgedSpecies.count))"), action: nil, keyEquivalent: "")
+            let forgedRoot = NSMenuItem(title: t("工坊原创 (\(forgedSpecies.count))", "Workshop Forged (\(forgedSpecies.count))"), action: nil, keyEquivalent: "")
+            forgedRoot.image = menuSymbol("paintbrush")
             let forgedSub = NSMenu()
             for spTheme in forgedSpecies {
                 forgedSub.addItem(makeSpeciesItem(spTheme))
@@ -1926,6 +1983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         themeMenu.addItem(.separator())
         let reloadThemes = NSMenuItem(title: t("重新加载本地图鉴与资料片", "Reload Local Packs & DLCs"), action: #selector(reloadCustomThemes), keyEquivalent: "r")
+        reloadThemes.image = menuSymbol("arrow.clockwise")
         reloadThemes.target = self
         themeMenu.addItem(reloadThemes)
         themeItem.submenu = themeMenu
@@ -1933,26 +1991,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let curPers = resolvedPersonality()
         let persItem = NSMenuItem(
-            title: t("性格（\(curPers.icon) \(curPers.shortTitle(for: uiLocale))）", "Personality (\(curPers.icon) \(curPers.shortTitle(for: uiLocale)))"),
+            title: t("性格（\(curPers.shortTitle(for: uiLocale))）", "Personality (\(curPers.shortTitle(for: uiLocale)))"),
             action: nil,
             keyEquivalent: ""
         )
+        persItem.image = menuSymbol(curPers.sfSymbol)
         let persMenu = NSMenu()
         for pk in PersonalityKind.allCases {
             let mi = NSMenuItem(title: pk.menuTitle(for: uiLocale), action: #selector(selectPersonalityFromMenu(_:)), keyEquivalent: "")
+            mi.image = menuSymbol(pk.sfSymbol)
             mi.target = self
             mi.representedObject = pk.rawValue
             mi.state = (pk == curPers) ? .on : .off
             persMenu.addItem(mi)
         }
         persMenu.addItem(.separator())
-        let pokeNow = NSMenuItem(title: t("👆 戳一下伴侣（测试性格反应）", "👆 Poke Partner (Test Reaction)"), action: #selector(pokePartnerFromMenu), keyEquivalent: "")
+        let pokeNow = NSMenuItem(title: t("戳一下伴侣（测试性格反应）", "Poke Partner (Test Reaction)"), action: #selector(pokePartnerFromMenu), keyEquivalent: "")
+        pokeNow.image = menuSymbol("hand.tap")
         pokeNow.target = self
         persMenu.addItem(pokeNow)
         persItem.submenu = persMenu
         menu.addItem(persItem)
 
         let sizeItem = NSMenuItem(title: t("尺寸", "Size"), action: nil, keyEquivalent: "")
+        sizeItem.image = menuSymbol("arrow.up.left.and.arrow.down.right")
         let sizeMenu = NSMenu()
         for sc in SpriteScale.allCases {
             let mi = NSMenuItem(title: sc.title(for: uiLocale), action: #selector(selectScale(_:)), keyEquivalent: "")
@@ -1965,6 +2027,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(sizeItem)
 
         let speedItem = NSMenuItem(title: t("动画速度", "Animation Speed"), action: nil, keyEquivalent: "")
+        speedItem.image = menuSymbol("speedometer")
         let speedMenu = NSMenu()
         for spMode in SpeedMode.allCases {
             let mi = NSMenuItem(title: spMode.title(for: uiLocale), action: #selector(selectSpeed(_:)), keyEquivalent: "")
@@ -1989,7 +2052,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         occSyncItem.state = occlusionSync ? .on : .off
         menu.addItem(occSyncItem)
 
-        let textModeItem = NSMenuItem(title: t("文字互动模式 (iTerm2)", "Text Interaction (iTerm2)"), action: nil, keyEquivalent: "")
+        let itermAutoItem = NSMenuItem(
+            title: t("iTerm2 增强联动（分屏定位与文字读屏，需自动化权限）", "iTerm2 Enhanced Bridge (Split Panes & Text, Uses Automation)"),
+            action: #selector(toggleITermAutomation),
+            keyEquivalent: ""
+        )
+        itermAutoItem.target = self
+        itermAutoItem.state = itermAutomation ? .on : .off
+        menu.addItem(itermAutoItem)
+
+        let textModeItem = NSMenuItem(title: t("文字互动模式", "Text Interaction Mode"), action: nil, keyEquivalent: "")
+        textModeItem.image = menuSymbol("text.alignleft")
         let textModeMenu = NSMenu()
         for tm in TextInteractionMode.allCases {
             let mi = NSMenuItem(title: tm.title(for: uiLocale), action: #selector(selectTextInteractionMode(_:)), keyEquivalent: "")
@@ -2002,10 +2075,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(textModeItem)
 
         let locItem = NSMenuItem(title: t("生态行为体验", "Habitat Locomotion"), action: nil, keyEquivalent: "")
+        locItem.image = menuSymbol("leaf")
         let locMenu = NSMenu()
         let autoLoc = currentTheme()?.locomotion(for: resolvedStageNumber()) ?? .walker
         let autoLocItem = NSMenuItem(
-            title: t("● 自动跟随物种设定 (\(autoLoc.bilingualLabel))", "● Auto by Species (\(autoLoc.bilingualLabel))"),
+            title: t("自动跟随物种设定 (\(autoLoc.bilingualLabel))", "Auto by Species (\(autoLoc.bilingualLabel))"),
             action: #selector(clearLocomotionOverride),
             keyEquivalent: ""
         )
@@ -2015,6 +2089,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         locMenu.addItem(.separator())
         for loc in LocomotionKind.allCases {
             let mi = NSMenuItem(title: loc.menuTitle(for: uiLocale), action: #selector(selectLocomotionOverride(_:)), keyEquivalent: "")
+            mi.image = menuSymbol(loc.sfSymbol)
             mi.target = self
             mi.representedObject = loc.rawValue
             mi.state = (locomotionOverride == loc) ? .on : .off
@@ -2042,18 +2117,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 7. Preview / Demo & Language submenus
         let previewItem = NSMenuItem(title: t("预览状态", "Preview State"), action: nil, keyEquivalent: "")
+        previewItem.image = menuSymbol("eye")
         let previewMenu = NSMenu()
         let demoItem = NSMenuItem(title: t("演示循环模式", "Demo Loop"), action: #selector(toggleDemoMode), keyEquivalent: "")
         demoItem.target = self
         demoItem.state = demoMode ? .on : .off
         previewMenu.addItem(demoItem)
         previewMenu.addItem(.separator())
-        let liveItem = NSMenuItem(title: t("● 恢复跟随真实会话与等级", "● Follow Live Session & Level"), action: #selector(clearPreviewState), keyEquivalent: "")
+        let liveItem = NSMenuItem(title: t("恢复跟随真实会话与等级", "Follow Live Session & Level"), action: #selector(clearPreviewState), keyEquivalent: "")
         liveItem.target = self
         liveItem.state = (!demoMode && manualOverrideState == nil && previewStageOverride == nil) ? .on : .off
         previewMenu.addItem(liveItem)
         for st in BuddyState.previewCases {
             let mi = NSMenuItem(title: st.menuTitle(for: uiLocale), action: #selector(selectPreviewState(_:)), keyEquivalent: "")
+            mi.image = menuSymbol(st.sfSymbol)
             mi.target = self
             mi.representedObject = st.rawValue
             mi.state = (!demoMode && manualOverrideState == st) ? .on : .off
@@ -2063,6 +2140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(previewItem)
 
         let langItem = NSMenuItem(title: t("语言 (Language)", "Language (语言)"), action: nil, keyEquivalent: "")
+        langItem.image = menuSymbol("globe")
         let langMenu = NSMenu()
         for loc in UILocale.allCases {
             let mi = NSMenuItem(title: loc.displayName, action: #selector(selectLocale(_:)), keyEquivalent: "")
@@ -2089,11 +2167,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(toggleHidden),
             keyEquivalent: "h"
         )
+        hideItem.image = menuSymbol(manuallyHidden ? "eye" : "eye.slash")
         hideItem.target = self
         menu.addItem(hideItem)
 
         let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.0"
         let quitItem = NSMenuItem(title: t("退出 Nyxo (v\(appVer))", "Quit Nyxo (v\(appVer))"), action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.image = menuSymbol("power")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -2503,6 +2583,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleOcclusionSync() {
         configStore.update { $0.occlusionSync.toggle() }
+    }
+
+    @objc private func toggleITermAutomation() {
+        let next = !itermAutomation
+        configStore.update { $0.itermAutomation = next }
+        showToast(
+            next
+                ? t("✓ iTerm2 增强联动已开启（仅前台活跃会话运行）", "✓ iTerm2 Enhanced Bridge: ON (Active Foreground Only)")
+                : t("✓ iTerm2 增强联动已关闭（零自动化权限模式）", "✓ iTerm2 Enhanced Bridge: OFF (Zero Automation Mode)"),
+            accent: NSColor(hex: "#4CE0C5")!,
+            duration: 2.5
+        )
     }
 
     @objc private func selectTextInteractionMode(_ sender: NSMenuItem) {

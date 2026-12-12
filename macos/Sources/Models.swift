@@ -34,11 +34,24 @@ enum BuddyState: String, CaseIterable {
         case .idle: return "·"
         case .thinking: return "◌"
         case .working: return "✦"
-        case .subagentsRunning: return "⚡"
+        case .subagentsRunning: return "»"
         case .waitingApproval: return "◈"
         case .error: return "✕"
         case .sleeping: return "☽"
-        case .hatching: return "🥚"
+        case .hatching: return "◎"
+        }
+    }
+
+    var sfSymbol: String {
+        switch self {
+        case .idle: return "circle"
+        case .thinking: return "ellipsis.circle"
+        case .working: return "gearshape"
+        case .subagentsRunning: return "bolt"
+        case .waitingApproval: return "exclamationmark.circle"
+        case .error: return "xmark.circle"
+        case .sleeping: return "moon.zzz"
+        case .hatching: return "sparkles"
         }
     }
 
@@ -57,22 +70,22 @@ enum BuddyState: String, CaseIterable {
 
     func menuTitle(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.idle, .zh): return "· 空闲"
-        case (.thinking, .zh): return "◌ 思考中"
-        case (.working, .zh): return "✦ 工作中"
-        case (.subagentsRunning, .zh): return "⚡ 子代理并行"
-        case (.waitingApproval, .zh): return "◈ 等待审批"
-        case (.error, .zh): return "✕ 出错"
-        case (.sleeping, .zh): return "☽ 打盹 (Zzz)"
-        case (.hatching, .zh): return "🥚 破壳孵化"
-        case (.idle, .en): return "· Idle"
-        case (.thinking, .en): return "◌ Thinking"
-        case (.working, .en): return "✦ Working"
-        case (.subagentsRunning, .en): return "⚡ Subagents"
-        case (.waitingApproval, .en): return "◈ Approval?"
-        case (.error, .en): return "✕ Error"
-        case (.sleeping, .en): return "☽ Sleeping (Zzz)"
-        case (.hatching, .en): return "🥚 Hatching"
+        case (.idle, .zh): return "空闲"
+        case (.thinking, .zh): return "思考中"
+        case (.working, .zh): return "工作中"
+        case (.subagentsRunning, .zh): return "子代理并行"
+        case (.waitingApproval, .zh): return "等待审批"
+        case (.error, .zh): return "出错"
+        case (.sleeping, .zh): return "打盹 (Zzz)"
+        case (.hatching, .zh): return "破壳孵化"
+        case (.idle, .en): return "Idle"
+        case (.thinking, .en): return "Thinking"
+        case (.working, .en): return "Working"
+        case (.subagentsRunning, .en): return "Subagents"
+        case (.waitingApproval, .en): return "Approval?"
+        case (.error, .en): return "Error"
+        case (.sleeping, .en): return "Sleeping (Zzz)"
+        case (.hatching, .en): return "Hatching"
         }
     }
 
@@ -197,18 +210,28 @@ enum LocomotionKind: String, CaseIterable, Sendable {
         }
     }
 
+    var sfSymbol: String {
+        switch self {
+        case .walker: return "pawprint"
+        case .flier: return "wind"
+        case .swimmer: return "drop"
+        case .phaser: return "bolt"
+        case .rooted: return "leaf"
+        }
+    }
+
     func menuTitle(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.walker, .zh): return "🐾 陆行 (Walker) — 踩文字行走跳跃 · 末端跳落/挂壁"
-        case (.flier, .zh): return "🪽 飞行 (Flier) — 空中避让滑翔 · 偶发文字顶部短歇"
-        case (.swimmer, .zh): return "🫧 游弋 (Swimmer) — 视窗水域畅游 · 绕开文字礁石"
-        case (.phaser, .zh): return "⚡ 跃迁 (Phaser) — 瞬移闪现 · 相位显现与隐蔽"
-        case (.rooted, .zh): return "🌿 扎根 (Rooted) — 窗沿扎根生长 · 随活跃度绽放"
-        case (.walker, .en): return "🐾 Walker — Walk & Jump on Text · Ledge Drop / Hang"
-        case (.flier, .en): return "🪽 Flier — Aerial Cruise · Brief Perch on Text"
-        case (.swimmer, .en): return "🫧 Swimmer — Swim Across Terminal · Dodge Text Reefs"
-        case (.phaser, .en): return "⚡ Phaser — Blink Teleport · Stealth Phase Cloak"
-        case (.rooted, .en): return "🌿 Rooted — Anchor on Window Edge · Grow & Bloom"
+        case (.walker, .zh): return "陆行 (Walker) — 踩文字行走跳跃 · 末端跳落/挂壁"
+        case (.flier, .zh): return "飞行 (Flier) — 空中避让滑翔 · 偶发文字顶部短歇"
+        case (.swimmer, .zh): return "游弋 (Swimmer) — 视窗水域畅游 · 绕开文字礁石"
+        case (.phaser, .zh): return "跃迁 (Phaser) — 瞬移闪现 · 相位显现与隐蔽"
+        case (.rooted, .zh): return "扎根 (Rooted) — 窗沿扎根生长 · 随活跃度绽放"
+        case (.walker, .en): return "Walker — Walk & Jump on Text · Ledge Drop / Hang"
+        case (.flier, .en): return "Flier — Aerial Cruise · Brief Perch on Text"
+        case (.swimmer, .en): return "Swimmer — Swim Across Terminal · Dodge Text Reefs"
+        case (.phaser, .en): return "Phaser — Blink Teleport · Stealth Phase Cloak"
+        case (.rooted, .en): return "Rooted — Anchor on Window Edge · Grow & Bloom"
         }
     }
 }
@@ -219,12 +242,21 @@ enum PersonalityKind: String, CaseIterable, Sendable {
     case playful
     case feisty
 
+    var sfSymbol: String {
+        switch self {
+        case .calm: return "moon"
+        case .driven: return "flame"
+        case .playful: return "hare"
+        case .feisty: return "bolt"
+        }
+    }
+
     var icon: String {
         switch self {
-        case .calm: return "🌙"
-        case .driven: return "🔥"
-        case .playful: return "😸"
-        case .feisty: return "💢"
+        case .calm: return "☽"
+        case .driven: return "✦"
+        case .playful: return "♪"
+        case .feisty: return "!"
         }
     }
 
@@ -243,23 +275,23 @@ enum PersonalityKind: String, CaseIterable, Sendable {
 
     var bilingualLabel: String {
         switch self {
-        case .calm: return "🌙 安静 / Calm"
-        case .driven: return "🔥 进取 / Driven"
-        case .playful: return "😸 调皮 / Playful"
-        case .feisty: return "💢 暴躁 / Feisty"
+        case .calm: return "安静 / Calm"
+        case .driven: return "进取 / Driven"
+        case .playful: return "调皮 / Playful"
+        case .feisty: return "暴躁 / Feisty"
         }
     }
 
     func menuTitle(for locale: UILocale) -> String {
         switch (self, locale) {
-        case (.calm, .zh): return "🌙 安静 (Calm) — 少动静谧陪伴 · 轻戳冒爱心"
-        case (.driven, .zh): return "🔥 进取 (Driven) — 编码繁忙期自动「超燃」气场"
-        case (.playful, .zh): return "😸 调皮 (Playful) — 好奇轻跟鼠标 · 一碰就溜"
-        case (.feisty, .zh): return "💢 暴躁 (Feisty) — 高冷傲娇 · 点击戳它原地炸毛暴跳"
-        case (.calm, .en): return "🌙 Calm — Serene & Quiet · Gentle Heart on Poke"
-        case (.driven, .en): return "🔥 Driven — Ignites Hyper-Drive Aura When Busy"
-        case (.playful, .en): return "😸 Playful — Curious Cursor Peek · Scampers Away"
-        case (.feisty, .en): return "💢 Feisty — Proud & Fiery · Pixel Tantrum on Click"
+        case (.calm, .zh): return "安静 (Calm) — 少动静谧陪伴 · 轻戳冒爱心"
+        case (.driven, .zh): return "进取 (Driven) — 编码繁忙期自动「超燃」气场"
+        case (.playful, .zh): return "调皮 (Playful) — 好奇轻跟鼠标 · 一碰就溜"
+        case (.feisty, .zh): return "暴躁 (Feisty) — 高冷傲娇 · 点击戳它原地炸毛暴跳"
+        case (.calm, .en): return "Calm — Serene & Quiet · Gentle Heart on Poke"
+        case (.driven, .en): return "Driven — Ignites Hyper-Drive Aura When Busy"
+        case (.playful, .en): return "Playful — Curious Cursor Peek · Scampers Away"
+        case (.feisty, .en): return "Feisty — Proud & Fiery · Pixel Tantrum on Click"
         }
     }
 

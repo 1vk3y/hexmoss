@@ -9,6 +9,7 @@ struct NyxoConfig: Codable, Equatable {
     var placement: String = "attached"       // attached | floating
     var terminalOnly: Bool = true
     var occlusionSync: Bool = true
+    var itermAutomation: Bool = false
     var avoidText: Bool = true
     var textInteraction: String = "terrain"  // terrain | dodge | off
     var clickThrough: Bool = false
@@ -30,6 +31,7 @@ struct NyxoConfig: Codable, Equatable {
         case placement
         case terminalOnly = "terminal_only"
         case occlusionSync = "occlusion_sync"
+        case itermAutomation = "iterm_automation"
         case avoidText = "avoid_text"
         case textInteraction = "text_interaction"
         case clickThrough = "click_through"
@@ -56,6 +58,7 @@ struct NyxoConfig: Codable, Equatable {
         placement = ((try? c.decodeIfPresent(String.self, forKey: .placement)) ?? def.placement).lowercased()
         terminalOnly = (try? c.decodeIfPresent(Bool.self, forKey: .terminalOnly)) ?? def.terminalOnly
         occlusionSync = (try? c.decodeIfPresent(Bool.self, forKey: .occlusionSync)) ?? def.occlusionSync
+        itermAutomation = (try? c.decodeIfPresent(Bool.self, forKey: .itermAutomation)) ?? def.itermAutomation
         avoidText = (try? c.decodeIfPresent(Bool.self, forKey: .avoidText)) ?? def.avoidText
         if let ti = try? c.decodeIfPresent(String.self, forKey: .textInteraction), !ti.isEmpty {
             textInteraction = ti.lowercased()

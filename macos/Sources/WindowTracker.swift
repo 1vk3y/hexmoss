@@ -544,6 +544,7 @@ final class WindowTracker {
     private var geomTimer: Timer?
     private var itermTimer: Timer?
     private var textTimer: Timer?
+    private var isStarted: Bool = false
     private var currentInterval: TimeInterval = 0.25
     private var boostUntil: Date = .distantPast
     private var lastTrackedRect: NSRect = .zero
@@ -555,19 +556,44 @@ final class WindowTracker {
     var preferredBottomInsetProvider: (() -> CGFloat)?
     var allowPreviewAnchor: Bool = false
     var occlusionSyncEnabled: Bool = true
+    var isAttachedMode: Bool = true {
+        didSet {
+            if !isAttachedMode {
+                clearTextScanState()
+            }
+        }
+    }
+    var itermAutomationEnabled: Bool = false {
+        didSet {
+            guard itermAutomationEnabled != oldValue else { return }
+            if !itermAutomationEnabled {
+                stopITermAutomationTimers()
+                let hadStatus = (itermStatus != .idle)
+                itermStatus = .idle
+                itermTabs = [:]
+                clearTextScanState()
+                if hadStatus {
+                    onStatusChanged?(.idle)
+                }
+                if isStarted {
+                    tickGeometry(forceEmit: true)
+                }
+            } else {
+                itermRunner.resetDenied()
+                itermStatus = .idle
+                if isStarted {
+                    startITermAutomationTimers()
+                    refreshITermTabsIfRunning()
+                    tickGeometry(forceEmit: true)
+                }
+            }
+        }
+    }
     var textAvoidanceEnabled: Bool = true {
         didSet {
             if !textAvoidanceEnabled {
-                textScanner.reset()
-                if lastTextDecision != nil {
-                    lastTextDecision = nil
-                    onTextAvoidanceChanged?(nil)
-                }
-                if lastTerrainMap != nil {
-                    lastTerrainMap = nil
-                    onTerrainUpdated?(nil)
-                }
-            } else {
+                clearTextScanState()
+            } else if itermAutomationEnabled {
                 triggerImmediateTextScan()
             }
         }
@@ -583,10 +609,28 @@ final class WindowTracker {
     private var lastTerrainMap: TextTerrainMap?
 
     func start() {
+        isStarted = true
         scheduleGeomTimer(interval: 0.25)
 
+        if itermAutomationEnabled {
+            startITermAutomationTimers()
+            refreshITermTabsIfRunning()
+        } else {
+            stopITermAutomationTimers()
+        }
+        tickGeometry(forceEmit: true)
+    }
+
+    func stop() {
+        isStarted = false
+        geomTimer?.invalidate()
+        geomTimer = nil
+        stopITermAutomationTimers()
+    }
+
+    private func startITermAutomationTimers() {
         itermTimer?.invalidate()
-        let it = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in
+        let it = Timer(timeInterval: 0.85, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshITermTabsIfRunning()
             }
@@ -602,30 +646,41 @@ final class WindowTracker {
         }
         RunLoop.main.add(tt, forMode: .common)
         textTimer = tt
-
-        refreshITermTabsIfRunning()
-        tickGeometry(forceEmit: true)
     }
 
-    func stop() {
-        geomTimer?.invalidate()
-        geomTimer = nil
+    private func stopITermAutomationTimers() {
         itermTimer?.invalidate()
         itermTimer = nil
         textTimer?.invalidate()
         textTimer = nil
     }
 
+    private func clearTextScanState() {
+        textScanner.reset()
+        if lastTextDecision != nil {
+            lastTextDecision = nil
+            onTextAvoidanceChanged?(nil)
+        }
+        if lastTerrainMap != nil {
+            lastTerrainMap = nil
+            onTerrainUpdated?(nil)
+        }
+    }
+
     func triggerImmediateRefresh() {
-        refreshITermTabsIfRunning()
+        if itermAutomationEnabled {
+            refreshITermTabsIfRunning()
+        }
         tickGeometry(forceEmit: true)
     }
 
     func triggerImmediateTextScan() {
+        guard itermAutomationEnabled else { return }
         runTextAvoidanceScanIfEligible(forceNow: true)
     }
 
     func retryITermAutomation() {
+        guard itermAutomationEnabled else { return }
         itermRunner.resetDenied()
         itermStatus = .idle
         refreshITermTabsIfRunning()
@@ -656,7 +711,28 @@ final class WindowTracker {
         !NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecode.iterm2").isEmpty
     }
 
+    private func isITermFrontmost() -> Bool {
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.googlecode.iterm2"
+    }
+
+    private func hasRelevantITermWork() -> Bool {
+        if allowPreviewAnchor { return true }
+        if lastEmittedTarget?.isITerm == true, lastEmittedTarget?.matchedSession?.rawEvent == "window_title" {
+            return true
+        }
+        let (sessions, fallback) = sessionsProvider?() ?? ([], nil)
+        var all = sessions
+        if let fb = fallback { all.append(fb) }
+        return all.contains { ev in
+            guard let prog = ev.terminalProgram?.trimmingCharacters(in: .whitespacesAndNewlines), !prog.isEmpty else {
+                return true
+            }
+            return prog.lowercased().contains("iterm")
+        }
+    }
+
     private func refreshITermTabsIfRunning() {
+        guard itermAutomationEnabled, isAttachedMode else { return }
         guard isITermRunning() else {
             if !itermTabs.isEmpty {
                 itermTabs = [:]
@@ -664,9 +740,20 @@ final class WindowTracker {
             }
             return
         }
+        guard hasRelevantITermWork() else {
+            if !itermTabs.isEmpty {
+                itermTabs = [:]
+                tickGeometry(forceEmit: false)
+            }
+            return
+        }
+        // Never invoke osascript when iTerm2 is in the background; keep cached tabs
+        // until the user switches back to iTerm2 (didActivate triggers immediate refresh).
+        guard isITermFrontmost() else { return }
+
         itermRunner.query { [weak self] tabs, status in
             Task { @MainActor in
-                guard let self = self else { return }
+                guard let self = self, self.itermAutomationEnabled else { return }
                 let statusChanged = (self.itermStatus != status)
                 let tabsChanged = (self.itermTabs != tabs)
                 self.itermStatus = status
@@ -682,7 +769,9 @@ final class WindowTracker {
     }
 
     private func runTextAvoidanceScanIfEligible(forceNow: Bool = false) {
-        guard textAvoidanceEnabled,
+        guard itermAutomationEnabled,
+              isAttachedMode,
+              textAvoidanceEnabled,
               itermStatus == .connected,
               let target = lastEmittedTarget,
               target.isITerm,
@@ -690,8 +779,15 @@ final class WindowTracker {
             return
         }
         // Only scan when iTerm2 is frontmost (so `front window` matches target reliably).
+        guard isITermFrontmost() else { return }
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         guard frontPID == target.ownerPID else { return }
+        if !allowPreviewAnchor, let matched = target.matchedSession {
+            let (eff, _) = matched.effectiveState(now: Date())
+            if eff == .sleeping {
+                return
+            }
+        }
 
         let petSize = petSizeProvider?() ?? CGSize(width: 148, height: 122)
         let prefRight = preferredRightInsetProvider?() ?? 24
@@ -705,7 +801,7 @@ final class WindowTracker {
             forceNow: forceNow
         ) { [weak self] decision, terrain in
             Task { @MainActor in
-                guard let self = self, self.textAvoidanceEnabled else { return }
+                guard let self = self, self.itermAutomationEnabled, self.textAvoidanceEnabled else { return }
                 if decision != self.lastTextDecision {
                     self.lastTextDecision = decision
                     self.onTextAvoidanceChanged?(decision)
@@ -848,7 +944,7 @@ final class WindowTracker {
         let lowerOwner = win.ownerName.lowercased()
 
         if lowerOwner.contains("iterm") {
-            if let tab = itermTabs[win.windowID] {
+            if itermAutomationEnabled, let tab = itermTabs[win.windowID] {
                 // 1. Prefer the active pane/session in this visible tab.
                 if let activeIdx = tab.sessions.firstIndex(where: { $0.uuid.caseInsensitiveCompare(tab.activeSessionID) == .orderedSame }) {
                     let s = tab.sessions[activeIdx]
@@ -890,7 +986,7 @@ final class WindowTracker {
                 }
                 return (synthesizeAgyEvent(fromTitle: win.windowName, sessionUUID: nil), nil, win.appKitFrame)
             }
-            if itermStatus == .denied || itermStatus == .unavailable {
+            if !itermAutomationEnabled || itermStatus != .connected {
                 if let termMatch = liveSessions.first(where: { terminalProgramMatches(owner: win.ownerName, program: $0.terminalProgram) }) {
                     return (termMatch, termMatch.terminalSessionID, win.appKitFrame)
                 }

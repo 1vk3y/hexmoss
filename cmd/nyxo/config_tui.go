@@ -105,7 +105,7 @@ func (m *configTUIModel) stepCurrent(dir int) {
 		nextVal = cycleList([]string{"fast", "medium", "slow", "off"}, curVal, dir)
 	case "locale":
 		nextVal = cycleList([]string{"zh", "en"}, curVal, dir)
-	case "terminal_only", "occlusion_sync", "avoid_text", "click_through", "pop_out_urgent", "show_pill_on_hover":
+	case "terminal_only", "occlusion_sync", "iterm_automation", "avoid_text", "click_through", "pop_out_urgent", "show_pill_on_hover":
 		if curVal == "true" {
 			nextVal = "false"
 		} else {
@@ -203,7 +203,7 @@ func (m configTUIModel) View() string {
 
 		var valWidget string
 		switch spec.Key {
-		case "terminal_only", "occlusion_sync", "avoid_text", "click_through", "pop_out_urgent", "show_pill_on_hover":
+		case "terminal_only", "occlusion_sync", "iterm_automation", "avoid_text", "click_through", "pop_out_urgent", "show_pill_on_hover":
 			if val == "true" {
 				valWidget = onBadge.Render("● ON ")
 			} else {
@@ -275,6 +275,8 @@ func shortConfigLabel(key string) string {
 		return "仅在 Agent 终端显示"
 	case "occlusion_sync":
 		return "同层级自然遮挡"
+	case "iterm_automation":
+		return "iTerm2 增强联动(需自动化权限)"
 	case "avoid_text":
 		return "文字避让与互动总开关"
 	case "text_interaction":

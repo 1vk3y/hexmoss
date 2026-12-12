@@ -15,7 +15,7 @@ func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load missing file: %v", err)
 	}
-	if cfg.Placement != "attached" || !cfg.TerminalOnly || !cfg.OcclusionSync || !cfg.AvoidText || cfg.ClickThrough {
+	if cfg.Placement != "attached" || !cfg.TerminalOnly || !cfg.OcclusionSync || cfg.ITermAutomation || !cfg.AvoidText || cfg.ClickThrough {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
@@ -27,7 +27,7 @@ func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load partial: %v", err)
 	}
-	if partial.AvoidText != false || partial.Scale != "large" || !partial.TerminalOnly || !partial.OcclusionSync {
+	if partial.AvoidText != false || partial.Scale != "large" || !partial.TerminalOnly || !partial.OcclusionSync || partial.ITermAutomation {
 		t.Fatalf("partial load clobbered defaults: %+v", partial)
 	}
 
@@ -80,5 +80,24 @@ func TestDefaultsPartialLoadSetAndAtomicSave(t *testing.T) {
 	}
 	if err := reloaded.Set("show_pill_on_hover", "true"); err != nil || !reloaded.ShowPillOnHover {
 		t.Fatalf("Set show_pill_on_hover=true failed: %v %+v", err, reloaded)
+	}
+
+	// Verify iterm_automation defaults to false (zero AppleScript prompts out of the box)
+	// and supports opt-in toggling + atomic persistence.
+	if err := reloaded.Set("iterm_automation", "true"); err != nil || !reloaded.ITermAutomation {
+		t.Fatalf("Set iterm_automation=true failed: %v %+v", err, reloaded)
+	}
+	if err := SaveAtomic(path, reloaded); err != nil {
+		t.Fatalf("SaveAtomic iterm_automation: %v", err)
+	}
+	reloaded2, err := Load(path)
+	if err != nil || !reloaded2.ITermAutomation {
+		t.Fatalf("reloaded iterm_automation mismatch: err=%v cfg=%+v", err, reloaded2)
+	}
+	if got, err := reloaded2.Get("iterm_automation"); err != nil || got != "true" {
+		t.Fatalf("Get(iterm_automation) = (%q, %v)", got, err)
+	}
+	if err := reloaded2.Set("iterm-automation", "off"); err != nil || reloaded2.ITermAutomation {
+		t.Fatalf("Set iterm-automation=off failed: %v %+v", err, reloaded2)
 	}
 }
