@@ -132,14 +132,15 @@ func TestForgeWithImagePipelineGeminiAndSaveSheet(t *testing.T) {
 
 	saveSheet := filepath.Join(tmp, "raw_sheet.png")
 	cfg := ForgeConfig{
-		Provider:       ProviderGemini,
-		DefaultMode:    "image",
-		ImageProvider:  ProviderGemini,
-		ImageBaseURL:   srv.URL,
-		ImageModel:     "gemini-2.5-flash-image",
-		ImageAPIKeyEnv: "TEST_GEMINI_IMG_KEY",
-		CreatorHandle:  "@testmaker",
-		CreatorTag:     "PixelLab",
+		Provider:             ProviderGemini,
+		DefaultMode:          "image",
+		ImageProvider:        ProviderGemini,
+		ImageBaseURL:         srv.URL,
+		ImageModel:           "gemini-2.5-flash-image",
+		ImageAPIKeyEnv:       "TEST_GEMINI_IMG_KEY",
+		ImageAPIKeyEnvOrigin: EndpointOriginKey(srv.URL),
+		CreatorHandle:        "@testmaker",
+		CreatorTag:           "PixelLab",
 	}
 
 	res, err := ForgeWithImagePipeline(context.Background(), ImageForgeOptions{
@@ -200,10 +201,11 @@ func TestGenerateSpriteSheetBytesOpenAIAndOpenRouterAndImagen(t *testing.T) {
 
 	t.Setenv("TEST_OAI_IMG_KEY", "fake-oai-key")
 	gotOA, extOA, err := GenerateSpriteSheetBytes(context.Background(), ForgeConfig{
-		ImageProvider:  ProviderOpenAI,
-		ImageBaseURL:   oaSrv.URL,
-		ImageModel:     "gpt-image-1",
-		ImageAPIKeyEnv: "TEST_OAI_IMG_KEY",
+		ImageProvider:        ProviderOpenAI,
+		ImageBaseURL:         oaSrv.URL,
+		ImageModel:           "gpt-image-1",
+		ImageAPIKeyEnv:       "TEST_OAI_IMG_KEY",
+		ImageAPIKeyEnvOrigin: EndpointOriginKey(oaSrv.URL),
 	}, "pixel cyber crane", oaSrv.Client())
 	if err != nil || !bytes.Equal(gotOA, sheetBytes) || extOA != ".png" {
 		t.Fatalf("OpenAI image gen failed: len=%d ext=%q err=%v", len(gotOA), extOA, err)
@@ -227,10 +229,11 @@ func TestGenerateSpriteSheetBytesOpenAIAndOpenRouterAndImagen(t *testing.T) {
 
 	t.Setenv("TEST_OR_IMG_KEY", "fake-or-key")
 	gotOR, extOR, err := GenerateSpriteSheetBytes(context.Background(), ForgeConfig{
-		ImageProvider:  ProviderOpenRouter,
-		ImageBaseURL:   orSrv.URL,
-		ImageModel:     "google/gemini-2.5-flash-image",
-		ImageAPIKeyEnv: "TEST_OR_IMG_KEY",
+		ImageProvider:        ProviderOpenRouter,
+		ImageBaseURL:         orSrv.URL,
+		ImageModel:           "google/gemini-2.5-flash-image",
+		ImageAPIKeyEnv:       "TEST_OR_IMG_KEY",
+		ImageAPIKeyEnvOrigin: EndpointOriginKey(orSrv.URL),
 	}, "pixel jellyfish", orSrv.Client())
 	if err != nil || !bytes.Equal(gotOR, sheetBytes) || extOR != ".png" {
 		t.Fatalf("OpenRouter image gen failed: len=%d ext=%q err=%v", len(gotOR), extOR, err)
@@ -251,10 +254,11 @@ func TestGenerateSpriteSheetBytesOpenAIAndOpenRouterAndImagen(t *testing.T) {
 
 	t.Setenv("TEST_IMAGEN_KEY", "fake-imagen-key")
 	gotIM, extIM, err := GenerateSpriteSheetBytes(context.Background(), ForgeConfig{
-		ImageProvider:  ProviderGemini,
-		ImageBaseURL:   imSrv.URL,
-		ImageModel:     "imagen-3.0-generate-002",
-		ImageAPIKeyEnv: "TEST_IMAGEN_KEY",
+		ImageProvider:        ProviderGemini,
+		ImageBaseURL:         imSrv.URL,
+		ImageModel:           "imagen-3.0-generate-002",
+		ImageAPIKeyEnv:       "TEST_IMAGEN_KEY",
+		ImageAPIKeyEnvOrigin: EndpointOriginKey(imSrv.URL),
 	}, "pixel dragon", imSrv.Client())
 	if err != nil || !bytes.Equal(gotIM, sheetBytes) || extIM != ".png" {
 		t.Fatalf("Gemini Imagen predict failed: len=%d ext=%q err=%v", len(gotIM), extIM, err)
@@ -324,10 +328,11 @@ func TestForgeWithImagePipeline3StagesConcurrentAndChineseSlug(t *testing.T) {
 		StripFrames: 4,
 		Stages:      3,
 		Config: ForgeConfig{
-			ImageProvider:  ProviderGemini,
-			ImageBaseURL:   srv.URL,
-			ImageModel:     "gemini-2.5-flash-image",
-			ImageAPIKeyEnv: "TEST_3STAGE_KEY",
+			ImageProvider:        ProviderGemini,
+			ImageBaseURL:         srv.URL,
+			ImageModel:           "gemini-2.5-flash-image",
+			ImageAPIKeyEnv:       "TEST_3STAGE_KEY",
+			ImageAPIKeyEnvOrigin: EndpointOriginKey(srv.URL),
 		},
 		Identity:   id,
 		HTTPClient: srv.Client(),
@@ -405,10 +410,11 @@ func TestNanoBanana3TransparentBackgroundAnd503Fallback(t *testing.T) {
 		Stages:         1,
 		DisableIPGuard: true,
 		Config: ForgeConfig{
-			ImageProvider:  ProviderGemini,
-			ImageBaseURL:   srv.URL,
-			ImageModel:     "gemini-nano-banana-3",
-			ImageAPIKeyEnv: "TEST_NB3_KEY",
+			ImageProvider:        ProviderGemini,
+			ImageBaseURL:         srv.URL,
+			ImageModel:           "gemini-nano-banana-3",
+			ImageAPIKeyEnv:       "TEST_NB3_KEY",
+			ImageAPIKeyEnvOrigin: EndpointOriginKey(srv.URL),
 		},
 		Identity:   id,
 		HTTPClient: srv.Client(),

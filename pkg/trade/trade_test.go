@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1112,5 +1113,273 @@ func TestOfficialExampleDLCSpeciesTradeEndToEndAndUnsignedFailsFast(t *testing.T
 	})
 	if _, _, err := CreateOffer(profA, "unsigned_bug", unsigned, idAlice, "@alice", filepath.Join(tmp, "tu"), now); err == nil {
 		t.Fatalf("expected unsigned custom pack to fail fast at CreateOffer")
+	}
+}
+
+func TestSettlingTradeBlocksFinalizeCodeExportAndLANResumeUntilSettled(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	reg := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+
+	profA, profB := growth.NewProfile(), growth.NewProfile()
+	profA.ActiveSpecies = "astra"
+	profB.ActiveSpecies = "pyro"
+	astra, _ := reg.Get("astra")
+	pyro, _ := reg.Get("pyro")
+
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	off, offSess, err := CreateOffer(profA, "astra", astra, idAlice, "@alice", ta, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, _, _, err := AcceptOffer(off, profB, "pyro", pyro, idBob, "@bob", tb, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Alice's profile persistence failing (corrupt/unreadable profile file)
+	// AFTER staging the trade session as "settling" with FinalCode!
+	badProfPath := filepath.Join(tmp, "corrupt-profile.json")
+	if err := os.WriteFile(badProfPath, []byte("{broken json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := CompleteTradeToProfile(acc, badProfPath, reg, filepath.Join(tmp, "pa"), idAlice, ta, now); err == nil {
+		t.Fatalf("expected CompleteTradeToProfile to fail on corrupt profile")
+	}
+
+	// Session is now "settling" with FinalCode populated; GetFinalizeCode & LAN resume MUST reject it!
+	if code, _, err := GetFinalizeCode(ta, offSess.TradeID); err == nil || code != "" {
+		t.Fatalf("GetFinalizeCode must reject settling session before profile save, got code=%q err=%v", code, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := HostLANTrade(ctx, LANHostOptions{
+		ListenAddr:    "127.0.0.1:0",
+		ResumeTradeID: offSess.TradeID,
+		Registry:      reg,
+		Identity:      idAlice,
+		Handle:        "@alice",
+		PacksDir:      filepath.Join(tmp, "pa"),
+		TradesDir:     ta,
+	}); err == nil {
+		t.Fatalf("HostLANTrade --resume must reject settling session")
+	}
+
+	// Once Alice finishes idempotent local settlement on a valid profile, GetFinalizeCode succeeds!
+	goodProfPath := filepath.Join(tmp, "good-profile.json")
+	_ = growth.SaveProfileAtomic(goodProfPath, profA)
+	finCode, _, updated, err := CompleteTradeToProfile(acc, goodProfPath, reg, filepath.Join(tmp, "pa"), idAlice, ta, now)
+	if err != nil || finCode == "" || updated.TotalTrades != 1 {
+		t.Fatalf("idempotent recovery failed: err=%v codeEmpty=%v trades=%v", err, finCode == "", updated)
+	}
+	gotCode, gotSess, err := GetFinalizeCode(ta, offSess.TradeID)
+	if err != nil || gotCode != finCode || gotSess.Status != "completed" {
+		t.Fatalf("GetFinalizeCode after completion failed: err=%v match=%v sess=%+v", err, gotCode == finCode, gotSess)
+	}
+}
+
+func TestLANBothSidesSettledLostACKRecoversIdempotently(t *testing.T) {
+	tmp := t.TempDir()
+	regAlice, regBob := sprite.NewRegistry(), sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+
+	profAlicePath := filepath.Join(tmp, "alice-prof.json")
+	profBobPath := filepath.Join(tmp, "bob-prof.json")
+	profAlice, profBob := growth.NewProfile(), growth.NewProfile()
+	profAlice.ActiveSpecies = "astra"
+	profBob.ActiveSpecies = "sylva"
+	_ = growth.SaveProfileAtomic(profAlicePath, profAlice)
+	_ = growth.SaveProfileAtomic(profBobPath, profBob)
+
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	pa, pb := filepath.Join(tmp, "pa"), filepath.Join(tmp, "pb")
+
+	type readyInfo struct {
+		addr, token, tradeID string
+	}
+	readyCh := make(chan readyInfo, 1)
+	hostDone := make(chan error, 1)
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel1()
+	go func() {
+		_, err := HostLANTrade(ctx1, LANHostOptions{
+			ListenAddr:  "127.0.0.1:0",
+			ProfilePath: profAlicePath,
+			Registry:    regAlice,
+			Species:     "astra",
+			Identity:    idAlice,
+			Handle:      "@alice",
+			PacksDir:    pa,
+			TradesDir:   ta,
+			Timeout:     800 * time.Millisecond,
+			OnReady: func(connectAddr, roomToken, tradeID string) {
+				readyCh <- readyInfo{addr: connectAddr, token: roomToken, tradeID: tradeID}
+			},
+		})
+		hostDone <- err
+	}()
+
+	info := <-readyCh
+	secret, pin, err := parseLANPairingToken(info.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := buildPinnedLANHTTPClient(nil, pin)
+
+	reqOff, _ := http.NewRequestWithContext(ctx1, http.MethodGet, "https://"+info.addr+"/v1/offer", nil)
+	reqOff.Header.Set(roomTokenHeader, secret)
+	respOff, err := client.Do(reqOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offResp lanOfferResponse
+	_ = json.NewDecoder(respOff.Body).Decode(&offResp)
+	_ = respOff.Body.Close()
+
+	sylva, _ := regBob.Get("sylva")
+	accCode, _, _, err := AcceptOffer(offResp.OfferCode, profBob, "sylva", sylva, idBob, "@bob", tb, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	accBody, _ := json.Marshal(lanAcceptRequest{AcceptCode: accCode})
+	reqAcc, _ := http.NewRequestWithContext(ctx1, http.MethodPost, "https://"+info.addr+"/v1/accept", bytes.NewReader(accBody))
+	reqAcc.Header.Set("Content-Type", "application/json")
+	reqAcc.Header.Set(roomTokenHeader, secret)
+	respAcc, err := client.Do(reqAcc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accResp lanAcceptResponse
+	_ = json.NewDecoder(respAcc.Body).Decode(&accResp)
+	_ = respAcc.Body.Close()
+
+	// Bob ALSO completes local settlement (status="completed", profile saved),
+	// then loses network right before POST /v1/ack!
+	if _, _, err := FinishTradeToProfile(accResp.FinalizeCode, profBobPath, regBob, pb, tb, time.Now().UTC()); err != nil {
+		t.Fatalf("Bob FinishTradeToProfile: %v", err)
+	}
+
+	var pendingErr *DeliveryPendingError
+	if herr := <-hostDone; !errors.As(herr, &pendingErr) {
+		t.Fatalf("expected DeliveryPendingError, got %v", herr)
+	}
+
+	// Alice resumes room; Bob rejoins even though Bob is ALREADY completed ->
+	// must idempotently re-ACK without replay error and without double-crediting!
+	readyCh2 := make(chan readyInfo, 1)
+	hostDone2 := make(chan error, 1)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	go func() {
+		_, err := HostLANTrade(ctx2, LANHostOptions{
+			ListenAddr:    "127.0.0.1:0",
+			ProfilePath:   profAlicePath,
+			ResumeTradeID: info.tradeID,
+			Registry:      regAlice,
+			Identity:      idAlice,
+			Handle:        "@alice",
+			PacksDir:      pa,
+			TradesDir:     ta,
+			Timeout:       4 * time.Second,
+			OnReady: func(connectAddr, roomToken, tradeID string) {
+				readyCh2 <- readyInfo{addr: connectAddr, token: roomToken, tradeID: tradeID}
+			},
+		})
+		hostDone2 <- err
+	}()
+	info2 := <-readyCh2
+	resBob, err := JoinLANTrade(ctx2, LANJoinOptions{
+		PeerAddr:    info2.addr,
+		RoomToken:   info2.token,
+		ProfilePath: profBobPath,
+		Registry:    regBob,
+		Species:     "sylva",
+		Identity:    idBob,
+		Handle:      "@bob",
+		PacksDir:    pb,
+		TradesDir:   tb,
+	})
+	if err != nil || resBob == nil || resBob.TradeID != info.tradeID {
+		t.Fatalf("JoinLANTrade re-ACK for already-completed responder failed: res=%+v err=%v", resBob, err)
+	}
+	if herr := <-hostDone2; herr != nil {
+		t.Fatalf("HostLANTrade resume failed after re-ACK: %v", herr)
+	}
+
+	_, sessAfter, err := GetFinalizeCode(ta, info.tradeID)
+	if err != nil || !sessAfter.DeliveryConfirmed {
+		t.Fatalf("expected DeliveryConfirmed=true after re-ACK, got sess=%+v err=%v", sessAfter, err)
+	}
+	reloadedAlice, _ := growth.LoadProfile(profAlicePath)
+	reloadedBob, _ := growth.LoadProfile(profBobPath)
+	if reloadedAlice.TotalTrades != 1 || reloadedBob.TotalTrades != 1 {
+		t.Fatalf("unexpected trade counts after re-ACK: alice=%d bob=%d", reloadedAlice.TotalTrades, reloadedBob.TotalTrades)
+	}
+}
+
+func TestAliasedCustomSpeciesTradesAliasGrowthWhilePreservingSignedName(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 12, 2, 30, 0, 0, time.UTC)
+	idCreator, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "creator.key"))
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+
+	aliased, err := sprite.NormalizeTheme(&sprite.Theme{
+		ThemeMetadata: sprite.ThemeMetadata{
+			Name:        "prism_mantis",
+			LocalAlias:  "prism_mantis-a1b2c3d4",
+			DisplayName: "Prism Mantis Alt",
+			Element:     "volt",
+			RenderMode:  sprite.RenderModePixel,
+			Width:       4,
+			Height:      2,
+			Source:      sprite.SourceCustom,
+		},
+		Palette: map[string]string{".": "transparent", "A": "#4CE0C5"},
+		States: map[sprite.BuddyState]sprite.StateAnimation{
+			sprite.StateIdle: {FPS: 2, Frames: []sprite.Frame{{Pixels: []string{"....", ".AA.", ".AA.", "...."}}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := forge.StampTheme(aliased, idCreator, "@creator", "test", "test", now); err != nil {
+		t.Fatal(err)
+	}
+
+	prof := growth.NewProfile()
+	origProg := prof.EnsureSpecies("prism_mantis")
+	origProg.Level = 3
+	origProg.Stage = 1
+	aliasProg := prof.EnsureSpecies("prism_mantis-a1b2c3d4")
+	aliasProg.Level = 17
+	aliasProg.Stage = 2
+	aliasProg.Nickname = "AliasKing"
+
+	// Even if a caller passes theme.Name instead of EffectiveSlug(), BuildCreatureSnapshot
+	// MUST resolve local growth progress using theme.EffectiveSlug()!
+	_, sess, err := CreateOffer(prof, aliased.Name, aliased, idAlice, "@alice", filepath.Join(tmp, "ta"), now)
+	if err != nil {
+		t.Fatalf("CreateOffer(aliased): %v", err)
+	}
+	if sess.MyCreature.Level != 17 || sess.MyCreature.Stage != 2 || sess.MyCreature.Nickname != "AliasKing" {
+		t.Fatalf("expected aliased species growth (Lv.17 S2 AliasKing), got Lv.%d S%d %q",
+			sess.MyCreature.Level, sess.MyCreature.Stage, sess.MyCreature.Nickname)
+	}
+	if sess.MyCreature.Species != "prism_mantis" {
+		t.Fatalf("expected canonical signed species name prism_mantis in outbound payload, got %q", sess.MyCreature.Species)
+	}
+	var embedded sprite.Theme
+	if err := json.Unmarshal(sess.MyCreature.CustomPackJSON, &embedded); err != nil {
+		t.Fatalf("unmarshal embedded pack: %v", err)
+	}
+	if embedded.LocalAlias != "" {
+		t.Fatalf("outbound custom pack must strip LocalAlias, got %q", embedded.LocalAlias)
+	}
+	if verified, verr := forge.VerifyThemeSignature(&embedded); verr != nil || !verified {
+		t.Fatalf("embedded aliased pack signature failed: verified=%v err=%v", verified, verr)
 	}
 }

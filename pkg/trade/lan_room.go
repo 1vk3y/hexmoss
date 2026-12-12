@@ -239,6 +239,9 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		if gerr != nil {
 			return nil, fmt.Errorf("resume LAN trade %s: %w", resumeID, gerr)
 		}
+		if existing.Status != "completed" || existing.SettledResult == nil {
+			return nil, fmt.Errorf("resume LAN trade %s: local settlement is incomplete (status=%s); finish settlement first", resumeID, existing.Status)
+		}
 		if subtle.ConstantTimeCompare([]byte(existing.MyPubKey), []byte(opts.Identity.PubKeyB64)) != 1 {
 			return nil, fmt.Errorf("local creator identity does not match initiator key of trade %s", resumeID)
 		}
@@ -250,17 +253,8 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		completed = true
 		cachedAccHash = existing.AcceptDigest
 		cachedFinCode = finCode
-		cachedResult = existing.SettledResult
-		if cachedResult == nil {
-			cachedResult = &TradeResult{
-				TradeID:         existing.TradeID,
-				Role:            "initiator",
-				SentSpecies:     existing.MyCreature.Species,
-				ReceivedSpecies: existing.PeerCreature.Species,
-				ReceivedName:    existing.PeerCreature.DisplayName,
-				PeerHandle:      existing.PeerHandle,
-			}
-		}
+		cp := *existing.SettledResult
+		cachedResult = &cp
 	} else {
 		initialProf := opts.Profile
 		if initialProf == nil && strings.TrimSpace(opts.ProfilePath) != "" {
@@ -283,7 +277,7 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 		}
 		now := time.Now().UTC()
 		var err error
-		offerCode, sess, err = CreateOffer(initialProf, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
+		offerCode, sess, err = CreateOffer(initialProf, theme.EffectiveSlug(), theme, opts.Identity, opts.Handle, opts.TradesDir, now)
 		if err != nil {
 			return nil, err
 		}
@@ -462,11 +456,17 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			http.Error(w, "trade not finalized yet", http.StatusConflict)
 			return
 		}
-		ackReceived = true
 		res := cachedResult
 		mu.Unlock()
 
-		_ = MarkTradeDelivered(opts.TradesDir, sess.TradeID)
+		if err := MarkTradeDelivered(opts.TradesDir, sess.TradeID); err != nil {
+			http.Error(w, fmt.Sprintf("failed to persist delivery confirmation: %v", err), http.StatusInternalServerError)
+			return
+		}
+		mu.Lock()
+		ackReceived = true
+		mu.Unlock()
+
 		w.WriteHeader(http.StatusNoContent)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
@@ -619,9 +619,56 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 		return nil, fmt.Errorf("decode offer response: %w", err)
 	}
 
-	// 2. Verify Alice's offer & generate Bob's signed NXA1 accept code (idempotent on reconnect!).
+	// 2. Check if this responder already completed the exact same verified offer
+	//    (e.g. previous POST /v1/ack dropped after local persistence). If so,
+	//    verify the host still serves the matching finalize code and idempotently
+	//    re-deliver POST /v1/ack without mutating profile.json!
 	now := time.Now().UTC()
-	acceptCode, _, _, err := AcceptOffer(offerResp.OfferCode, initialProf, species, theme, opts.Identity, opts.Handle, opts.TradesDir, now)
+	if savedAcc, savedFin, savedRes, alreadyDone, lerr := LookupCompletedResponderOffer(offerResp.OfferCode, opts.Identity.PubKeyB64, opts.TradesDir, now); lerr != nil {
+		return nil, lerr
+	} else if alreadyDone {
+		payload, _ := json.Marshal(lanAcceptRequest{AcceptCode: savedAcc})
+		reqAcc, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/accept", bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		reqAcc.Header.Set("Content-Type", "application/json")
+		reqAcc.Header.Set(roomTokenHeader, roomSecret)
+		respAcc, err := client.Do(reqAcc)
+		if err != nil {
+			return nil, fmt.Errorf("submit accept verification to %s: %w", peerAddr, err)
+		}
+		defer respAcc.Body.Close()
+		if respAcc.StatusCode != http.StatusOK {
+			msg, _ := io.ReadAll(io.LimitReader(respAcc.Body, 512))
+			return nil, fmt.Errorf("peer rejected delivery re-ACK verification (HTTP %d): %s", respAcc.StatusCode, strings.TrimSpace(string(msg)))
+		}
+		var accResp lanAcceptResponse
+		if err := json.NewDecoder(io.LimitReader(respAcc.Body, MaxCodePayloadBytes*2)).Decode(&accResp); err != nil {
+			return nil, fmt.Errorf("decode finalize response during re-ACK: %w", err)
+		}
+		if subtle.ConstantTimeCompare([]byte(stripCodeWhitespace(accResp.FinalizeCode)), []byte(stripCodeWhitespace(savedFin))) != 1 {
+			return nil, fmt.Errorf("host finalize code does not match locally completed trade %s", savedRes.TradeID)
+		}
+		reqAck, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/ack", nil)
+		if err != nil {
+			return nil, err
+		}
+		reqAck.Header.Set(roomTokenHeader, roomSecret)
+		respAck, err := client.Do(reqAck)
+		if err != nil {
+			return nil, fmt.Errorf("send delivery re-ACK to %s: %w", peerAddr, err)
+		}
+		defer respAck.Body.Close()
+		if respAck.StatusCode != http.StatusNoContent {
+			msg, _ := io.ReadAll(io.LimitReader(respAck.Body, 512))
+			return nil, fmt.Errorf("host rejected delivery re-ACK (HTTP %d): %s", respAck.StatusCode, strings.TrimSpace(string(msg)))
+		}
+		return savedRes, nil
+	}
+
+	// 2b. Verify Alice's offer & generate Bob's signed NXA1 accept code (idempotent on reconnect!).
+	acceptCode, _, _, err := AcceptOffer(offerResp.OfferCode, initialProf, theme.EffectiveSlug(), theme, opts.Identity, opts.Handle, opts.TradesDir, now)
 	if err != nil {
 		return nil, err
 	}
@@ -668,11 +715,19 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 	}
 
 	// 5. Acknowledge durable local settlement to host so the LAN room closes cleanly.
-	if reqAck, aerr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/ack", nil); aerr == nil {
-		reqAck.Header.Set(roomTokenHeader, roomSecret)
-		if respAck, derr := client.Do(reqAck); derr == nil && respAck != nil {
-			_ = respAck.Body.Close()
-		}
+	reqAck, aerr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/ack", nil)
+	if aerr != nil {
+		return finalRes, fmt.Errorf("trade %s settled locally, but failed to build delivery ACK: %w", finalRes.TradeID, aerr)
+	}
+	reqAck.Header.Set(roomTokenHeader, roomSecret)
+	respAck, derr := client.Do(reqAck)
+	if derr != nil {
+		return finalRes, fmt.Errorf("trade %s settled locally, but delivery ACK to host failed (re-run join if host resumes): %w", finalRes.TradeID, derr)
+	}
+	defer respAck.Body.Close()
+	if respAck.StatusCode != http.StatusNoContent {
+		msg, _ := io.ReadAll(io.LimitReader(respAck.Body, 512))
+		return finalRes, fmt.Errorf("trade %s settled locally, but host failed to persist ACK (HTTP %d: %s)", finalRes.TradeID, respAck.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return finalRes, nil
 }

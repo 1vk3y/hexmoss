@@ -56,6 +56,7 @@ jobs:
           ./scripts/release_macos.sh --version "$RELEASE_TAG" --skip-sign --skip-notarize
 
       - name: Validate SHA-256 & render Homebrew Formula/Cask
+        id: sums
         env:
           CLEAN_VER: ${{ steps.ver.outputs.clean }}
         run: |
@@ -77,6 +78,22 @@ jobs:
           sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${DMG_SHA}/g" packaging/homebrew/nyxo-app.rb > dist/homebrew/Casks/nyxo-app.rb
           ruby -c dist/homebrew/Formula/nyxo.rb
           ruby -c dist/homebrew/Casks/nyxo-app.rb
+          echo "cli_sha=${CLI_SHA}" >> "$GITHUB_OUTPUT"
+          echo "dmg_sha=${DMG_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify dry-run artifacts (SHA-256, Universal2 commit SHA, DMG mount & unmount)
+        env:
+          VERIFY_MODE: dry-run
+          LOCAL_DIST_DIR: dist
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          CLEAN_VER: ${{ steps.ver.outputs.clean }}
+          EXPECTED_SHA: ${{ github.sha }}
+          EXPECTED_CLI_SHA: ${{ steps.sums.outputs.cli_sha }}
+          EXPECTED_DMG_SHA: ${{ steps.sums.outputs.dmg_sha }}
+        run: |
+          set -euo pipefail
+          chmod +x ./scripts/verify_public_release.sh
+          ./scripts/verify_public_release.sh
 
       - name: Upload dry-run artifacts
         uses: actions/upload-artifact@v4

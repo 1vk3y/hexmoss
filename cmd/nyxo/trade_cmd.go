@@ -146,7 +146,7 @@ func runTradeOfferCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	code, sess, err := trade.CreateOffer(prof, theme.Name, theme, id, resolvedHandle, tradesDir, time.Now().UTC())
+	code, sess, err := trade.CreateOffer(prof, theme.EffectiveSlug(), theme, id, resolvedHandle, tradesDir, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -156,7 +156,7 @@ func runTradeOfferCmd(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, renderBrandHeader(r, "发起签名交换 / Trade Offer (Step 1/3)"))
 	fmt.Fprintln(stdout)
 	fmt.Fprintf(stdout, "  交易编号 Trade ID : %s\n", sess.TradeID)
-	fmt.Fprintf(stdout, "  出战伙伴 Offering : %s (%s) · Lv.%d Stage %d\n", theme.DisplayName, theme.Name, sess.MyCreature.Level, sess.MyCreature.Stage)
+	fmt.Fprintf(stdout, "  出战伙伴 Offering : %s (%s) · Lv.%d Stage %d\n", theme.DisplayName, theme.EffectiveSlug(), sess.MyCreature.Level, sess.MyCreature.Stage)
 	fmt.Fprintf(stdout, "  训练家签名 Signer : %s (Ed25519 %s)\n", resolvedHandle, id.PubKeyShort)
 	fmt.Fprintf(stdout, "  防作弊承诺 Commit : %s…\n\n", sess.CommitA[:16])
 	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("  请将下方 NXO1 交换码发送给对方（对方运行 `nyxo trade accept <CODE>`）："))
@@ -213,7 +213,7 @@ func runTradeAcceptCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	acceptCode, offer, sess, err := trade.AcceptOffer(offerCode, prof, theme.Name, theme, id, resolvedHandle, tradesDir, time.Now().UTC())
+	acceptCode, offer, sess, err := trade.AcceptOffer(offerCode, prof, theme.EffectiveSlug(), theme, id, resolvedHandle, tradesDir, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -226,7 +226,7 @@ func runTradeAcceptCmd(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  对方提供 Peer     : %s · %s (%s) Lv.%d S%d  [✓ Ed25519 验签通过]\n",
 		offer.FromHandle, offer.Creature.DisplayName, offer.Creature.Species, offer.Creature.Level, offer.Creature.Stage)
 	fmt.Fprintf(stdout, "  我方交换 Yours    : %s · %s (%s) Lv.%d S%d\n\n",
-		resolvedHandle, theme.DisplayName, theme.Name, sess.MyCreature.Level, sess.MyCreature.Stage)
+		resolvedHandle, theme.DisplayName, theme.EffectiveSlug(), sess.MyCreature.Level, sess.MyCreature.Stage)
 	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render("  请将下方 NXA1 应答码发回给发起方（对方运行 `nyxo trade complete <CODE>`）："))
 	fmt.Fprintln(stdout)
 	fmt.Fprintln(stdout, acceptCode)

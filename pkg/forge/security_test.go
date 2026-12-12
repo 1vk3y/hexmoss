@@ -327,3 +327,85 @@ func TestCustomGatewayNeverReadsOfficialProviderEnvVars(t *testing.T) {
 		t.Fatalf("changing custom gateway origin must invalidate previous APIKeyEnv: key=%q src=%q err=%v", key, src, err)
 	}
 }
+
+func TestLegacyConfigUpgradeCustomGatewayBlocksOfficialEnvVars(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-official-openai-secret")
+	t.Setenv("GEMINI_API_KEY", "AIza-official-gemini-secret")
+	t.Setenv("MY_GATEWAY_KEY", "gw-bound-secret")
+
+	// 1. Reproduce legacy 82a4424 config (no api_key_env_origin / image_api_key_env_origin)
+	// upgraded and then pointed at a custom gateway via SetBaseURL.
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "forge.json")
+	legacyJSON := `{
+  "version": 1,
+  "provider": "openai",
+  "api_key_env": "OPENAI_API_KEY",
+  "api_key_env_provider": "openai",
+  "image_api_key_env": "OPENAI_API_KEY",
+  "image_api_key_env_provider": "openai",
+  "use_keychain": false
+}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	cfg, err := LoadForgeConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadForgeConfig(legacy): %v", err)
+	}
+	cfg.SetBaseURL("https://thirdparty-gateway.example.com/v1")
+
+	if env := cfg.EffectiveAPIKeyEnv(); env != "" {
+		t.Fatalf("legacy config switch leaked text env var %q", env)
+	}
+	if env := cfg.EffectiveImageAPIKeyEnv(); env != "" {
+		t.Fatalf("legacy config switch leaked image env var %q", env)
+	}
+	if key, src, err := cfg.ResolveAPIKey(); err == nil || key != "" {
+		t.Fatalf("legacy config switch resolved text key: key=%q src=%q err=%v", key, src, err)
+	}
+	if key, src, err := cfg.ResolveImageAPIKey(); err == nil || key != "" {
+		t.Fatalf("legacy config switch resolved image key: key=%q src=%q err=%v", key, src, err)
+	}
+
+	// 2. Even a legacy config loaded DIRECTLY with a custom base_url and empty
+	// *_origin bindings MUST reject unbound env vars on both text and image paths.
+	legacyCustomJSON := `{
+  "version": 1,
+  "provider": "openai",
+  "base_url": "https://thirdparty-gateway.example.com/v1",
+  "base_url_provider": "openai",
+  "api_key_env": "OPENAI_API_KEY",
+  "api_key_env_provider": "openai",
+  "image_api_key_env": "OPENAI_API_KEY",
+  "image_api_key_env_provider": "openai",
+  "use_keychain": false
+}`
+	if err := os.WriteFile(cfgPath, []byte(legacyCustomJSON), 0600); err != nil {
+		t.Fatalf("write legacy custom config: %v", err)
+	}
+	cfg2, err := LoadForgeConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadForgeConfig(legacy custom): %v", err)
+	}
+	if env := cfg2.EffectiveAPIKeyEnv(); env != "" {
+		t.Fatalf("legacy custom config leaked text env %q", env)
+	}
+	if env := cfg2.EffectiveImageAPIKeyEnv(); env != "" {
+		t.Fatalf("legacy custom config leaked image env %q", env)
+	}
+	if key, src, err := cfg2.ResolveImageAPIKey(); err == nil || key != "" {
+		t.Fatalf("legacy custom config resolved image key: key=%q src=%q err=%v", key, src, err)
+	}
+
+	// 3. Explicitly binding MY_GATEWAY_KEY to the custom gateway works for inherited image
+	// origin too, and changing SetBaseURL invalidates BOTH text and inherited image bindings.
+	cfg2.SetImageAPIKeyEnv("MY_GATEWAY_KEY")
+	if key, src, err := cfg2.ResolveImageAPIKey(); err != nil || key != "gw-bound-secret" || src != "env:MY_GATEWAY_KEY" {
+		t.Fatalf("explicit image origin binding failed: key=%q src=%q err=%v", key, src, err)
+	}
+	cfg2.SetBaseURL("https://another-gateway.example.com/v1")
+	if env := cfg2.EffectiveImageAPIKeyEnv(); env != "" {
+		t.Fatalf("SetBaseURL change must invalidate inherited ImageAPIKeyEnv, got %q", env)
+	}
+}

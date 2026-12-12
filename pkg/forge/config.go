@@ -392,14 +392,24 @@ func (c ForgeConfig) LegacyKeychainAccountForImage() string {
 	return ""
 }
 
+func originMatchesBinding(boundOrigin, curOrigin string, isCustom bool) bool {
+	if isCustom {
+		// Custom non-default endpoints MUST have an explicit, non-empty, exact origin binding.
+		// Legacy configs lacking *_origin fields must never forward official env keys to custom gateways.
+		return boundOrigin != "" && curOrigin != "" && boundOrigin == curOrigin
+	}
+	return boundOrigin == "" || boundOrigin == curOrigin
+}
+
 // SetProvider switches the text BYOK provider and clears stale provider-bound
 // overrides (BaseURL, Model, APIKeyEnv) when the provider changes so credentials
 // for the new provider are never dispatched to an old endpoint. If the effective
-// image provider followed the text provider and therefore also changed, stale
-// image endpoint/model/credential overrides are cleared as well.
+// image provider or effective image endpoint origin also changed, stale image
+// endpoint/model/credential overrides are cleared as well.
 func (c *ForgeConfig) SetProvider(provider string) {
 	c.Normalize()
 	prevEffImg := c.EffectiveImageProvider()
+	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	next := normalizeKnownProvider(provider)
 	if next == "" {
 		next = ProviderOpenAI
@@ -416,6 +426,10 @@ func (c *ForgeConfig) SetProvider(provider string) {
 			c.ImageBaseURL = ""
 			c.ImageBaseURLProvider = ""
 			c.ImageModel = ""
+			c.ImageAPIKeyEnv = ""
+			c.ImageAPIKeyEnvProvider = ""
+			c.ImageAPIKeyEnvOrigin = ""
+		} else if EndpointOriginKey(c.EffectiveImageBaseURL()) != prevImgOrigin {
 			c.ImageAPIKeyEnv = ""
 			c.ImageAPIKeyEnvProvider = ""
 			c.ImageAPIKeyEnvOrigin = ""
@@ -440,11 +454,12 @@ func (c *ForgeConfig) SetAPIKeyEnv(envName string) {
 }
 
 // SetBaseURL sets or clears the custom text endpoint override, binding it to
-// the currently active text provider and clearing any APIKeyEnv bound to a
-// different origin.
+// the currently active text provider and clearing any text or inherited image
+// APIKeyEnv bound to a different origin.
 func (c *ForgeConfig) SetBaseURL(raw string) {
 	c.Normalize()
 	prevOrigin := EndpointOriginKey(c.EffectiveBaseURL())
+	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
 		c.BaseURL = ""
@@ -457,6 +472,11 @@ func (c *ForgeConfig) SetBaseURL(raw string) {
 		c.APIKeyEnv = ""
 		c.APIKeyEnvProvider = ""
 		c.APIKeyEnvOrigin = ""
+	}
+	if nextImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL()); nextImgOrigin != prevImgOrigin {
+		c.ImageAPIKeyEnv = ""
+		c.ImageAPIKeyEnvProvider = ""
+		c.ImageAPIKeyEnvOrigin = ""
 	}
 }
 
@@ -575,12 +595,13 @@ func (c ForgeConfig) EffectiveModel() string {
 // exact origin via SetAPIKeyEnv so official keys cannot leak to custom gateways.
 func (c ForgeConfig) EffectiveAPIKeyEnv() string {
 	curOrigin := EndpointOriginKey(c.EffectiveBaseURL())
+	isCustom := c.HasCustomBaseURL()
 	if c.APIKeyEnv != "" &&
 		(c.APIKeyEnvProvider == "" || c.APIKeyEnvProvider == c.Provider) &&
-		(c.APIKeyEnvOrigin == "" || c.APIKeyEnvOrigin == curOrigin) {
+		originMatchesBinding(c.APIKeyEnvOrigin, curOrigin, isCustom) {
 		return c.APIKeyEnv
 	}
-	if c.HasCustomBaseURL() {
+	if isCustom {
 		return ""
 	}
 	switch c.Provider {
@@ -730,19 +751,20 @@ func SupportsNativeTransparentBG(provider, model string) bool {
 func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
 	prov := c.EffectiveImageProvider()
 	curOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
+	isCustom := c.HasCustomImageBaseURL()
 	if c.ImageAPIKeyEnv != "" &&
 		(c.ImageAPIKeyEnvProvider == "" || c.ImageAPIKeyEnvProvider == prov) &&
-		(c.ImageAPIKeyEnvOrigin == "" || c.ImageAPIKeyEnvOrigin == curOrigin) {
+		originMatchesBinding(c.ImageAPIKeyEnvOrigin, curOrigin, isCustom) {
 		return c.ImageAPIKeyEnv
 	}
 	if prov == c.Provider &&
 		c.APIKeyEnv != "" &&
 		(c.APIKeyEnvProvider == "" || c.APIKeyEnvProvider == prov) &&
 		sameEndpointOrigin(c.EffectiveImageBaseURL(), c.EffectiveBaseURL()) &&
-		(c.APIKeyEnvOrigin == "" || c.APIKeyEnvOrigin == curOrigin) {
+		originMatchesBinding(c.APIKeyEnvOrigin, curOrigin, isCustom) {
 		return c.APIKeyEnv
 	}
-	if c.HasCustomImageBaseURL() {
+	if isCustom {
 		return ""
 	}
 	switch prov {

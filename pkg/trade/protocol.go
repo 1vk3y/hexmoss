@@ -243,6 +243,14 @@ func BuildCreatureSnapshot(prof *growth.Profile, species string, theme *sprite.T
 		return CreatureSnapshot{}, fmt.Errorf("profile is nil")
 	}
 	slug := strings.ToLower(strings.TrimSpace(species))
+	if theme != nil {
+		// When trading a locally aliased custom species (e.g. prism_mantis-a1b2c3d4),
+		// look up growth progress under the local alias slug while keeping the
+		// canonical signed theme.Name inside the outbound custom pack payload.
+		if eff := strings.ToLower(strings.TrimSpace(theme.EffectiveSlug())); eff != "" {
+			slug = eff
+		}
+	}
 	if slug == "" {
 		slug = prof.ActiveSpecies
 	}
@@ -428,10 +436,10 @@ func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, of
 	defer unlock()
 
 	if existing, err := loadTradeSession(tradesDir, offer.TradeID); err == nil {
-		if existing.Status == "completed" || existing.Status == "settling" {
+		if existing.Status == "completed" {
 			return "", nil, nil, fmt.Errorf("trade %s is already completed (replay blocked)", offer.TradeID)
 		}
-		if existing.Role == "responder" && existing.Status == "accepted" &&
+		if existing.Role == "responder" && (existing.Status == "accepted" || existing.Status == "settling") &&
 			subtle.ConstantTimeCompare([]byte(existing.OfferDigest), []byte(offerDigest)) == 1 &&
 			existing.AcceptCode != "" {
 			// Idempotent repeat accept for the exact same offer returns the already-bound NXA1 code.
@@ -1013,6 +1021,8 @@ func MarkTradeDelivered(tradesDir, tradeID string) error {
 // GetFinalizeCode retrieves the persisted NXF1 finalize code and session metadata
 // for an initiator trade by tradeID without mutating profile or session state,
 // allowing safe recovery if a peer missed the confirmation code over LAN/chat.
+// Only sessions whose local profile settlement reached "completed" may export
+// a finalize code; "settling" sessions must finish local settlement first.
 func GetFinalizeCode(tradesDir, tradeID string) (string, *TradeSession, error) {
 	if strings.TrimSpace(tradesDir) == "" {
 		tradesDir = DefaultTradesDir()
@@ -1021,6 +1031,11 @@ func GetFinalizeCode(tradesDir, tradeID string) (string, *TradeSession, error) {
 	if id == "" {
 		return "", nil, fmt.Errorf("trade_id is required")
 	}
+	unlock, err := acquireTradeLock(tradesDir, id)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
 	sess, err := loadTradeSession(tradesDir, id)
 	if err != nil {
 		return "", nil, fmt.Errorf("no local trade session found for %q: %w", id, err)
@@ -1028,10 +1043,57 @@ func GetFinalizeCode(tradesDir, tradeID string) (string, *TradeSession, error) {
 	if sess.Role != "initiator" {
 		return "", nil, fmt.Errorf("trade %q belongs to role %q (only the initiator holds an NXF1 finalize code)", id, sess.Role)
 	}
-	if strings.TrimSpace(sess.FinalCode) == "" {
-		return "", nil, fmt.Errorf("trade %q has not settled an NXF1 finalize code yet (status=%s)", id, sess.Status)
+	if sess.Status != "completed" {
+		return "", nil, fmt.Errorf("trade %q has not completed local settlement yet (status=%s); finish local settlement with `nyxo trade complete <NXA1_CODE>` before exporting or resuming", id, sess.Status)
+	}
+	if strings.TrimSpace(sess.FinalCode) == "" || sess.SettledResult == nil {
+		return "", nil, fmt.Errorf("trade %q is missing finalized settlement metadata (status=%s)", id, sess.Status)
 	}
 	return sess.FinalCode, sess, nil
+}
+
+// LookupCompletedResponderOffer checks whether this responder identity already
+// completed the exact verified NXO1 offer locally. Used exclusively by LAN
+// recovery so a peer whose final POST /v1/ack was lost can idempotently re-ACK
+// a resumed host room without mutating profile.json or relaxing offline replay checks.
+func LookupCompletedResponderOffer(offerCode, myPubKeyB64, tradesDir string, now time.Time) (acceptCode string, finalCode string, res *TradeResult, ok bool, err error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if strings.TrimSpace(tradesDir) == "" {
+		tradesDir = DefaultTradesDir()
+	}
+	var offer OfferEnvelope
+	if err := decodeTradeCode(offerCode, PrefixOffer, &offer); err != nil {
+		return "", "", nil, false, fmt.Errorf("invalid offer code: %w", err)
+	}
+	if err := verifyOfferEnvelope(&offer, now); err != nil {
+		return "", "", nil, false, err
+	}
+	offerDigest, err := envelopeDigest(offer)
+	if err != nil {
+		return "", "", nil, false, err
+	}
+	unlock, err := acquireTradeLock(tradesDir, offer.TradeID)
+	if err != nil {
+		return "", "", nil, false, err
+	}
+	defer unlock()
+	existing, lerr := loadTradeSession(tradesDir, offer.TradeID)
+	if lerr != nil {
+		return "", "", nil, false, nil
+	}
+	if existing.Role == "responder" &&
+		existing.Status == "completed" &&
+		subtle.ConstantTimeCompare([]byte(existing.MyPubKey), []byte(myPubKeyB64)) == 1 &&
+		subtle.ConstantTimeCompare([]byte(existing.OfferDigest), []byte(offerDigest)) == 1 &&
+		strings.TrimSpace(existing.AcceptCode) != "" &&
+		strings.TrimSpace(existing.FinalCode) != "" &&
+		existing.SettledResult != nil {
+		cp := *existing.SettledResult
+		return existing.AcceptCode, existing.FinalCode, &cp, true, nil
+	}
+	return "", "", nil, false, nil
 }
 
 // InspectCode decodes and verifies any NXO1 / NXA1 / NXF1 trade code without
