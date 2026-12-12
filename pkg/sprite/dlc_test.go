@@ -65,7 +65,7 @@ func writeSampleDLCDir(t *testing.T, dir string) {
 		TitleEN:      "Cyber Insect Almanac",
 		Version:      "1.0.0",
 		Description:  "Original micro-insect companions with metamorphosis ranks.",
-		Author:       "nyxo",
+		Author:       "hexmoss",
 		SpeciesFiles: []string{"packs/001-amber-mantis.json"},
 		ProgressionTheme: &ProgressionTheme{
 			ID:          "metamorphosis",
@@ -92,7 +92,7 @@ func TestDLCPackageInstallLoadAndProgressionTheme(t *testing.T) {
 	srcDir := filepath.Join(tmp, "src-dlc")
 	writeSampleDLCDir(t, srcDir)
 
-	zipPath := filepath.Join(tmp, "insect_micro.nyxodlc.zip")
+	zipPath := filepath.Join(tmp, "insect_micro.hexmossdlc.zip")
 	if m, err := PackageDLCDirToZip(srcDir, zipPath); err != nil || m.ID != "insect_micro" {
 		t.Fatalf("PackageDLCDirToZip failed: m=%+v err=%v", m, err)
 	}
@@ -156,7 +156,7 @@ func TestDLCInstallBlocksZipSlipAndExecutables(t *testing.T) {
 	dlcRoot := filepath.Join(tmp, "dlc")
 
 	// 1. Zip Slip path traversal attempt
-	slipZip := filepath.Join(tmp, "evil_slip.nyxodlc.zip")
+	slipZip := filepath.Join(tmp, "evil_slip.hexmossdlc.zip")
 	f, _ := os.Create(slipZip)
 	zw := zip.NewWriter(f)
 	w, _ := zw.Create("../escape.json")
@@ -168,7 +168,7 @@ func TestDLCInstallBlocksZipSlipAndExecutables(t *testing.T) {
 	}
 
 	// 2. Disallowed shell script executable inside archive
-	scriptZip := filepath.Join(tmp, "evil_exec.nyxodlc.zip")
+	scriptZip := filepath.Join(tmp, "evil_exec.hexmossdlc.zip")
 	f2, _ := os.Create(scriptZip)
 	zw2 := zip.NewWriter(f2)
 	w2, _ := zw2.Create("install.sh")
@@ -186,7 +186,7 @@ func TestShippedInsectMicroSampleDLC(t *testing.T) {
 		t.Fatalf("missing shipped sample DLC manifest at %s: %v", sampleDir, err)
 	}
 	tmp := t.TempDir()
-	zipPath := filepath.Join(tmp, "insect_micro.nyxodlc.zip")
+	zipPath := filepath.Join(tmp, "insect_micro.hexmossdlc.zip")
 	manifest, err := PackageDLCDirToZip(sampleDir, zipPath)
 	if err != nil {
 		t.Fatalf("PackageDLCDirToZip(insect_micro) failed: %v", err)
@@ -265,7 +265,7 @@ func TestDLCPackSecurityVersionSymlinkAndNoTruncate(t *testing.T) {
 	}
 
 	// 4. Valid pack must skip hidden .git directory
-	goodZip := filepath.Join(tmp, "good.nyxodlc.zip")
+	goodZip := filepath.Join(tmp, "good.hexmossdlc.zip")
 	if _, err := PackageDLCDirToZipWithOptions(srcDir, goodZip, false); err != nil {
 		t.Fatalf("valid pack failed: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestDLCPackRejectsFIFOWithoutBlocking(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := PackageDLCDirToZipWithOptions(srcDir, filepath.Join(tmp, "out.nyxodlc.zip"), false)
+		_, err := PackageDLCDirToZipWithOptions(srcDir, filepath.Join(tmp, "out.hexmossdlc.zip"), false)
 		done <- err
 	}()
 	select {

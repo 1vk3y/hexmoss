@@ -14,11 +14,11 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/forge"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
-	"github.com/1vk3y/nyxo/pkg/trade"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/forge"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/trade"
 )
 
 func runTradeCmd(args []string, stdout, stderr io.Writer) int {
@@ -56,26 +56,26 @@ func runTradeCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func printTradeUsage(w io.Writer) {
-	fmt.Fprintf(w, `nyxo trade — 端到端加密签名交换与防作弊棱彩异变 (M5)
+	fmt.Fprintf(w, `hexmoss trade — 端到端加密签名交换与防作弊棱彩异变 (M5)
 
 零服务器 Commit-Reveal 密码学交换：双方各自持有 Ed25519 私钥，提交承诺值后再揭晓随机因子，
 任何一方都无法篡改异变种子。交换必定触发通信共鸣 (+%d XP)，并有概率觉醒稀有 ✦ 棱彩异变 (Chroma)！
 
 Usage:
   离线三步签名码交换（发微信 / 飞书 / Discord 即可跨网完成）:
-    1) Alice 发起:   nyxo trade offer [--species astra] [--handle @alice]     -> 生成 NXO1 发起码
-    2) Bob 应答:     nyxo trade accept <NXO1...> [--species pyro]            -> 生成 NXA1 应答码
-    3) Alice 敲定:   nyxo trade complete <NXA1...>                           -> 收到 Bob 伙伴，生成 NXF1 确认码
-    4) Bob 验签收货: nyxo trade finish <NXF1...>                             -> 校验承诺防作弊并收到 Alice 伙伴
+    1) Alice 发起:   hexmoss trade offer [--species astra] [--handle @alice]     -> 生成 HMO1 发起码
+    2) Bob 应答:     hexmoss trade accept <HMO1...> [--species pyro]            -> 生成 HMA1 应答码
+    3) Alice 敲定:   hexmoss trade complete <HMA1...> [--resume <TRADE_ID>] -> 收到 Bob 伙伴，生成 HMF1 确认码
+    4) Bob 验签收货: hexmoss trade finish <HMF1...>                             -> 校验承诺防作弊并收到 Alice 伙伴
 
   局域网一键直连交换（同一 Wi-Fi / 办公室免复制粘贴）:
-    Host (Alice):    nyxo trade host [--species astra] [--port 0] [--resume <TRADE_ID>]
-    Join (Bob):      nyxo trade join <ip:port> --code <TOKEN> [--species pyro]
+    Host (Alice):    hexmoss trade host [--species astra] [--port 0] [--resume <TRADE_ID>]
+    Join (Bob):      hexmoss trade join <ip:port> --code <TOKEN> [--species pyro]
 
   辅助、断线取码与单人体验:
-    nyxo trade code <TRADE_ID>                 按交易编号取回已结算但对方未收到的 NXF1 确认码（不重复计账）
-    nyxo trade inspect <CODE>                  验签并预览任意 NXO1/NXA1/NXF1 交换码内容
-    nyxo trade demo [--chroma] [--apply]       与虚拟实验室 @nyxo-lab 执行真实签名交换（默认预览，--apply 写入档案并触发桌面光球演出）
+    hexmoss trade code <TRADE_ID>                 按交易编号取回已结算但对方未收到的 HMF1 确认码（不重复计账）
+    hexmoss trade inspect <CODE>                  验签并预览任意 HMO1/HMA1/HMF1 交换码内容
+    hexmoss trade demo [--chroma] [--apply]       与虚拟实验室 @hexmoss-lab 执行真实签名交换（默认预览，--apply 写入档案并触发桌面光球演出）
 `, trade.TradeLinkBonusXP)
 }
 
@@ -159,7 +159,7 @@ func runTradeOfferCmd(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  出战伙伴 Offering : %s (%s) · Lv.%d Stage %d\n", theme.DisplayName, theme.EffectiveSlug(), sess.MyCreature.Level, sess.MyCreature.Stage)
 	fmt.Fprintf(stdout, "  训练家签名 Signer : %s (Ed25519 %s)\n", resolvedHandle, id.PubKeyShort)
 	fmt.Fprintf(stdout, "  防作弊承诺 Commit : %s…\n\n", sess.CommitA[:16])
-	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("  请将下方 NXO1 交换码发送给对方（对方运行 `nyxo trade accept <CODE>`）："))
+	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("  请将下方 HMO1 交换码发送给对方（对方运行 `hexmoss trade accept <CODE>`）："))
 	fmt.Fprintln(stdout)
 	fmt.Fprintln(stdout, code)
 	fmt.Fprintln(stdout)
@@ -188,7 +188,7 @@ func runTradeAcceptCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "error: expected exactly 1 NXO1 offer code: usage `nyxo trade accept <NXO1_CODE> [--species pyro]`")
+		fmt.Fprintln(stderr, "error: expected exactly 1 HMO1 offer code: usage `hexmoss trade accept <HMO1_CODE> [--species pyro]`")
 		return 2
 	}
 	offerCode := fs.Arg(0)
@@ -227,7 +227,7 @@ func runTradeAcceptCmd(args []string, stdout, stderr io.Writer) int {
 		offer.FromHandle, offer.Creature.DisplayName, offer.Creature.Species, offer.Creature.Level, offer.Creature.Stage)
 	fmt.Fprintf(stdout, "  我方交换 Yours    : %s · %s (%s) Lv.%d S%d\n\n",
 		resolvedHandle, theme.DisplayName, theme.EffectiveSlug(), sess.MyCreature.Level, sess.MyCreature.Stage)
-	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render("  请将下方 NXA1 应答码发回给发起方（对方运行 `nyxo trade complete <CODE>`）："))
+	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).Render("  请将下方 HMA1 应答码发回给发起方（对方运行 `hexmoss trade complete <CODE>`）："))
 	fmt.Fprintln(stdout)
 	fmt.Fprintln(stdout, acceptCode)
 	fmt.Fprintln(stdout)
@@ -242,19 +242,26 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 		tradesDir   string
 		packsDir    string
 		customDir   string
+		resumeID    string
 	)
 	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
 	fs.StringVar(&tradesDir, "trades-dir", trade.DefaultTradesDir(), "Pending trade sessions directory")
 	fs.StringVar(&packsDir, "packs-dir", forge.DefaultUserPacksDir(), "Directory for installed custom traded packs")
 	fs.StringVar(&customDir, "custom-dir", "", "Optional extra custom packs directory")
+	fs.StringVar(&resumeID, "resume", "", "Resume a settling initiator trade by trade_id using its persisted verified accept code")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
 		return 2
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "error: expected exactly 1 NXA1 accept code: usage `nyxo trade complete <NXA1_CODE>`")
+	if strings.TrimSpace(resumeID) != "" {
+		if fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "error: do not pass an accept code alongside --resume: usage `hexmoss trade complete --resume <TRADE_ID>`")
+			return 2
+		}
+	} else if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "error: expected exactly 1 HMA1 accept code: usage `hexmoss trade complete <HMA1_CODE>` (or `--resume <TRADE_ID>`)")
 		return 2
 	}
 
@@ -265,7 +272,16 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	finCode, res, prof, err := trade.CompleteTradeToProfile(fs.Arg(0), profileFile, reg, packsDir, id, tradesDir, time.Now().UTC())
+	var (
+		finCode string
+		res     *trade.TradeResult
+		prof    *growth.Profile
+	)
+	if strings.TrimSpace(resumeID) != "" {
+		finCode, res, prof, err = trade.ResumeSettlingTradeToProfile(resumeID, profileFile, reg, packsDir, id, tradesDir, time.Now().UTC())
+	} else {
+		finCode, res, prof, err = trade.CompleteTradeToProfile(fs.Arg(0), profileFile, reg, packsDir, id, tradesDir, time.Now().UTC())
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -274,7 +290,7 @@ func runTradeCompleteCmd(args []string, stdout, stderr io.Writer) int {
 
 	printTradeOutcomeCard(stdout, reg, prof, res, "交换完成 / Trade Completed (Step 3/3)")
 	r := newUIRenderer(stdout)
-	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("  最后一步：请将下方 NXF1 确认码发给对方，供其验签并领取你的伙伴（`nyxo trade finish <CODE>`）："))
+	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("  最后一步：请将下方 HMF1 确认码发给对方，供其验签并领取你的伙伴（`hexmoss trade finish <CODE>`）："))
 	fmt.Fprintln(stdout)
 	fmt.Fprintln(stdout, finCode)
 	fmt.Fprintln(stdout)
@@ -301,7 +317,7 @@ func runTradeFinishCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "error: expected exactly 1 NXF1 finalize code: usage `nyxo trade finish <NXF1_CODE>`")
+		fmt.Fprintln(stderr, "error: expected exactly 1 HMF1 finalize code: usage `hexmoss trade finish <HMF1_CODE>`")
 		return 2
 	}
 
@@ -320,7 +336,7 @@ func runTradeFinishCmd(args []string, stdout, stderr io.Writer) int {
 
 func runTradeInspectCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
-		fmt.Fprintln(stderr, "error: usage `nyxo trade inspect <NXO1|NXA1|NXF1>`")
+		fmt.Fprintln(stderr, "error: usage `hexmoss trade inspect <HMO1|HMA1|HMF1>`")
 		return 2
 	}
 	kind, summary, err := trade.InspectCode(args[0], time.Now().UTC())
@@ -344,7 +360,7 @@ func runTradeCodeCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "error: usage `nyxo trade code <TRADE_ID>`")
+		fmt.Fprintln(stderr, "error: usage `hexmoss trade code <TRADE_ID>`")
 		return 2
 	}
 	finCode, sess, err := trade.GetFinalizeCode(tradesDir, fs.Arg(0))
@@ -437,7 +453,7 @@ func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  房主签名 Host     : %s\n", resolvedHandle)
 			fmt.Fprintf(stdout, "  等待对方加入命令  :\n\n    %s\n\n",
 				r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).
-					Render(fmt.Sprintf("nyxo trade join %s --code %s", connectAddr, roomToken)))
+					Render(fmt.Sprintf("hexmoss trade join %s --code %s", connectAddr, roomToken)))
 			fmt.Fprintln(stdout, "  等待连接与对方落盘确认（TLS 1.3 加密 · 证书指纹绑定，按 Ctrl+C 取消）...")
 		},
 	})
@@ -446,8 +462,8 @@ func runTradeHostCmd(args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &pendingErr) {
 			syncActiveSpeciesConfigAfterTrade(profileFile, pendingErr.Result)
 			fmt.Fprintf(stderr, "⚠ 交易 %s 已在本机完成结算，但尚未收到对方落盘确认（状态：已结算·待送达）！\n", pendingErr.TradeID)
-			fmt.Fprintf(stderr, "  不会重复计账。请将下方 NXF1 确认码发给对方执行 `nyxo trade finish <CODE>`，\n")
-			fmt.Fprintf(stderr, "  或运行 `nyxo trade host --resume %s` 重新开放补发房间，也可随时用 `nyxo trade code %s` 取回：\n\n", pendingErr.TradeID, pendingErr.TradeID)
+			fmt.Fprintf(stderr, "  不会重复计账。请将下方 HMF1 确认码发给对方执行 `hexmoss trade finish <CODE>`，\n")
+			fmt.Fprintf(stderr, "  或运行 `hexmoss trade host --resume %s` 重新开放补发房间，也可随时用 `hexmoss trade code %s` 取回：\n\n", pendingErr.TradeID, pendingErr.TradeID)
 			fmt.Fprintln(stdout, pendingErr.FinalCode)
 			return 1
 		}
@@ -485,7 +501,7 @@ func runTradeJoinCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(roomCode) == "" {
-		fmt.Fprintln(stderr, "error: usage `nyxo trade join <ip:port> --code <TOKEN> [--species pyro]`")
+		fmt.Fprintln(stderr, "error: usage `hexmoss trade join <ip:port> --code <TOKEN> [--species pyro]`")
 		return 2
 	}
 
@@ -539,9 +555,9 @@ func runTradeDemoCmd(args []string, stdout, stderr io.Writer) int {
 		customDir   string
 	)
 	fs.StringVar(&species, "species", "", "Your offered species (defaults to active species)")
-	fs.StringVar(&peerSpecies, "peer", "", "Virtual peer @nyxo-lab species (defaults to a cross-element starter)")
+	fs.StringVar(&peerSpecies, "peer", "", "Virtual peer @hexmoss-lab species (defaults to a cross-element starter)")
 	fs.BoolVar(&forceChroma, "chroma", false, "Force a Chroma hue-shift mutation so you can preview Chroma colors immediately")
-	fs.BoolVar(&apply, "apply", false, "Apply the virtual trade to your live profile & trigger the Nyxo.app Cyber-Orb animation")
+	fs.BoolVar(&apply, "apply", false, "Apply the virtual trade to your live profile & trigger the Hexmoss.app Cyber-Orb animation")
 	fs.StringVar(&profileFile, "profile-file", growth.DefaultProfilePath(), "Growth profile JSON path")
 	fs.StringVar(&packsDir, "packs-dir", forge.DefaultUserPacksDir(), "Custom packs directory")
 	fs.StringVar(&tradesDir, "trades-dir", trade.DefaultTradesDir(), "Trade sessions directory")
@@ -594,7 +610,7 @@ func runTradeDemoCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	printTradeOutcomeCard(stdout, reg, prof, res, "量子实验室 Commit-Reveal 演练（仅预览，未修改存档）")
-	fmt.Fprintln(stdout, "  提示：追加 `--apply` 可实际写入存档并触发桌面 Nyxo.app 通信光球演出；追加 `--chroma` 可预览棱彩配色。")
+	fmt.Fprintln(stdout, "  提示：追加 `--apply` 可实际写入存档并触发桌面 Hexmoss.app 通信光球演出；追加 `--chroma` 可预览棱彩配色。")
 	return 0
 }
 
@@ -666,7 +682,7 @@ func printTradeOutcomeCard(w io.Writer, reg *sprite.Registry, prof *growth.Profi
 	}
 	if res.PendingEvolution > 1 {
 		info = append(info, r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Bold(true).
-			Render(fmt.Sprintf("✨ 达到 Stage %d 进化门槛！运行 `nyxo evolve` 或点击桌面像素弹窗确认进化！", res.PendingEvolution)))
+			Render(fmt.Sprintf("✨ 达到 Stage %d 进化门槛！运行 `hexmoss evolve` 或点击桌面像素弹窗确认进化！", res.PendingEvolution)))
 	}
 	if res.InstalledPack != "" {
 		info = append(info, fmt.Sprintf("📦 已自动校验并安装工坊物种包: %s", res.InstalledPack))

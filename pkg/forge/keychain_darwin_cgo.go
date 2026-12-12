@@ -9,15 +9,15 @@ package forge
 #include <stdlib.h>
 #include <string.h>
 
-static const char *kNyxoNativeDesc = "nyxo-native-v2";
+static const char *kHexmossNativeDesc = "hexmoss-native-v2";
 
 // Exclusive insert via SecItemAdd ONLY (returns errSecDuplicateItem if an item
 // already exists so concurrent migration NEVER overwrites a freshly saved key).
-static OSStatus nyxoKeychainAddExclusive(const char *service, const char *account, const void *secret, size_t secretLen) {
+static OSStatus hexmossKeychainAddExclusive(const char *service, const char *account, const void *secret, size_t secretLen) {
 	CFStringRef cfService = CFStringCreateWithCString(kCFAllocatorDefault, service, kCFStringEncodingUTF8);
 	CFStringRef cfAccount = CFStringCreateWithCString(kCFAllocatorDefault, account, kCFStringEncodingUTF8);
-	CFStringRef cfLabel   = CFStringCreateWithCString(kCFAllocatorDefault, "Nyxo Forge API Key", kCFStringEncodingUTF8);
-	CFStringRef cfDesc    = CFStringCreateWithCString(kCFAllocatorDefault, kNyxoNativeDesc, kCFStringEncodingUTF8);
+	CFStringRef cfLabel   = CFStringCreateWithCString(kCFAllocatorDefault, "Hexmoss Forge API Key", kCFStringEncodingUTF8);
+	CFStringRef cfDesc    = CFStringCreateWithCString(kCFAllocatorDefault, kHexmossNativeDesc, kCFStringEncodingUTF8);
 	CFDataRef   cfSecret  = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)secret, (CFIndex)secretLen);
 
 	if (!cfService || !cfAccount || !cfLabel || !cfDesc || !cfSecret) {
@@ -58,11 +58,11 @@ static OSStatus nyxoKeychainAddExclusive(const char *service, const char *accoun
 // Atomically updates an existing Keychain entry via SecItemUpdate, or creates a
 // new entry via SecItemAdd if none exists yet. NEVER deletes an existing secret
 // prior to writing the replacement!
-static OSStatus nyxoKeychainUpsert(const char *service, const char *account, const void *secret, size_t secretLen) {
+static OSStatus hexmossKeychainUpsert(const char *service, const char *account, const void *secret, size_t secretLen) {
 	CFStringRef cfService = CFStringCreateWithCString(kCFAllocatorDefault, service, kCFStringEncodingUTF8);
 	CFStringRef cfAccount = CFStringCreateWithCString(kCFAllocatorDefault, account, kCFStringEncodingUTF8);
-	CFStringRef cfLabel   = CFStringCreateWithCString(kCFAllocatorDefault, "Nyxo Forge API Key", kCFStringEncodingUTF8);
-	CFStringRef cfDesc    = CFStringCreateWithCString(kCFAllocatorDefault, kNyxoNativeDesc, kCFStringEncodingUTF8);
+	CFStringRef cfLabel   = CFStringCreateWithCString(kCFAllocatorDefault, "Hexmoss Forge API Key", kCFStringEncodingUTF8);
+	CFStringRef cfDesc    = CFStringCreateWithCString(kCFAllocatorDefault, kHexmossNativeDesc, kCFStringEncodingUTF8);
 	CFDataRef   cfSecret  = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)secret, (CFIndex)secretLen);
 
 	if (!cfService || !cfAccount || !cfLabel || !cfDesc || !cfSecret) {
@@ -121,7 +121,7 @@ static OSStatus nyxoKeychainUpsert(const char *service, const char *account, con
 	return status;
 }
 
-static OSStatus nyxoKeychainDelete(const char *service, const char *account) {
+static OSStatus hexmossKeychainDelete(const char *service, const char *account) {
 	CFStringRef cfService = CFStringCreateWithCString(kCFAllocatorDefault, service, kCFStringEncodingUTF8);
 	CFStringRef cfAccount = CFStringCreateWithCString(kCFAllocatorDefault, account, kCFStringEncodingUTF8);
 	if (!cfService || !cfAccount) {
@@ -145,7 +145,7 @@ static OSStatus nyxoKeychainDelete(const char *service, const char *account) {
 	return status;
 }
 
-static OSStatus nyxoKeychainGet(const char *service, const char *account, char **outBuf, size_t *outLen) {
+static OSStatus hexmossKeychainGet(const char *service, const char *account, char **outBuf, size_t *outLen) {
 	*outBuf = NULL;
 	*outLen = 0;
 
@@ -199,7 +199,7 @@ static OSStatus nyxoKeychainGet(const char *service, const char *account, char *
 	return status;
 }
 
-static void nyxoSecureZeroAndFree(char *buf, size_t len) {
+static void hexmossSecureZeroAndFree(char *buf, size_t len) {
 	if (!buf) return;
 	volatile char *p = (volatile char *)buf;
 	for (size_t i = 0; i < len; i++) {
@@ -225,9 +225,9 @@ func readKeychainFromService(service, account string) (string, C.OSStatus, error
 
 	var outBuf *C.char
 	var outLen C.size_t
-	status := C.nyxoKeychainGet(cSvc, cAcct, &outBuf, &outLen)
+	status := C.hexmossKeychainGet(cSvc, cAcct, &outBuf, &outLen)
 	if outBuf != nil {
-		defer C.nyxoSecureZeroAndFree(outBuf, outLen)
+		defer C.hexmossSecureZeroAndFree(outBuf, outLen)
 	}
 	if status != C.errSecSuccess {
 		return "", status, fmt.Errorf("Security.framework keychain read failed (service=%s OSStatus=%d)", service, int(status))
@@ -251,7 +251,7 @@ func upsertAndVerifyNativeKeychain(account, cleanSecret string) error {
 		}
 	}()
 
-	status := C.nyxoKeychainUpsert(cSvc, cAcct, unsafe.Pointer(&raw[0]), C.size_t(len(raw)))
+	status := C.hexmossKeychainUpsert(cSvc, cAcct, unsafe.Pointer(&raw[0]), C.size_t(len(raw)))
 	if status != C.errSecSuccess {
 		return fmt.Errorf("Security.framework keychain save failed (OSStatus %d)", int(status))
 	}
@@ -278,7 +278,7 @@ func addExclusiveAndVerifyNativeKeychain(account, cleanSecret string) (duplicate
 		}
 	}()
 
-	status := C.nyxoKeychainAddExclusive(cSvc, cAcct, unsafe.Pointer(&raw[0]), C.size_t(len(raw)))
+	status := C.hexmossKeychainAddExclusive(cSvc, cAcct, unsafe.Pointer(&raw[0]), C.size_t(len(raw)))
 	if status == C.errSecDuplicateItem {
 		return true, nil
 	}
@@ -298,7 +298,7 @@ func deleteKeychainFromService(service, account string) error {
 	cAcct := C.CString(account)
 	defer C.free(unsafe.Pointer(cAcct))
 
-	status := C.nyxoKeychainDelete(cSvc, cAcct)
+	status := C.hexmossKeychainDelete(cSvc, cAcct)
 	if status != C.errSecSuccess && status != C.errSecItemNotFound {
 		return fmt.Errorf("Security.framework keychain delete failed (service=%s OSStatus=%d)", service, int(status))
 	}
@@ -307,7 +307,7 @@ func deleteKeychainFromService(service, account string) error {
 
 // SaveKeychainSecret atomically updates (SecItemUpdate) or creates (SecItemAdd)
 // an API key under KeychainNativeServiceName so the Keychain ACL is bound to
-// this signed Nyxo binary. Legacy /usr/bin/security entries under
+// this signed Hexmoss binary. Legacy /usr/bin/security entries under
 // KeychainServiceName are removed ONLY after the native entry is verified.
 func SaveKeychainSecret(provider, secret string) error {
 	account, err := normalizeKeychainAccount(provider)
@@ -321,16 +321,18 @@ func SaveKeychainSecret(provider, secret string) error {
 	if err := upsertAndVerifyNativeKeychain(account, cleanSecret); err != nil {
 		return err
 	}
-	_ = deleteKeychainFromService(KeychainServiceName, account)
+	for _, legacySvc := range LegacyKeychainServiceNames {
+		_ = deleteKeychainFromService(legacySvc, account)
+	}
 	return nil
 }
 
 // ReadKeychainSecret retrieves an API key from KeychainNativeServiceName.
-// If only a legacy /usr/bin/security entry exists under KeychainServiceName,
-// it performs crash-safe, non-overwriting migration: exclusive SecItemAdd +
-// read-back verification first (if a concurrent writer already created the
-// native entry, returns that newer secret untouched!), and deletes the legacy
-// entry ONLY after the native copy is verified.
+// If only a legacy entry exists under LegacyKeychainServiceNames (including
+// pre-rebrand Nyxo Keychain services), it performs crash-safe, non-overwriting
+// migration: exclusive SecItemAdd + read-back verification first (if a
+// concurrent writer already created the native entry, returns that newer secret
+// untouched!), and deletes the legacy entry ONLY after the native copy is verified.
 func ReadKeychainSecret(provider string) (string, error) {
 	account, err := normalizeKeychainAccount(provider)
 	if err != nil {
@@ -344,8 +346,20 @@ func ReadKeychainSecret(provider string) (string, error) {
 		return "", rerr
 	}
 
-	legacySecret, _, lerr := readKeychainFromService(KeychainServiceName, account)
-	if lerr != nil {
+	var legacySvc, legacySecret string
+	var lerr error
+	for _, svc := range LegacyKeychainServiceNames {
+		var lstatus C.OSStatus
+		legacySecret, lstatus, lerr = readKeychainFromService(svc, account)
+		if lerr == nil {
+			legacySvc = svc
+			break
+		}
+		if lstatus != C.errSecItemNotFound {
+			return "", lerr
+		}
+	}
+	if legacySvc == "" {
 		return "", lerr
 	}
 	dup, merr := addExclusiveAndVerifyNativeKeychain(account, legacySecret)
@@ -360,7 +374,7 @@ func ReadKeychainSecret(provider string) (string, error) {
 		}
 		return newer, nil
 	}
-	if derr := deleteKeychainFromService(KeychainServiceName, account); derr != nil {
+	if derr := deleteKeychainFromService(legacySvc, account); derr != nil {
 		return "", fmt.Errorf("keychain legacy cleanup failed after migration: %w", derr)
 	}
 	return legacySecret, nil
@@ -390,9 +404,20 @@ func MigrateKeychainSecret(oldAccount, newAccount string) error {
 		if status != C.errSecItemNotFound {
 			return rerr
 		}
-		srcService = KeychainServiceName
-		secret, _, rerr = readKeychainFromService(KeychainServiceName, oldAcct)
-		if rerr != nil {
+		found := false
+		for _, svc := range LegacyKeychainServiceNames {
+			var lstatus C.OSStatus
+			secret, lstatus, rerr = readKeychainFromService(svc, oldAcct)
+			if rerr == nil {
+				srcService = svc
+				found = true
+				break
+			}
+			if lstatus != C.errSecItemNotFound {
+				return rerr
+			}
+		}
+		if !found {
 			return fmt.Errorf("legacy keychain entry %q not found: %w", oldAcct, rerr)
 		}
 	}

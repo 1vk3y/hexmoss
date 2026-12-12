@@ -227,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupGlobalHotKeyAndOptionGrab() {
-        GlobalHotKeyManager.shared.registerControlOptionN { [weak self] in
+        GlobalHotKeyManager.shared.registerControlOptionH { [weak self] in
             self?.popMenuAtMouseLocation()
         }
         optionGrabTimer?.invalidate()
@@ -338,7 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func applyConfig(_ cfg: NyxoConfig, initial: Bool, fromExternal: Bool) {
+    private func applyConfig(_ cfg: HexmossConfig, initial: Bool, fromExternal: Bool) {
         let disabledDLCsChanged = (disabledDLCs != cfg.disabledDLCs)
         let progressionThemeChanged = (progressionThemePref != cfg.progressionTheme)
         disabledDLCs = cfg.disabledDLCs
@@ -592,7 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.image?.isTemplate = !anyUrgent
         let sp = currentSpeciesProgress()
         let lvBadge = formattedLevelBadge(for: sp.level, theme: currentTheme())
-        button.toolTip = "Nyxo · \(lvBadge) · \(currentCaption())"
+        button.toolTip = "Hexmoss · \(lvBadge) · \(currentCaption())"
     }
 
     private func makeMenuBarIcon(urgent: Bool, accent: NSColor) -> NSImage {
@@ -602,20 +602,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             ctx.setShouldAntialias(false)
             ctx.setFillColor(fillColor)
+            // Refined bold 18x18 negative-space Hexmoss Vivarium emblem (1pt/cell, 2px @2x Retina)
             let rows = [
-                "..#...#..",
-                "..#...#..",
-                ".#######.",
-                "#########",
-                "##.###.##",
-                "#########",
-                ".#######.",
-                "..##.##..",
-                ".........",
+                "..................",
+                "........##........",
+                "......######......",
+                "....##########....",
+                "..##############..",
+                "..##############..",
+                "..########..####..",
+                "..####..##...###..",
+                "..####..##..####..",
+                "..#####...######..",
+                "..#######.######..",
+                "..#######.######..",
+                "..####.......###..",
+                "..##############..",
+                "....##########....",
+                "......######......",
+                "........##........",
+                "..................",
             ]
             for (r, line) in rows.enumerated() {
                 for (c, ch) in line.enumerated() where ch == "#" {
-                    ctx.fill(CGRect(x: c * 2, y: r * 2, width: 2, height: 2))
+                    ctx.fill(CGRect(x: c, y: r, width: 1, height: 1))
                 }
             }
             return true
@@ -860,7 +870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let lv = evo.level ?? currentSpeciesProgress().level
                 if evo.kind == "evolution_ready" {
                     showToast(
-                        t("✨ 进化就绪！按 ⌃⌥N 确认进化 → \(label)", "✨ Ready to Evolve! Press ⌃⌥N → \(label)"),
+                        t("✨ 进化就绪！按 ⌃⌥H 确认进化 → \(label)", "✨ Ready to Evolve! Press ⌃⌥H → \(label)"),
                         accent: NSColor(hex: "#4CE0C5")!,
                         duration: 5.0
                     )
@@ -1406,7 +1416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard isHabitatTerrainActive, let anchor = currentAnchor, panel.isVisible, !isDragging else {
             return
         }
-        // Freeze position completely while right-click / ⌃⌥N command menu is open,
+        // Freeze position completely while right-click / ⌃⌥H command menu is open,
         // politely bobbing the head "?" bubble so the menu stays rock-steady.
         if isContextMenuOpen {
             lastHabitatTickAt = Date()
@@ -2126,7 +2136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         prefsMenu.addItem(.separator())
         let shortcutHint = NSMenuItem(
-            title: t("快捷键：⌃⌥N 菜单 · 按住 ⌥ 抓取", "Shortcuts: ⌃⌥N Menu · Hold ⌥ Grab"),
+            title: t("快捷键：⌃⌥H 菜单 · 按住 ⌥ 抓取", "Shortcuts: ⌃⌥H Menu · Hold ⌥ Grab"),
             action: nil,
             keyEquivalent: ""
         )
@@ -2183,7 +2193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         let hideItem = NSMenuItem(
-            title: manuallyHidden ? t("显示 Nyxo", "Show Nyxo") : t("暂时隐藏", "Hide Nyxo"),
+            title: manuallyHidden ? t("显示 Hexmoss", "Show Hexmoss") : t("暂时隐藏", "Hide Hexmoss"),
             action: #selector(toggleHidden),
             keyEquivalent: "h"
         )
@@ -2192,7 +2202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(hideItem)
 
         let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.0"
-        let quitItem = NSMenuItem(title: t("退出 Nyxo (v\(appVer))", "Quit Nyxo (v\(appVer))"), action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: t("退出 Hexmoss (v\(appVer))", "Quit Hexmoss (v\(appVer))"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.image = menuSymbol("power")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -2443,7 +2453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func confirmEvolutionFromMenu() {
         let sp = currentSpeciesProgress()
         guard sp.hasPendingEvolution else { return }
-        watcher.runNyxoCLI(arguments: ["evolve", "--species", sp.species]) { [weak self] ok in
+        watcher.runHexmossCLI(arguments: ["evolve", "--species", sp.species]) { [weak self] ok in
             guard let self = self else { return }
             if !ok {
                 self.showToast(self.t("⚠ 暂未满足进化条件", "⚠ Evolution not ready"), accent: NSColor(hex: "#FFD166")!, duration: 2.2)
@@ -2478,7 +2488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previewStageOverride = nil
         manualOverrideState = nil
         demoMode = false
-        watcher.runNyxoCLI(arguments: args) { [weak self] ok in
+        watcher.runHexmossCLI(arguments: args) { [weak self] ok in
             guard let self = self, ok else { return }
             self.showToast(
                 self.t("🥚 开始温育神秘蛋！", "🥚 Egg incubation started!"),
@@ -2490,7 +2500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func hatchEggFromMenu() {
-        watcher.runNyxoCLI(arguments: ["hatch", "--now"]) { [weak self] ok in
+        watcher.runHexmossCLI(arguments: ["hatch", "--now"]) { [weak self] ok in
             guard let self = self, !ok else { return }
             self.showToast(
                 self.t("🥚 时长或热量未满，继续编码温育吧！", "🥚 Needs more time or coding heat!"),
@@ -2501,7 +2511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func cancelEggFromMenu() {
-        watcher.runNyxoCLI(arguments: ["hatch", "--cancel"]) { [weak self] _ in
+        watcher.runHexmossCLI(arguments: ["hatch", "--cancel"]) { [weak self] _ in
             self?.reconcileAll(forceOrder: true)
         }
     }
@@ -2871,7 +2881,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @main
 @MainActor
-struct NyxoApp {
+struct HexmossApp {
     private static var delegate: AppDelegate?
 
     static func main() {

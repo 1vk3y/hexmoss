@@ -1,6 +1,6 @@
 # 赛博微虫志 / Cyber Insect Almanac (`insect_micro`)
 
-> 官方免费示例资料片（`CC-BY-4.0`），用于演示 Nyxo 的热插拔主题 DLC 机制 (`dlc-manifest.json`) 与「成长皮肤 (`progression_theme`)」扩展能力。
+> 官方免费示例资料片（`CC-BY-4.0`），用于演示 Hexmoss 的热插拔主题 DLC 机制 (`dlc-manifest.json`) 与「成长皮肤 (`progression_theme`)」扩展能力。
 
 ## 收录内容
 
@@ -10,7 +10,7 @@
 | `neon_scarab` | 霓甲虫 (NeonScarab) | 电 / Volt | 低空盘旋 (`flier`) | 2 |
 
 ### 蜕变羽化成长皮肤 (`progression_theme: metamorphosis`)
-仅作用于视觉展示层（CLI `nyxo stats` / `nyxo atlas` 与 `Nyxo.app` 菜单栏），**完全不改动底层 XP 公式与玩家存档**：
+仅作用于视觉展示层（CLI `hexmoss stats` / `hexmoss atlas` 与 `Hexmoss.app` 菜单栏），**完全不改动底层 XP 公式与玩家存档**：
 
 - `Lv.1–4`: 卵化期 (`Eggling`)
 - `Lv.5–11`: 若虫期 (`Nymph`)
@@ -22,28 +22,28 @@
 
 ```bash
 # 方式 1：直接从源码目录安装
-nyxo dlc install ./examples/dlc/insect_micro
+hexmoss dlc install ./examples/dlc/insect_micro
 
-# 方式 2：打包为可分发的 .nyxodlc.zip 后再安装
-nyxo dlc pack ./examples/dlc/insect_micro --out insect_micro-1.0.0.nyxodlc.zip
-nyxo dlc install ./insect_micro-1.0.0.nyxodlc.zip
+# 方式 2：打包为可分发的 .hexmossdlc.zip 后再安装
+hexmoss dlc pack ./examples/dlc/insect_micro --out insect_micro-1.0.0.hexmossdlc.zip
+hexmoss dlc install ./insect_micro-1.0.0.hexmossdlc.zip
 
 # 查看资料片与专属图鉴
-nyxo dlc list
-nyxo atlas --dlc insect_micro
+hexmoss dlc list
+hexmoss atlas --dlc insect_micro
 
 # 切换为微虫伴侣并查看蜕变皮肤效果
-nyxo lock --species prism_mantis --select
-nyxo stats
+hexmoss lock --species prism_mantis --select
+hexmoss stats
 
 # 自由切换全局成长皮肤（auto = 跟随 DLC 物种，default = 恢复经典 Lv.1–50）
-nyxo config set progression_theme insect_micro
-nyxo config set progression_theme auto
+hexmoss config set progression_theme insect_micro
+hexmoss config set progression_theme auto
 
 # 停用或卸载（绝对不删减已积累的等级与 XP）
-nyxo dlc disable insect_micro
-nyxo dlc enable insect_micro
-nyxo dlc remove insect_micro
+hexmoss dlc disable insect_micro
+hexmoss dlc enable insect_micro
+hexmoss dlc remove insect_micro
 ```
 
 ## 许可说明

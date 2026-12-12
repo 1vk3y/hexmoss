@@ -62,7 +62,7 @@ func DivergeConceptForOriginality(
 }
 
 // DivergeConceptForOriginalityStages runs Layer 2 (Pre-Generation Concept Diverger):
-// rewrites a short or trope-heavy prompt into an unmistakably original Nyxo
+// rewrites a short or trope-heavy prompt into an unmistakably original Hexmoss
 // cyber-naturalist visual design brief (and cohesive 1..3 evolution stage briefs
 // with distinct bilingual stage names) so the image model never snaps onto a
 // famous game/anime franchise prior.
@@ -93,22 +93,22 @@ func DivergeConceptForOriginalityStages(
 	if stages > 1 {
 		stageSchemaNote = fmt.Sprintf(`
 4. Because the user requested a %d-stage evolution line, ALSO include a "stage_briefs" array with EXACTLY %d items (stage 1..%d):
-   - Every stage MUST share the EXACT SAME original biological species lineage, the EXACT SAME base body coat color (explicitly repeat the same primary body color + accent color words in every stage brief so the image model never shifts body color on Stage 2!), and the same signature Nyxo cyber-naturalist motif, while visibly growing in stature, ornamentation, and presence from Stage 1 (adorable baby) -> Stage 2 (sleek juvenile with expanded features) -> Stage 3 (majestic final evolved form).
+   - Every stage MUST share the EXACT SAME original biological species lineage, the EXACT SAME base body coat color (explicitly repeat the same primary body color + accent color words in every stage brief so the image model never shifts body color on Stage 2!), and the same signature Hexmoss cyber-naturalist motif, while visibly growing in stature, ornamentation, and presence from Stage 1 (adorable baby) -> Stage 2 (sleek juvenile with expanded features) -> Stage 3 (majestic final evolved form).
    - Give each stage a crisp, distinct 2-3 char Chinese title ("name_zh") and short English name ("name_en"), e.g. Stage 1 "晶壳龟"/"Prismlet", Stage 2 "棱甲龟"/"Hexshell", Stage 3 "潮穹龟"/"Tidedome".
    - Include "stage_briefs": [{"stage": 1, "name_zh": "...", "name_en": "...", "brief": "45-65 word English visual brief"}, ...] in the JSON output.`, stages, stages, stages)
 	}
 
-	sysPrompt := `You are the Art Director & IP Originality Guardian for "Nyxo", an original cyberpunk-naturalist terminal creature companion studio.
+	sysPrompt := `You are the Art Director & IP Originality Guardian for "Hexmoss", an original cyberpunk-naturalist terminal creature companion studio.
 
 Your job is to transform a user's short creature idea into a crisp, 100% ORIGINAL visual design brief that will NEVER visually resemble any existing copyrighted video game, anime, cartoon, or mascot franchise (such as Nintendo/monster-catching franchises, Digimon, Mario, Sanrio, Disney, etc.).
 
 Rules:
 1. If the user's idea mentions or resembles a famous copyrighted character OR relies on an iconic copyrighted silhouette+color combo (for example: upright bald light-blue turtle with curled tail, yellow mouse with red cheeks & zigzag lightning tail, orange bipedal lizard with tail flame, green frog with plant bulb on back):
    - Set "was_reframed": true.
-   - Keep the user's underlying real-world animal/element spirit (e.g., an aquatic turtle, an electric desert jerboa/dormouse, a fire salamander), BUT decisively redesign its posture, silhouette, color palette, head/tail anatomy, and accessories into a fresh original Nyxo creature!
+   - Keep the user's underlying real-world animal/element spirit (e.g., an aquatic turtle, an electric desert jerboa/dormouse, a fire salamander), BUT decisively redesign its posture, silhouette, color palette, head/tail anatomy, and accessories into a fresh original Hexmoss creature!
    - Example for an aquatic turtle: sleek QUADRUPED (four-legged/flippered) deep-teal & seafoam sea-terrapin with a hexagonal translucent crystal-glass dome carapace enclosing glowing cyan micro-runes, tiny coral ear-fins, and a short flat sea-turtle flipper tail — NEVER upright bipedal, NEVER bald light-blue skin with a curled squirrel tail!
    - Example for an electric rodent: slate-indigo & mint-white cybernetic desert jerboa or chinchilla with oversized translucent neon-cyan plasma ears, a tiny amber visor crystal on its forehead, and a sleek glowing fiber-optic tuft tail (NO yellow fur with red cheek circles, NO brown-base zigzag lightning bolt tail!).
-2. Even for already original prompts, enrich them with concrete, distinctive Nyxo visual details:
+2. Even for already original prompts, enrich them with concrete, distinctive Hexmoss visual details:
    - Natural biological posture matching the real animal (quadruped for turtles/quadrupeds, sleek wings for birds, etc.)
    - Fresh, cohesive 3-4 color palette + 1 signature cyber-naturalist accessory (tiny glowing prism core, holographic collar, crystal crest, circuit-vein pattern, etc.)
    - Keep it clean and readable at 32x32 pixel scale (do NOT overcrowd with messy micro-details!).
@@ -116,14 +116,14 @@ Rules:
 
 Return STRICT JSON ONLY (no markdown, no explanation outside JSON):
 {
-  "original_brief": "concise English visual brief (~45-70 words) describing exact silhouette, posture, colors, face, and 1 signature Nyxo accent",
+  "original_brief": "concise English visual brief (~45-70 words) describing exact silhouette, posture, colors, face, and 1 signature Hexmoss accent",
   "suggested_name": "中文名 (EnglishName)",
   "suggested_slug": "lowercase_slug",
   "was_reframed": true or false,
   "reframe_note": "short Chinese summary (<= 36 chars) of the original visual twist"
 }`
 
-	userMsg := fmt.Sprintf("User concept: %s\nElement: %s\nHabitat locomotion: %s\nEvolution stages: %d\nDesign an unmistakable, charming, 100%% original Nyxo pixel creature.",
+	userMsg := fmt.Sprintf("User concept: %s\nElement: %s\nHabitat locomotion: %s\nEvolution stages: %d\nDesign an unmistakable, charming, 100%% original Hexmoss pixel creature.",
 		strings.TrimSpace(userPrompt), element, locomotion, stages)
 
 	rawJSON, err := callGuardMultimodalJSON(ctx, cfg, apiKey, client, sysPrompt, userMsg, nil, "")
@@ -179,7 +179,7 @@ func AuditSpriteSheetOriginality(
 		mime = "image/jpeg"
 	}
 
-	sysPrompt := `You are a strict IP & Copyright Originality Auditor for an indie pixel-art desktop creature app ("Nyxo").
+	sysPrompt := `You are a strict IP & Copyright Originality Auditor for an indie pixel-art desktop creature app ("Hexmoss").
 Inspect the provided pixel-art sprite sheet carefully and judge whether the creature looks confusingly similar to ANY well-known copyrighted character from video games, anime, cartoons, or mascot franchises (including Nintendo / monster-catching games, Digimon, Mario, Sonic, Sanrio, Disney, Kirby, Palworld, etc.).
 
 Scoring rubric for "risk_score" (integer 0 to 100):
@@ -393,8 +393,8 @@ func callGuardMultimodalJSONSingle(
 			"Authorization": "Bearer " + apiKey,
 		}
 		if prov == ProviderOpenRouter {
-			headers["HTTP-Referer"] = "https://github.com/1vk3y/nyxo"
-			headers["X-Title"] = "Nyxo Forge"
+			headers["HTTP-Referer"] = "https://github.com/1vk3y/hexmoss"
+			headers["X-Title"] = "Hexmoss Forge"
 		}
 		body, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
 		if err != nil {

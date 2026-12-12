@@ -15,10 +15,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/forge"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/forge"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 func runForgeCmd(args []string, stdout, stderr io.Writer) int {
@@ -48,23 +48,23 @@ func runForgeCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func printForgeUsage(w io.Writer) {
-	fmt.Fprintf(w, `nyxo forge — Nyxo 创意工坊 (PNG 4帧切图 · BYOK 生图直连流水线 · 创作者蛋池)
+	fmt.Fprintf(w, `hexmoss forge — Hexmoss 创意工坊 (PNG 4帧切图 · BYOK 生图直连流水线 · 创作者蛋池)
 
 Usage:
-  nyxo forge config [flags]                 查看/配置 BYOK 生图/文本插槽与创作者专属标签
-  nyxo forge --from-png <img.png> [flags]   从任意 PNG/JPEG（或横向 4 帧精灵表）转换 24x24 / 32x32 物种包
-  nyxo forge "<创意描述>" [flags]           调用自有生图 API 生成 1x4 精灵表并自动切片铸造（--mode image|text）
-  nyxo forge validate <pack.json>           运行沙箱、对比度与 Ed25519 基因签名校验
-  nyxo forge register <pack.json> [--equip] 登记物种包至个人图鉴 (~/.config/nyxo/packs)
-  nyxo forge pool-export [flags]            导出标准社区蛋池索引 (pool-index.json)
-  nyxo forge pool-sync <url-or-file>        同步社区共享蛋池物种包（自动校验 SHA-256 与沙箱）
+  hexmoss forge config [flags]                 查看/配置 BYOK 生图/文本插槽与创作者专属标签
+  hexmoss forge --from-png <img.png> [flags]   从任意 PNG/JPEG（或横向 4 帧精灵表）转换 24x24 / 32x32 物种包
+  hexmoss forge "<创意描述>" [flags]           调用自有生图 API 生成 1x4 精灵表并自动切片铸造（--mode image|text）
+  hexmoss forge validate <pack.json>           运行沙箱、对比度与 Ed25519 基因签名校验
+  hexmoss forge register <pack.json> [--equip] 登记物种包至个人图鉴 (~/.config/hexmoss/packs)
+  hexmoss forge pool-export [flags]            导出标准社区蛋池索引 (pool-index.json)
+  hexmoss forge pool-sync <url-or-file>        同步社区共享蛋池物种包（自动校验 SHA-256 与沙箱）
 
 Examples:
-  nyxo forge config --image-provider gemini --image-model gemini-nano-banana-3 --handle @1vk3y --tag CyberLab
-  nyxo forge "一只背着发光星云壳的水晶寄居蟹" --mode image --element aqua --locomotion swimmer --register --equip
-  nyxo forge --from-png crane_sheet.png --frames 4 --name cyber_crane --title "霓虹纸鹤" --element cyber --locomotion flier --size 32x32 --register --equip
-  nyxo forge validate ./cyber_crane.json
-  nyxo forge pool-export --out ./pool-index.json
+  hexmoss forge config --image-provider gemini --image-model gemini-nano-banana-3 --handle @1vk3y --tag CyberLab
+  hexmoss forge "一只背着发光星云壳的水晶寄居蟹" --mode image --element aqua --locomotion swimmer --register --equip
+  hexmoss forge --from-png crane_sheet.png --frames 4 --name cyber_crane --title "霓虹纸鹤" --element cyber --locomotion flier --size 32x32 --register --equip
+  hexmoss forge validate ./cyber_crane.json
+  hexmoss forge pool-export --out ./pool-index.json
 `)
 }
 
@@ -397,7 +397,7 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&stages, "stages", 1, "Number of evolution stages to forge with AI (1..3)")
 	fs.IntVar(&maxColors, "max-colors", 16, "Max quantized body colors for --from-png / --mode image (<= 26; saliency-preserved)")
 	fs.StringVar(&outPath, "out", "", "Output pack JSON file path (default: ./<slug>.json)")
-	fs.BoolVar(&registerFlag, "register", false, "Register forged species into personal Atlas (~/.config/nyxo/packs)")
+	fs.BoolVar(&registerFlag, "register", false, "Register forged species into personal Atlas (~/.config/hexmoss/packs)")
 	fs.BoolVar(&equipFlag, "equip", false, "Register AND immediately switch active partner to forged species")
 	fs.BoolVar(&starterFlag, "starter", false, "Mark pack with starter=true metadata")
 	fs.StringVar(&kindFlag, "kind", "species", "Pack kind: species | egg")
@@ -590,7 +590,7 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 
 func runForgeValidateCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintf(stderr, "usage: nyxo forge validate <pack.json>\n")
+		fmt.Fprintf(stderr, "usage: hexmoss forge validate <pack.json>\n")
 		return 2
 	}
 	path := args[0]
@@ -641,7 +641,7 @@ func runForgeRegisterCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintf(stderr, "usage: nyxo forge register <pack.json> [--equip]\n")
+		fmt.Fprintf(stderr, "usage: hexmoss forge register <pack.json> [--equip]\n")
 		return 2
 	}
 	th, dst, err := forge.RegisterPackFile(fs.Arg(0), packsDir)
@@ -657,7 +657,7 @@ func runForgeRegisterCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "✓ 已登记至个人图鉴：%s (%s) -> %s\n", th.DisplayName, th.Name, dst)
-	fmt.Fprintf(stdout, "  现在可运行 `nyxo preview %s` 预览，或在 Nyxo.app 菜单点击「刷新工坊图鉴」立即召唤！\n", th.Name)
+	fmt.Fprintf(stdout, "  现在可运行 `hexmoss preview %s` 预览，或在 Hexmoss.app 菜单点击「刷新工坊图鉴」立即召唤！\n", th.Name)
 	return 0
 }
 
@@ -672,8 +672,8 @@ func runForgePoolExportCmd(args []string, stdout, stderr io.Writer) int {
 	)
 	fs.StringVar(&dirPath, "dir", forge.DefaultUserPacksDir(), "Directory containing validated *.json packs")
 	fs.StringVar(&outPath, "out", "pool-index.json", "Output pool-index.json file path")
-	fs.StringVar(&poolName, "name", "nyxo-community-egg-pool", "Egg pool display name")
-	fs.StringVar(&desc, "desc", "Community forged Nyxo species pool", "Egg pool description")
+	fs.StringVar(&poolName, "name", "hexmoss-community-egg-pool", "Egg pool display name")
+	fs.StringVar(&desc, "desc", "Community forged Hexmoss species pool", "Egg pool description")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -712,7 +712,7 @@ func runForgePoolSyncCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintf(stderr, "usage: nyxo forge pool-sync <pool-index.json path or https:// URL>\n")
+		fmt.Fprintf(stderr, "usage: hexmoss forge pool-sync <pool-index.json path or https:// URL>\n")
 		return 2
 	}
 	installed, warns, err := forge.SyncPoolSource(fs.Arg(0), packsDir, nil)
@@ -737,7 +737,7 @@ func printForgedCard(stdout io.Writer, th *sprite.Theme, outPath, regPath string
 	contrast := forge.CheckContrast(th)
 	ev := visualForElement(th.Element)
 
-	fmt.Fprintln(stdout, renderBrandHeader(r, "创意工坊成片 / Nyxo Forge Output"))
+	fmt.Fprintln(stdout, renderBrandHeader(r, "创意工坊成片 / Hexmoss Forge Output"))
 	fmt.Fprintln(stdout)
 
 	// Render TrueColor sprite portrait preview on left.
@@ -778,7 +778,7 @@ func printForgedCard(stdout io.Writer, th *sprite.Theme, outPath, regPath string
 		}
 		meta = append(meta, okStyle.Render(status))
 	} else {
-		meta = append(meta, dim.Render("下一步         ")+val.Render("nyxo forge register "+outPath+" --equip"))
+		meta = append(meta, dim.Render("下一步         ")+val.Render("hexmoss forge register "+outPath+" --equip"))
 	}
 	if len(contrast.Warnings) > 0 {
 		meta = append(meta, r.NewStyle().Foreground(lipgloss.Color("#FFD166")).Render("⚠ "+strings.Join(contrast.Warnings, "; ")))

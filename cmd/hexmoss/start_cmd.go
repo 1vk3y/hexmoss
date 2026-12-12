@@ -11,9 +11,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 type startOption struct {
@@ -252,7 +252,7 @@ func runStartCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		chosen = th
 	} else if !isWriterTTY(stdout) {
-		fmt.Fprintf(stderr, "usage: nyxo start [--pick astra|pyro|sylva|egg_pulse|egg_ember|egg_shadow] [--fast]\n")
+		fmt.Fprintf(stderr, "usage: hexmoss start [--pick astra|pyro|sylva|egg_pulse|egg_ember|egg_shadow] [--fast]\n")
 		return 2
 	} else {
 		m := newStartTUIModel(reg, profileFile, configFile, fastDemo, sprite.ColorSchemeDark, stdout)
@@ -291,11 +291,11 @@ func runStartCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s 已开始温育 %s！需要真实陪伴 ≥ %d 分钟 且 AI 协作热量 ≥ %d。\n",
 			ok, chosen.DisplayName, egg.RequiredMinutes, egg.RequiredHeat)
 		fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#7D95BD")).
-			Render("  Nyxo.app 将实时展示蛋壳温育/裂纹状态；随时运行 `nyxo hatch` 查看孵化进度或破壳！"))
+			Render("  Hexmoss.app 将实时展示蛋壳温育/裂纹状态；随时运行 `hexmoss hatch` 查看孵化进度或破壳！"))
 		return 0
 	}
 
-	// Adopting a starter via `nyxo start` switches ActiveSpecies and marks AdoptedAt + Onboarded.
+	// Adopting a starter via `hexmoss start` switches ActiveSpecies and marks AdoptedAt + Onboarded.
 	_, err := growth.UpdateProfileAtomic(profileFile, func(prof *growth.Profile) (bool, error) {
 		sp := prof.EnsureSpecies(chosen.Name)
 		if sp.AdoptedAt.IsZero() {
@@ -317,7 +317,7 @@ func runStartCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ok := r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Bold(true).Render("✦")
-	fmt.Fprintf(stdout, "%s 已选择伙伴：%s [%s]！（已实时同步至 Nyxo.app）\n",
+	fmt.Fprintf(stdout, "%s 已选择伙伴：%s [%s]！（已实时同步至 Hexmoss.app）\n",
 		ok, chosen.DisplayName, sprite.ElementLabel(chosen.Element))
 	return 0
 }
@@ -449,7 +449,7 @@ func runHatchCmd(args []string, stdout, stderr io.Writer) int {
 			)
 		}
 		fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#637491")).
-			Render("\n  Tip: 运行 `nyxo start` 交互挑选，或 `nyxo hatch --adopt egg_pulse` 直接开始温育（加 `--fast` 体验 1 分钟速孵）"))
+			Render("\n  Tip: 运行 `hexmoss start` 交互挑选，或 `hexmoss hatch --adopt egg_pulse` 直接开始温育（加 `--fast` 体验 1 分钟速孵）"))
 		return 0
 	}
 
@@ -506,7 +506,7 @@ func runHatchCmd(args []string, stdout, stderr io.Writer) int {
 		),
 		"",
 		r.NewStyle().Foreground(lipgloss.Color("#7D95BD")).Render(
-			fmt.Sprintf("孵化养分倾向: %s (%d)  ·  两项均达 100%% 后运行 `nyxo hatch` 破壳！", growth.NutrientLabel(domKey), domVal),
+			fmt.Sprintf("孵化养分倾向: %s (%d)  ·  两项均达 100%% 后运行 `hexmoss hatch` 破壳！", growth.NutrientLabel(domKey), domVal),
 		),
 	}
 	rightCard := r.NewStyle().
@@ -538,7 +538,7 @@ func renderHatchCelebration(stdout io.Writer, r *lipgloss.Renderer, chosen *spri
 		r.NewStyle().Foreground(lipgloss.Color("#F0F6FF")).Bold(true).Render(chosen.DisplayName) + "  " + renderElementBadge(r, chosen.Element),
 		r.NewStyle().Foreground(lipgloss.Color("#9FB4D6")).Render(chosen.Description),
 		"",
-		r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Render(fmt.Sprintf("已登记入图鉴并设为当前伙伴（来源：%s · Lv.%d），Nyxo.app 同步登场！", eggID, sp.Level)),
+		r.NewStyle().Foreground(lipgloss.Color("#4CE0C5")).Render(fmt.Sprintf("已登记入图鉴并设为当前伙伴（来源：%s · Lv.%d），Hexmoss.app 同步登场！", eggID, sp.Level)),
 	}
 	rightCard := r.NewStyle().
 		Border(lipgloss.RoundedBorder()).

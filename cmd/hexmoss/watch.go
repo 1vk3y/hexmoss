@@ -8,9 +8,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/1vk3y/nyxo/pkg/adapter"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/adapter"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 const (

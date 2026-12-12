@@ -130,7 +130,7 @@ func TestParseSessionSnapshot(t *testing.T) {
 		"model": {"id": "gemini-4", "display_name": "Gemini 4"},
 		"vcs": {"branch": "main", "dirty": true},
 		"context_window": {"used_percentage": 42.6},
-		"workspace": {"current_dir": "/workspace/nyxo"}
+		"workspace": {"current_dir": "/workspace/hexmoss"}
 	}`)
 	nested, err := ParseSessionSnapshot(nestedPayload)
 	if err != nil {

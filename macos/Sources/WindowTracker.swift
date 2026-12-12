@@ -45,7 +45,7 @@ enum ITermBridgeStatus: Equatable {
 
 /// Runs an AppleScript inside a short-lived `/usr/bin/osascript` child process
 /// (whose own main thread executes AppleScript, avoiding Apple's main-thread-only
-/// `NSAppleScript` constraint inside Nyxo.app while keeping UI 100% non-blocking).
+/// `NSAppleScript` constraint inside Hexmoss.app while keeping UI 100% non-blocking).
 private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5) -> (stdout: String?, stderr: String, exitCode: Int32, timedOut: Bool) {
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -138,7 +138,7 @@ private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5
 /// Queries active iTerm2 windows and visible tab/pane layout off the main thread
 /// using isolated `/usr/bin/osascript` with pre-enqueue coalescing and timeout.
 private final class ITermScriptRunner: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "dev.nyxo.iterm-bridge", qos: .utility)
+    private let queue = DispatchQueue(label: "dev.hexmoss.iterm-bridge", qos: .utility)
     private let stateLock = NSLock()
     private var inFlight = false
     private var denied = false
@@ -229,7 +229,7 @@ private final class ITermScriptRunner: @unchecked Sendable {
 /// picks a clear right-margin slot—or triggers ghost-fade when full-width code
 /// fills the entire right edge.
 private final class ITermTextDodgeScanner: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "dev.nyxo.text-dodge", qos: .background)
+    private let queue = DispatchQueue(label: "dev.hexmoss.text-dodge", qos: .background)
     private let stateLock = NSLock()
     private var inFlight = false
     private var lastSlot: Int = 0

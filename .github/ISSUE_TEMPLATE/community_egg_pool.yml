@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for sharing an original creature with the Nyxo community!
-        Before submitting, please review [COMMUNITY_POOL_POLICY.md](https://github.com/1vk3y/nyxo/blob/main/COMMUNITY_POOL_POLICY.md).
+        Thank you for sharing an original creature with the Hexmoss community!
+        Before submitting, please review [COMMUNITY_POOL_POLICY.md](https://github.com/1vk3y/hexmoss/blob/main/COMMUNITY_POOL_POLICY.md).
   - type: input
     id: creature
     attributes:
@@ -25,8 +25,8 @@ body:
   - type: textarea
     id: preview
     attributes:
-      label: Preview & Pack Link / 预览截图与 JSON / .nyxodlc.zip 附件
-      description: Attach a preview image (`nyxo preview <slug>`) and link or upload your validated JSON pack.
+      label: Preview & Pack Link / 预览截图与 JSON / .hexmossdlc.zip 附件
+      description: Attach a preview image (`hexmoss preview <slug>`) and link or upload your validated JSON pack.
     validations:
       required: true
   - type: checkboxes
@@ -36,5 +36,5 @@ body:
       options:
         - label: This creature is 100% original and does NOT copy, reference, or parody any third-party trademarked/copyrighted IP (Pokémon, Digimon, Sanrio, etc.).
           required: true
-        - label: The pack passes `nyxo forge validate` with zero warnings and is licensed under CC-BY-4.0 per COMMUNITY_POOL_POLICY.md.
+        - label: The pack passes `hexmoss forge validate` with zero warnings and is licensed under CC-BY-4.0 per COMMUNITY_POOL_POLICY.md.
           required: true

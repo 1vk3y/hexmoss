@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512" role="img">
+  <title>Hexmoss · Vivarium / Avatar</title>
+  <defs>
+    <linearGradient id="surface" x1="0.3" y1="0" x2="0.72" y2="1">
+      <stop offset="0" stop-color="#152D38"/>
+      <stop offset="0.54" stop-color="#0C1929"/>
+      <stop offset="1" stop-color="#080D1D"/>
+    </linearGradient>
+    <linearGradient id="refl" x1="0" y1="0" x2="0.38" y2="0.88">
+      <stop offset="0" stop-color="#EAFDFF" stop-opacity="0.11"/>
+      <stop offset="0.22" stop-color="#EAFDFF" stop-opacity="0"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="cloud">
+      <stop offset="0" stop-color="#4356C3" stop-opacity="0.23"/>
+      <stop offset="0.51" stop-color="#4356C3" stop-opacity="0.097"/>
+      <stop offset="1" stop-color="#4356C3" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="wash">
+      <stop offset="0" stop-color="#67FFAA" stop-opacity="0.15"/>
+      <stop offset="0.51" stop-color="#67FFAA" stop-opacity="0.063"/>
+      <stop offset="1" stop-color="#67FFAA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vitreous" x1="0.8" y1="0" x2="0.2" y2="1">
+      <stop offset="0" stop-color="#33616B"/>
+      <stop offset="0.55" stop-color="#153244"/>
+      <stop offset="1" stop-color="#101C35"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1="0.25" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#CDF7FF"/>
+      <stop offset="0.38" stop-color="#7DCEDF"/>
+      <stop offset="0.76" stop-color="#56A8BD"/>
+      <stop offset="1" stop-color="#6372D6"/>
+    </linearGradient>
+    <linearGradient id="reef" x1="0" y1="0" x2="0.75" y2="1">
+      <stop offset="0" stop-color="#119D94"/>
+      <stop offset="1" stop-color="#193459"/>
+    </linearGradient>
+    <linearGradient id="cliff" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6154D1"/>
+      <stop offset="0.58" stop-color="#494795"/>
+      <stop offset="1" stop-color="#2C2868"/>
+    </linearGradient>
+    <linearGradient id="mist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4CA8A3" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#4E6F9F" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="sprout">
+      <stop offset="0" stop-color="#A9FD50" stop-opacity="0.23"/>
+      <stop offset="0.51" stop-color="#A9FD50" stop-opacity="0.097"/>
+      <stop offset="1" stop-color="#A9FD50" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pearl">
+      <stop offset="0" stop-color="#98FFED" stop-opacity="0.3"/>
+      <stop offset="0.51" stop-color="#98FFED" stop-opacity="0.126"/>
+      <stop offset="1" stop-color="#98FFED" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="terrarium">
+      <path d="M16 2.85L27.45 9.44V22.58L16 29.17L4.55 22.58V9.44Z" fill="white"/>
+    </clipPath>
+  </defs>
+  <rect x="0" y="0" width="32" height="32" fill="url(#surface)"/>
+  <rect x="0" y="0" width="32" height="32" fill="url(#refl)"/>
+  <ellipse cx="16" cy="18" rx="15" ry="15" fill="url(#cloud)"/>
+  <ellipse cx="21.5" cy="10" rx="10" ry="10" fill="url(#wash)"/>
+  <g transform="translate(0.8 0.8) scale(0.95)">
+    <g id="vivarium">
+      <path d="M16 2.85L27.45 9.44V22.58L16 29.17L4.55 22.58V9.44Z" fill="url(#vitreous)"/>
+      <g clip-path="url(#terrarium)">
+        <path d="M16 2.85V16L4.55 22.58V9.44Z" fill="url(#mist)"/>
+        <g opacity="0.09">
+          <path d="M4 9L16 2V6L4 13Z" fill="#B2FFEF"/>
+        </g>
+        <g opacity="0.11">
+          <path d="M27 10L17 16L27 12Z" fill="#A4DFC3"/>
+        </g>
+        <ellipse cx="17" cy="12" rx="10" ry="10" fill="url(#sprout)"/>
+        <ellipse cx="8" cy="18" rx="7" ry="7" fill="url(#pearl)"/>
+        <path d="M3 15L16 21V30L3 23Z" fill="url(#reef)"/>
+        <path d="M16 21L28 15V23L16 30Z" fill="url(#cliff)"/>
+        <g shape-rendering="crispEdges">
+          <path d="M19 7H20V8H19ZM13 8H14V9H13ZM9 10H10V11H9ZM12 21H13V22H12ZM11 22H12V23H11Z" fill="#F4FFCD"/>
+          <path d="M20 7H22V8H20ZM17 8H20V9H17ZM16 9H17V10H16ZM10 10H12V12H10ZM23 11H24V12H23ZM6 14H7V15H6ZM22 14H26V15H22ZM7 15H9V16H7ZM16 15H17V16H16ZM21 15H22V16H21ZM24 15H26V16H24ZM4 16H5V17H4ZM10 16H12V17H10ZM19 16H20V17H19ZM26 16H28V17H26ZM9 17H10V19H9ZM25 17H27V18H25ZM10 18H11V19H10ZM13 18H14V19H13ZM19 18H20V19H19ZM14 19H15V20H14ZM13 22H14V23H13Z" fill="#E6FF97"/>
+          <path d="M20 8H22V9H20ZM17 9H20V10H17ZM16 10H18V11H16ZM9 11H10V12H9ZM12 11H14V13H12ZM15 11H16V14H15ZM11 12H12V13H11ZM14 12H15V14H14ZM16 12H17V13H16ZM22 13H24V14H22ZM7 14H8V15H7ZM16 14H17V15H16ZM21 14H22V15H21ZM5 15H7V16H5ZM19 15H21V16H19ZM22 15H24V17H22ZM26 15H27V16H26ZM5 16H6V18H5ZM7 16H10V17H7ZM16 16H17V18H16ZM18 16H19V18H18ZM20 16H22V18H20ZM24 16H26V17H24ZM28 16H29V17H28ZM7 17H9V18H7ZM10 17H13V18H10ZM17 17H18V20H17ZM23 17H25V19H23ZM11 18H13V19H11ZM20 18H21V19H20ZM22 18H23V19H22ZM25 18H26V19H25ZM13 19H14V20H13ZM21 19H22V20H21Z" fill="#A9F64F"/>
+          <path d="M20 9H21V10H20ZM18 10H19V11H18ZM16 11H17V12H16ZM10 12H11V13H10ZM11 13H14V14H11ZM16 13H17V14H16ZM15 14H16V15H15ZM9 15H10V16H9ZM6 16H7V19H6ZM15 16H16V17H15ZM4 17H5V18H4ZM13 17H15V18H13ZM19 17H20V18H19ZM22 17H23V18H22ZM27 17H29V18H27ZM8 18H9V19H8ZM14 18H15V19H14ZM16 18H17V21H16ZM18 18H19V21H18ZM21 18H22V19H21ZM26 18H28V19H26ZM9 19H10V20H9ZM11 19H13V20H11ZM15 19H16V21H15ZM19 19H21V20H19ZM24 19H25V20H24ZM17 20H18V21H17ZM19 20H20V21H19ZM12 22H13V24H12Z" fill="#65FAAB"/>
+          <path d="M14 14H15V15H14ZM15 15H16V16H15ZM7 18H8V19H7ZM8 19H9V20H8ZM10 19H11V21H10ZM22 19H24V20H22ZM14 20H15V22H14ZM20 20H23V21H20ZM17 21H19V22H17ZM21 21H22V22H21Z" fill="#31DFB7"/>
+          <path d="M15 17H16V19H15ZM4 18H6V19H4ZM6 19H8V20H6ZM7 20H8V22H7ZM11 20H13V21H11ZM24 20H25V21H24ZM11 21H12V22H11ZM19 21H20V22H19ZM14 22H15V23H14ZM17 22H19V23H17ZM20 25H21V26H20ZM17 26H18V27H17Z" fill="#119D94"/>
+          <path d="M5 19H6V20H5ZM6 20H7V21H6ZM13 20H14V22H13ZM15 21H16V22H15ZM8 22H9V23H8ZM13 23H14V25H13ZM15 23H16V24H15Z" fill="#193459"/>
+          <path d="M8 20H9V22H8ZM9 21H10V23H9ZM10 22H11V24H10ZM25 22H26V23H25ZM11 23H12V24H11ZM24 23H25V24H24ZM14 24H16V25H14ZM21 24H22V25H21ZM13 25H14V26H13Z" fill="#066B74"/>
+          <path d="M9 20H10V21H9ZM15 22H16V23H15ZM14 23H15V24H14ZM12 24H13V25H12ZM14 25H16V26H14ZM15 26H16V27H15Z" fill="#11475B"/>
+          <path d="M23 20H24V21H23ZM27 20H29V21H27ZM22 21H23V22H22ZM25 21H26V22H25ZM23 22H24V23H23ZM21 23H23V24H21ZM17 25H19V26H17Z" fill="#AC97FF"/>
+          <path d="M20 21H21V22H20ZM17 23H19V25H17Z" fill="#252960"/>
+          <path d="M23 21H24V22H23ZM21 22H22V23H21ZM19 24H20V26H19Z" fill="#4B4594"/>
+          <path d="M19 22H21V23H19Z" fill="#8B72ED"/>
+          <path d="M22 22H23V23H22Z" fill="#FAE3FF"/>
+          <path d="M23 23H24V24H23ZM20 24H21V25H20Z" fill="#443790"/>
+        </g>
+      </g>
+      <path d="M16 2.85L27.45 9.44V22.58L16 29.17L4.55 22.58V9.44Z" fill="none" stroke="url(#bezel)" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M5 12V9.7L9 7.4M23 7.37L27.01 9.7V12" fill="none" stroke="#C5F8F2" stroke-width="0.24" stroke-linecap="round" stroke-linejoin="round"/>
+      <g transform="translate(6.25 12.38) scale(1.38)">
+        <path d="M0 -1C.13 -.33 .28 -.15 1 0C.28 .15 .13 .33 0 1C-.13 .33 -.28 .15 -1 0C-.28 -.15 -.13 -.33 0 -1Z" fill="#F8FFDF"/>
+      </g>
+    </g>
+  </g>
+</svg>

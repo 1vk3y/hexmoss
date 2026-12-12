@@ -38,5 +38,5 @@ jobs:
       - name: Run race detector
         run: go test -race ./...
 
-      - name: Build native Swift Nyxo.app & bundled CLI
+      - name: Build native Swift Hexmoss.app & bundled CLI
         run: ./macos/build.sh

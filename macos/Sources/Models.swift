@@ -1436,16 +1436,16 @@ enum ThemeStore {
 
     static func defaultDLCDirectory() -> URL {
         let env = ProcessInfo.processInfo.environment
-        if let explicit = env["NYXO_DLC_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+        if let explicit = env["HEXMOSS_DLC_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return URL(fileURLWithPath: explicit, isDirectory: true)
         }
         if let xdg = env["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
             return URL(fileURLWithPath: xdg, isDirectory: true)
-                .appendingPathComponent("nyxo", isDirectory: true)
+                .appendingPathComponent("hexmoss", isDirectory: true)
                 .appendingPathComponent("dlc", isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/nyxo/dlc", isDirectory: true)
+            .appendingPathComponent(".config/hexmoss/dlc", isDirectory: true)
     }
 
     static func loadBuiltinOnly() -> [CompiledTheme] {
@@ -1484,7 +1484,7 @@ enum ThemeStore {
             register(compiled)
         }
 
-        // 2. Discover enabled DLC expansion packs from ~/.config/nyxo/dlc/<id>/dlc-manifest.json
+        // 2. Discover enabled DLC expansion packs from ~/.config/hexmoss/dlc/<id>/dlc-manifest.json
         let disabledSet = Set(disabledDLCs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let dlcRoot = defaultDLCDirectory()
         if let subdirs = try? FileManager.default.contentsOfDirectory(
@@ -1541,8 +1541,8 @@ enum ThemeStore {
         // 3. Discover dynamic local Workshop / Forged JSON species packs
         let home = FileManager.default.homeDirectoryForCurrentUser
         let customDirs = [
-            home.appendingPathComponent(".cache/nyxo/packs", isDirectory: true),
-            home.appendingPathComponent(".config/nyxo/packs", isDirectory: true),
+            home.appendingPathComponent(".cache/hexmoss/packs", isDirectory: true),
+            home.appendingPathComponent(".config/hexmoss/packs", isDirectory: true),
             home.appendingPathComponent(".config/agy/buddies", isDirectory: true),
             home.appendingPathComponent(".gemini/antigravity-cli/buddies", isDirectory: true),
         ]
@@ -1640,7 +1640,7 @@ extension CGColor {
 }
 
 extension JSONDecoder {
-    static func nyxoEventDecoder() -> JSONDecoder {
+    static func hexmossEventDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         let isoFrac = ISO8601DateFormatter()
         isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

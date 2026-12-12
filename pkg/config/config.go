@@ -12,12 +12,12 @@ import (
 
 const (
 	ConfigVersion  = 1
-	EnvConfigPath  = "NYXO_CONFIG"
+	EnvConfigPath  = "HEXMOSS_CONFIG"
 	MaxConfigBytes = 32 * 1024
 )
 
 // Config defines the unified behavior switches shared bidirectionally between
-// the `nyxo` CLI and `Nyxo.app` (macOS overlay). Every switch has a sane default.
+// the `hexmoss` CLI and `Hexmoss.app` (macOS overlay). Every switch has a sane default.
 type Config struct {
 	Version           int      `json:"version"`
 	ActiveSpecies     string   `json:"active_species"`
@@ -41,7 +41,7 @@ type Config struct {
 	FloatingY         *float64 `json:"floating_y,omitempty"`
 }
 
-// KeySpec documents one user-configurable key for `nyxo config list`.
+// KeySpec documents one user-configurable key for `hexmoss config list`.
 type KeySpec struct {
 	Key         string
 	Default     string
@@ -49,7 +49,7 @@ type KeySpec struct {
 	Description string
 }
 
-// DefaultConfig returns Nyxo's recommended default configuration.
+// DefaultConfig returns Hexmoss's recommended default configuration.
 func DefaultConfig() Config {
 	return Config{
 		Version:           ConfigVersion,
@@ -94,18 +94,18 @@ func AllKeySpecs() []KeySpec {
 	}
 }
 
-// DefaultConfigPath resolves ~/.config/nyxo/config.json (respecting NYXO_CONFIG & XDG_CONFIG_HOME).
+// DefaultConfigPath resolves ~/.config/hexmoss/config.json (respecting HEXMOSS_CONFIG & XDG_CONFIG_HOME).
 func DefaultConfigPath() string {
 	if env := strings.TrimSpace(os.Getenv(EnvConfigPath)); env != "" {
 		return env
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "nyxo", "config.json")
+		return filepath.Join(xdg, "hexmoss", "config.json")
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".config", "nyxo", "config.json")
+		return filepath.Join(home, ".config", "hexmoss", "config.json")
 	}
-	return filepath.Join(os.TempDir(), "nyxo-config.json")
+	return filepath.Join(os.TempDir(), "hexmoss-config.json")
 }
 
 // Load reads Config from path on top of DefaultConfig() so omitted fields keep
@@ -364,12 +364,12 @@ func (c *Config) Set(key, rawValue string) error {
 		}
 		c.AnchorInsetBottom = n
 	default:
-		return fmt.Errorf("unknown config key %q (run `nyxo config list` to view all keys)", key)
+		return fmt.Errorf("unknown config key %q (run `hexmoss config list` to view all keys)", key)
 	}
 	return nil
 }
 
-// SaveAtomic writes cfg atomically with 0600 permissions so Nyxo.app hot-reloads cleanly.
+// SaveAtomic writes cfg atomically with 0600 permissions so Hexmoss.app hot-reloads cleanly.
 func SaveAtomic(path string, cfg Config) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("config path is empty")

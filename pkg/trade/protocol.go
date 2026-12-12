@@ -19,17 +19,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/adapter"
-	"github.com/1vk3y/nyxo/pkg/forge"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/adapter"
+	"github.com/1vk3y/hexmoss/pkg/forge"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 const (
 	ProtocolVersion           = 1
-	PrefixOffer               = "NXO1."
-	PrefixAccept              = "NXA1."
-	PrefixFinalize            = "NXF1."
+	PrefixOffer               = "HMO1."
+	PrefixAccept              = "HMA1."
+	PrefixFinalize            = "HMF1."
 	MaxCodePayloadBytes       = 384 * 1024
 	TradeSessionTTL           = 7 * 24 * time.Hour
 	TradeLinkBonusXP          = 120
@@ -37,14 +37,14 @@ const (
 	CrossElementBonusPermille = 80  // +8.0% (20.0% total) when trading across different elements
 )
 
-// DefaultTradesDir returns ~/.cache/nyxo/trades where pending Commit-Reveal
+// DefaultTradesDir returns ~/.cache/hexmoss/trades where pending Commit-Reveal
 // trade sessions are stored atomically with 0600 permissions.
 func DefaultTradesDir() string {
 	return filepath.Join(filepath.Dir(adapter.DefaultStatePath()), "trades")
 }
 
 // CreatureSnapshot is the cryptographically signed payload representing one
-// creature specimen transferred across an end-to-end Nyxo trade.
+// creature specimen transferred across an end-to-end Hexmoss trade.
 type CreatureSnapshot struct {
 	Species         string           `json:"species"`
 	DisplayName     string           `json:"display_name,omitempty"`
@@ -170,7 +170,7 @@ type TradeResult struct {
 
 // ComputeCommit returns the SHA-256 hex commitment for a trade nonce.
 func ComputeCommit(nonce string) string {
-	sum := sha256.Sum256([]byte("nyxo-commit-v1:" + strings.TrimSpace(nonce)))
+	sum := sha256.Sum256([]byte("hexmoss-commit-v1:" + strings.TrimSpace(nonce)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -178,7 +178,7 @@ func ComputeCommit(nonce string) string {
 // into an unmanipulable 256-bit trade seed.
 func DeriveTradeSeed(tradeID, nonceA, nonceB, genomeA, genomeB string) [32]byte {
 	payload := strings.Join([]string{
-		"nyxo-trade-seed-v1",
+		"hexmoss-trade-seed-v1",
 		strings.TrimSpace(tradeID),
 		strings.TrimSpace(nonceA),
 		strings.TrimSpace(nonceB),
@@ -332,7 +332,7 @@ func BuildCreatureSnapshot(prof *growth.Profile, species string, theme *sprite.T
 }
 
 // CreateOffer executes Step 1 (Alice): generates nonce_a, commits SHA256(nonce_a),
-// persists local trade session, and returns a signed NXO1.<payload> offer code.
+// persists local trade session, and returns a signed HMO1.<payload> offer code.
 func CreateOffer(prof *growth.Profile, species string, theme *sprite.Theme, id *forge.CreatorIdentity, handle, tradesDir string, now time.Time) (string, *TradeSession, error) {
 	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize {
 		return "", nil, fmt.Errorf("missing Ed25519 identity")
@@ -404,9 +404,9 @@ func CreateOffer(prof *growth.Profile, species string, theme *sprite.Theme, id *
 	return code, sess, nil
 }
 
-// AcceptOffer executes Step 2 (Bob): verifies Alice's NXO1 offer signature &
+// AcceptOffer executes Step 2 (Bob): verifies Alice's HMO1 offer signature &
 // embedded custom pack sandbox rules, generates nonce_b, persists Bob's session,
-// and returns Bob's signed NXA1.<payload> accept code.
+// and returns Bob's signed HMA1.<payload> accept code.
 func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, offerTheme *sprite.Theme, id *forge.CreatorIdentity, handle, tradesDir string, now time.Time) (string, *OfferEnvelope, *TradeSession, error) {
 	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize {
 		return "", nil, nil, fmt.Errorf("missing Ed25519 identity")
@@ -442,7 +442,7 @@ func AcceptOffer(offerCode string, prof *growth.Profile, offerSpecies string, of
 		if existing.Role == "responder" && (existing.Status == "accepted" || existing.Status == "settling") &&
 			subtle.ConstantTimeCompare([]byte(existing.OfferDigest), []byte(offerDigest)) == 1 &&
 			existing.AcceptCode != "" {
-			// Idempotent repeat accept for the exact same offer returns the already-bound NXA1 code.
+			// Idempotent repeat accept for the exact same offer returns the already-bound HMA1 code.
 			return existing.AcceptCode, &offer, existing, nil
 		}
 		return "", nil, nil, fmt.Errorf("trade %s already exists with a different offer or role (refusing to overwrite)", offer.TradeID)
@@ -568,7 +568,7 @@ func CompleteTradeToProfile(acceptCode, profilePath string, reg *sprite.Registry
 	}
 	if sess.Status == "completed" {
 		// Idempotent confirmation resend: if the exact same verified accept envelope
-		// is presented again (e.g. responder lost NXF1 on disconnect), return the
+		// is presented again (e.g. responder lost HMF1 on disconnect), return the
 		// cached FinalCode WITHOUT touching profile.json. Any different accept is blocked!
 		if subtle.ConstantTimeCompare([]byte(sess.AcceptDigest), []byte(acceptDigest)) == 1 && sess.FinalCode != "" {
 			prof, lerr := growth.LoadProfile(profilePath)
@@ -618,6 +618,7 @@ func CompleteTradeToProfile(acceptCode, profilePath string, reg *sprite.Registry
 		sess.Status = "settling"
 		sess.NonceB = accept.NonceB
 		sess.AcceptDigest = acceptDigest
+		sess.AcceptCode = strings.TrimSpace(acceptCode)
 		sess.FinalCode = finCode
 		sess.PeerHandle = accept.FromHandle
 		sess.PeerPubKey = accept.FromPubKey
@@ -774,6 +775,7 @@ func completeTradeInternal(acceptCode string, prof *growth.Profile, reg *sprite.
 	}
 	sess.NonceB = accept.NonceB
 	sess.AcceptDigest = acceptDigest
+	sess.AcceptCode = strings.TrimSpace(acceptCode)
 	sess.FinalCode = finCode
 	sess.SettledResult = res
 	sess.PeerHandle = accept.FromHandle
@@ -1018,7 +1020,7 @@ func MarkTradeDelivered(tradesDir, tradeID string) error {
 	return saveTradeSession(tradesDir, sess)
 }
 
-// GetFinalizeCode retrieves the persisted NXF1 finalize code and session metadata
+// GetFinalizeCode retrieves the persisted HMF1 finalize code and session metadata
 // for an initiator trade by tradeID without mutating profile or session state,
 // allowing safe recovery if a peer missed the confirmation code over LAN/chat.
 // Only sessions whose local profile settlement reached "completed" may export
@@ -1041,10 +1043,10 @@ func GetFinalizeCode(tradesDir, tradeID string) (string, *TradeSession, error) {
 		return "", nil, fmt.Errorf("no local trade session found for %q: %w", id, err)
 	}
 	if sess.Role != "initiator" {
-		return "", nil, fmt.Errorf("trade %q belongs to role %q (only the initiator holds an NXF1 finalize code)", id, sess.Role)
+		return "", nil, fmt.Errorf("trade %q belongs to role %q (only the initiator holds an HMF1 finalize code)", id, sess.Role)
 	}
 	if sess.Status != "completed" {
-		return "", nil, fmt.Errorf("trade %q has not completed local settlement yet (status=%s); finish local settlement with `nyxo trade complete <NXA1_CODE>` before exporting or resuming", id, sess.Status)
+		return "", nil, fmt.Errorf("trade %q has not completed local settlement yet (status=%s); finish local settlement with `hexmoss trade complete --resume %s` (or `hexmoss trade complete <HMA1_CODE>`) before exporting", id, sess.Status, id)
 	}
 	if strings.TrimSpace(sess.FinalCode) == "" || sess.SettledResult == nil {
 		return "", nil, fmt.Errorf("trade %q is missing finalized settlement metadata (status=%s)", id, sess.Status)
@@ -1052,8 +1054,72 @@ func GetFinalizeCode(tradesDir, tradeID string) (string, *TradeSession, error) {
 	return sess.FinalCode, sess, nil
 }
 
+// ResumeSettlingTradeToProfile finishes an interrupted initiator trade whose
+// local profile write failed while in "settling" status, using the verified
+// AcceptCode persisted when entering "settling". If the trade is already
+// "completed", it returns the original FinalCode and SettledResult idempotently
+// without mutating the profile.
+func ResumeSettlingTradeToProfile(tradeID, profilePath string, reg *sprite.Registry, packsDir string, id *forge.CreatorIdentity, tradesDir string, now time.Time) (string, *TradeResult, *growth.Profile, error) {
+	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize {
+		return "", nil, nil, fmt.Errorf("missing Ed25519 identity")
+	}
+	if strings.TrimSpace(profilePath) == "" {
+		return "", nil, nil, fmt.Errorf("profile path is required")
+	}
+	if strings.TrimSpace(tradesDir) == "" {
+		tradesDir = DefaultTradesDir()
+	}
+	tid := strings.TrimSpace(tradeID)
+	if tid == "" {
+		return "", nil, nil, fmt.Errorf("trade_id is required")
+	}
+
+	unlock, err := acquireTradeLock(tradesDir, tid)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	sess, err := loadTradeSession(tradesDir, tid)
+	if err != nil {
+		unlock()
+		return "", nil, nil, fmt.Errorf("no local trade session found for %q: %w", tid, err)
+	}
+	if sess.Role != "initiator" {
+		unlock()
+		return "", nil, nil, fmt.Errorf("trade %q belongs to role %q, expected initiator", tid, sess.Role)
+	}
+	if subtle.ConstantTimeCompare([]byte(sess.MyPubKey), []byte(id.PubKeyB64)) != 1 {
+		unlock()
+		return "", nil, nil, fmt.Errorf("local creator identity public key does not match trade %q initiator key", tid)
+	}
+	if sess.Status == "completed" {
+		if strings.TrimSpace(sess.FinalCode) == "" || sess.SettledResult == nil {
+			unlock()
+			return "", nil, nil, fmt.Errorf("trade %q is missing finalized settlement metadata", tid)
+		}
+		finCode := sess.FinalCode
+		cp := *sess.SettledResult
+		unlock()
+		prof, perr := growth.LoadProfile(profilePath)
+		if perr != nil {
+			return "", nil, nil, perr
+		}
+		return finCode, &cp, prof, nil
+	}
+	if sess.Status != "settling" {
+		status := sess.Status
+		unlock()
+		return "", nil, nil, fmt.Errorf("trade %q is in status %q (only settling or completed trades can be resumed by ID)", tid, status)
+	}
+	savedAccept := strings.TrimSpace(sess.AcceptCode)
+	unlock()
+	if savedAccept == "" {
+		return "", nil, nil, fmt.Errorf("trade %q is in settling status without a saved accept code; re-run `hexmoss trade complete <HMA1_CODE>` with the peer's original accept code", tid)
+	}
+	return CompleteTradeToProfile(savedAccept, profilePath, reg, packsDir, id, tradesDir, now)
+}
+
 // LookupCompletedResponderOffer checks whether this responder identity already
-// completed the exact verified NXO1 offer locally. Used exclusively by LAN
+// completed the exact verified HMO1 offer locally. Used exclusively by LAN
 // recovery so a peer whose final POST /v1/ack was lost can idempotently re-ACK
 // a resumed host room without mutating profile.json or relaxing offline replay checks.
 func LookupCompletedResponderOffer(offerCode, myPubKeyB64, tradesDir string, now time.Time) (acceptCode string, finalCode string, res *TradeResult, ok bool, err error) {
@@ -1096,7 +1162,7 @@ func LookupCompletedResponderOffer(offerCode, myPubKeyB64, tradesDir string, now
 	return "", "", nil, false, nil
 }
 
-// InspectCode decodes and verifies any NXO1 / NXA1 / NXF1 trade code without
+// InspectCode decodes and verifies any HMO1 / HMA1 / HMF1 trade code without
 // mutating local state, returning its kind ("offer"|"accept"|"finalize") and a
 // concise human-readable summary.
 func InspectCode(code string, now time.Time) (kind string, summary string, err error) {
@@ -1141,7 +1207,7 @@ func InspectCode(code string, now time.Time) (kind string, summary string, err e
 }
 
 // RunDemoTrade executes a genuine cryptographic Commit-Reveal handshake against
-// an ephemeral virtual lab trainer (@nyxo-lab) so solo trainers can test the
+// an ephemeral virtual lab trainer (@hexmoss-lab) so solo trainers can test the
 // full protocol, Chroma hue shift, and Cyber-Orb animation safely.
 func RunDemoTrade(prof *growth.Profile, reg *sprite.Registry, mySpecies, peerSpecies string, forceChroma bool, id *forge.CreatorIdentity, handle string, applyToProfile bool, packsDir, tradesDir string, now time.Time) (*TradeResult, error) {
 	if now.IsZero() {
@@ -1176,7 +1242,7 @@ func RunDemoTrade(prof *growth.Profile, reg *sprite.Registry, mySpecies, peerSpe
 	}
 
 	// Create ephemeral peer identity + temp trade dir so demo never pollutes pending sessions.
-	tmpDir, err := os.MkdirTemp("", "nyxo-trade-demo-*")
+	tmpDir, err := os.MkdirTemp("", "hexmoss-trade-demo-*")
 	if err != nil {
 		return nil, err
 	}
@@ -1209,7 +1275,7 @@ func RunDemoTrade(prof *growth.Profile, reg *sprite.Registry, mySpecies, peerSpe
 	if err != nil {
 		return nil, err
 	}
-	acceptCode, _, _, err := AcceptOffer(offerCode, peerProf, peerTheme.Name, peerTheme, peerID, "@nyxo-lab", bobTrades, now)
+	acceptCode, _, _, err := AcceptOffer(offerCode, peerProf, peerTheme.Name, peerTheme, peerID, "@hexmoss-lab", bobTrades, now)
 	if err != nil {
 		return nil, err
 	}

@@ -10,13 +10,13 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/1vk3y/nyxo/pkg/adapter"
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/adapter"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
-func TestNyxoCLICommandsEndToEnd(t *testing.T) {
+func TestHexmossCLICommandsEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	stateFile := filepath.Join(dir, "state.json")
 	profileFile := filepath.Join(dir, "profile.json")
@@ -47,8 +47,8 @@ func TestNyxoCLICommandsEndToEnd(t *testing.T) {
 	}
 	out.Reset()
 	if code := run([]string{"emit", "--from", "agy", "--passthrough-title", "--state-file", stateFile},
-		strings.NewReader(`{"conversation_id":"c1","agent_state":"working","subagents":[{"status":"running"}],"model":{"display_name":"Gemini 4"},"workspace":{"current_dir":"/workspace/nyxo"},"vcs":{"branch":"main"}}`),
-		&out, &errBuf); code != 0 || !strings.Contains(out.String(), "⚡ agy · nyxo") {
+		strings.NewReader(`{"conversation_id":"c1","agent_state":"working","subagents":[{"status":"running"}],"model":{"display_name":"Gemini 4"},"workspace":{"current_dir":"/workspace/hexmoss"},"vcs":{"branch":"main"}}`),
+		&out, &errBuf); code != 0 || !strings.Contains(out.String(), "⚡ agy · hexmoss") {
 		t.Fatalf("emit agy failed (code=%d): out=%q err=%q", code, out.String(), errBuf.String())
 	}
 	out.Reset()
@@ -92,7 +92,7 @@ func TestNyxoCLICommandsEndToEnd(t *testing.T) {
 		t.Fatalf("preview stage 2 failed: %s %s", out.String(), errBuf.String())
 	}
 	out.Reset()
-	if code := run([]string{"init", "all", "--state-file", stateFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "nyxo emit --from opencode") {
+	if code := run([]string{"init", "all", "--state-file", stateFile}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "hexmoss emit --from opencode") {
 		t.Fatalf("init all failed: %s", out.String())
 	}
 	out.Reset()
@@ -100,7 +100,7 @@ func TestNyxoCLICommandsEndToEnd(t *testing.T) {
 		t.Fatalf("tmux dry-run failed: %s", out.String())
 	}
 	out.Reset()
-	if code := run([]string{"version"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "nyxo "+Version) {
+	if code := run([]string{"version"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "hexmoss "+Version) {
 		t.Fatalf("version failed: %s", out.String())
 	}
 }
@@ -282,7 +282,7 @@ func TestForgeConfigAndEvolveCLI(t *testing.T) {
 func TestTradeCLIDemoAndThreeStepSignedFlow(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("NO_COLOR", "1")
-	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "alice-cfg", "forge.json"))
+	t.Setenv("HEXMOSS_FORGE_CONFIG", filepath.Join(dir, "alice-cfg", "forge.json"))
 
 	profA := filepath.Join(dir, "alice-profile.json")
 	profB := filepath.Join(dir, "bob-profile.json")
@@ -308,17 +308,17 @@ func TestTradeCLIDemoAndThreeStepSignedFlow(t *testing.T) {
 	}
 	var offerCode string
 	for _, line := range strings.Split(out.String(), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "NXO1.") {
+		if strings.HasPrefix(strings.TrimSpace(line), "HMO1.") {
 			offerCode = strings.TrimSpace(line)
 			break
 		}
 	}
 	if offerCode == "" {
-		t.Fatalf("missing NXO1 code in output: %q", out.String())
+		t.Fatalf("missing HMO1 code in output: %q", out.String())
 	}
 
 	// Switch identity to Bob
-	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "bob-cfg", "forge.json"))
+	t.Setenv("HEXMOSS_FORGE_CONFIG", filepath.Join(dir, "bob-cfg", "forge.json"))
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"trade", "accept", offerCode, "--species", "pyro", "--handle", "@bob", "--profile-file", profB, "--trades-dir", tradesB}, nil, &out, &errBuf); code != 0 {
@@ -326,17 +326,17 @@ func TestTradeCLIDemoAndThreeStepSignedFlow(t *testing.T) {
 	}
 	var acceptCode string
 	for _, line := range strings.Split(out.String(), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "NXA1.") {
+		if strings.HasPrefix(strings.TrimSpace(line), "HMA1.") {
 			acceptCode = strings.TrimSpace(line)
 			break
 		}
 	}
 	if acceptCode == "" {
-		t.Fatalf("missing NXA1 code in output: %q", out.String())
+		t.Fatalf("missing HMA1 code in output: %q", out.String())
 	}
 
 	// Back to Alice: complete
-	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "alice-cfg", "forge.json"))
+	t.Setenv("HEXMOSS_FORGE_CONFIG", filepath.Join(dir, "alice-cfg", "forge.json"))
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"trade", "complete", acceptCode, "--profile-file", profA, "--trades-dir", tradesA, "--packs-dir", packsA}, nil, &out, &errBuf); code != 0 {
@@ -344,17 +344,17 @@ func TestTradeCLIDemoAndThreeStepSignedFlow(t *testing.T) {
 	}
 	var finCode string
 	for _, line := range strings.Split(out.String(), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "NXF1.") {
+		if strings.HasPrefix(strings.TrimSpace(line), "HMF1.") {
 			finCode = strings.TrimSpace(line)
 			break
 		}
 	}
 	if finCode == "" {
-		t.Fatalf("missing NXF1 code in output: %q", out.String())
+		t.Fatalf("missing HMF1 code in output: %q", out.String())
 	}
 
 	// Back to Bob: finish
-	t.Setenv("NYXO_FORGE_CONFIG", filepath.Join(dir, "bob-cfg", "forge.json"))
+	t.Setenv("HEXMOSS_FORGE_CONFIG", filepath.Join(dir, "bob-cfg", "forge.json"))
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"trade", "finish", finCode, "--profile-file", profB, "--trades-dir", tradesB, "--packs-dir", packsB}, nil, &out, &errBuf); code != 0 {
@@ -373,8 +373,8 @@ func TestDLCCLIEndToEnd(t *testing.T) {
 	cfgFile := filepath.Join(dir, "config.json")
 	profFile := filepath.Join(dir, "profile.json")
 	t.Setenv(sprite.EnvDLCDir, dlcDir)
-	t.Setenv("NYXO_CONFIG", cfgFile)
-	t.Setenv("NYXO_PROFILE", profFile)
+	t.Setenv("HEXMOSS_CONFIG", cfgFile)
+	t.Setenv("HEXMOSS_PROFILE", profFile)
 
 	// Build a minimal valid source DLC folder
 	srcDLC := filepath.Join(dir, "src_insect")
@@ -425,7 +425,7 @@ func TestDLCCLIEndToEnd(t *testing.T) {
 	}
 
 	var out, errBuf bytes.Buffer
-	zipPath := filepath.Join(dir, "test_micro.nyxodlc.zip")
+	zipPath := filepath.Join(dir, "test_micro.hexmossdlc.zip")
 
 	// 1. Pack
 	if code := run([]string{"dlc", "pack", srcDLC, "--out", zipPath}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "test_micro") {
@@ -553,7 +553,7 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 		t.Fatalf("expected image provider switch to clear old image_base_url, got:\n%s", out.String())
 	}
 
-	// `nyxo start --pick pyro` must NOT clobber an unreadable/corrupt existing profile.json!
+	// `hexmoss start --pick pyro` must NOT clobber an unreadable/corrupt existing profile.json!
 	corruptProf := filepath.Join(tmp, "corrupt-profile.json")
 	origBytes := []byte("{corrupt-profile-sentinel")
 	if err := os.WriteFile(corruptProf, origBytes, 0600); err != nil {
@@ -562,10 +562,10 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"start", "--pick", "pyro", "--profile-file", corruptProf, "--config-file", filepath.Join(tmp, "cfg.json")}, nil, &out, &errBuf); code == 0 {
-		t.Fatalf("expected `nyxo start` to fail on corrupt existing profile")
+		t.Fatalf("expected `hexmoss start` to fail on corrupt existing profile")
 	}
 	if got, _ := os.ReadFile(corruptProf); string(got) != string(origBytes) {
-		t.Fatalf("corrupt profile was overwritten by `nyxo start`: %q", string(got))
+		t.Fatalf("corrupt profile was overwritten by `hexmoss start`: %q", string(got))
 	}
 
 	// Custom gateway with official OPENAI_API_KEY in env MUST NOT report ready or pick up OPENAI_API_KEY!
@@ -580,7 +580,7 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 		t.Fatalf("custom gateway picked up official provider env var!\n%s", out.String())
 	}
 
-	// `nyxo trade offer astra` (stray positional arg) MUST be rejected with helpful hint!
+	// `hexmoss trade offer astra` (stray positional arg) MUST be rejected with helpful hint!
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"trade", "offer", "astra", "--profile-file", filepath.Join(tmp, "p.json"), "--trades-dir", filepath.Join(tmp, "tr")}, nil, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "--species astra") {

@@ -1,9 +1,9 @@
 # Third-Party Notices & Open-Source Licenses
 
-This file contains verbatim copyright notices, license conditions, and disclaimers for third-party open-source components statically linked into `nyxo` binary distributions (both the standalone CLI tarball and `Nyxo.app`).
+This file contains verbatim copyright notices, license conditions, and disclaimers for third-party open-source components statically linked into `hexmoss` binary distributions (both the standalone CLI tarball and `Hexmoss.app`).
 
-Corresponding source code for `nyxo` (`AGPL-3.0-only` engine code) is published at:
-- https://github.com/1vk3y/nyxo (matching the release tag, e.g. `v0.8.0`)
+Corresponding source code for `hexmoss` (`AGPL-3.0-only` engine code) is published at:
+- https://github.com/1vk3y/hexmoss (matching the release tag, e.g. `v0.8.0`)
 
 ---
 

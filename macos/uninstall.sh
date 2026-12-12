@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_DST="/Applications/Nyxo.app"
-PLIST_PATH="$HOME/Library/LaunchAgents/dev.nyxo.app.plist"
+APP_DST="/Applications/Hexmoss.app"
+PLIST_PATH="$HOME/Library/LaunchAgents/dev.hexmoss.app.plist"
 uid="$(id -u)"
 
-echo "Stopping Nyxo..."
-pkill -x Nyxo 2>/dev/null || true
+echo "Stopping Hexmoss..."
+pkill -x Hexmoss 2>/dev/null || true
 
 if [ -f "$PLIST_PATH" ]; then
-  launchctl bootout "gui/$uid/dev.nyxo.app" 2>/dev/null || true
+  launchctl bootout "gui/$uid/dev.hexmoss.app" 2>/dev/null || true
   rm -f "$PLIST_PATH"
   echo "Removed LaunchAgent: $PLIST_PATH"
 fi
@@ -19,4 +19,4 @@ if [ -d "$APP_DST" ]; then
   echo "Removed application: $APP_DST"
 fi
 
-echo "Uninstalled Nyxo.app (your config at ~/.config/nyxo/config.json and profile at ~/.cache/nyxo/profile.json were preserved)."
+echo "Uninstalled Hexmoss.app (your config at ~/.config/hexmoss/config.json and profile at ~/.cache/hexmoss/profile.json were preserved)."

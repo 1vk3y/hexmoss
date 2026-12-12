@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/adapter"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/adapter"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 const (
 	ProfileVersion     = 1
 	MaxLevel           = 99
 	MaxProfileBytes    = 128 * 1024
-	EnvProfilePath     = "NYXO_PROFILE"
+	EnvProfilePath     = "HEXMOSS_PROFILE"
 	MinTurnDuration    = 5 * time.Second
 	ActivePulseGap     = 60 * time.Second
 	SubagentXPCooldown = 60 * time.Second
@@ -43,7 +43,7 @@ func XPForNextLevel(level int) int {
 }
 
 // DefaultProfilePath resolves the persistent partner growth profile location,
-// defaulting to ~/.cache/nyxo/profile.json (adjacent to state.json).
+// defaulting to ~/.cache/hexmoss/profile.json (adjacent to state.json).
 func DefaultProfilePath() string {
 	if env := strings.TrimSpace(os.Getenv(EnvProfilePath)); env != "" {
 		return env
@@ -795,7 +795,7 @@ func ConfirmEvolution(p *Profile, species string, theme *sprite.Theme, now time.
 	}
 	sp := p.EnsureSpecies(species)
 	if sp.Locked {
-		return sp.Stage, sp.Stage, "", fmt.Errorf("定形锁已开启，无法进化（请先用 nyxo lock --lock off 解除）/ form Lock is active")
+		return sp.Stage, sp.Stage, "", fmt.Errorf("定形锁已开启，无法进化（请先用 hexmoss lock --lock off 解除）/ form Lock is active")
 	}
 	eligible := ComputeEligibleStage(sp, theme)
 	if sp.PendingEvolutionStage > eligible {

@@ -231,7 +231,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        win.title = locale == .en ? "Nyxo Forge Workshop" : "✦ Nyxo 创意工坊 — 拖图铸造 & BYOK AI 造兽"
+        win.title = locale == .en ? "Hexmoss Forge Workshop" : "✦ Hexmoss 创意工坊 — 拖图铸造 & BYOK AI 造兽"
         win.appearance = NSAppearance(named: .darkAqua)
         win.backgroundColor = NSColor(srgbRed: 0.055, green: 0.075, blue: 0.115, alpha: 1.0)
         win.isReleasedWhenClosed = false
@@ -245,7 +245,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
 
     func showWorkshop(locale: UILocale) {
         uiLocale = locale
-        window?.title = locale == .en ? "Nyxo Forge Workshop" : "✦ Nyxo 创意工坊 — 拖图铸造 & BYOK AI 造兽"
+        window?.title = locale == .en ? "Hexmoss Forge Workshop" : "✦ Hexmoss 创意工坊 — 拖图铸造 & BYOK AI 造兽"
         refreshBYOKStatus()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -258,7 +258,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
     private func buildUI() {
         guard let root = window?.contentView else { return }
 
-        let header = NSTextField(labelWithString: "✦ NYXO FORGE  │  32×32 像素创意工坊")
+        let header = NSTextField(labelWithString: "✦ HEXMOSS FORGE  │  32×32 像素创意工坊")
         header.font = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .bold)
         header.textColor = NSColor(srgbRed: 0.30, green: 0.90, blue: 0.78, alpha: 1.0)
         header.translatesAutoresizingMaskIntoConstraints = false
@@ -574,7 +574,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
             guard let self = self, code == 0,
                   let data = out.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                self?.aiStatusLabel.stringValue = "⚠ 未找到 nyxo CLI，请先运行 make install"
+                self?.aiStatusLabel.stringValue = "⚠ 未找到 hexmoss CLI，请先运行 make install"
                 return
             }
             let prov = (obj["image_provider"] as? String) ?? "gemini"
@@ -651,7 +651,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
         let rawSlug = pngSlugField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let slug = rawSlug.isEmpty ? Self.cleanSlug(srcURL.deletingPathExtension().lastPathComponent) : Self.cleanSlug(rawSlug)
 
-        let outFile = FileManager.default.temporaryDirectory.appendingPathComponent("nyxo-forge-\(slug).json").path
+        let outFile = FileManager.default.temporaryDirectory.appendingPathComponent("hexmoss-forge-\(slug).json").path
         var args = [
             "forge",
             "--from-png", srcURL.path,
@@ -673,7 +673,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
             guard let self = self else { return }
             self.setBusy(false)
             if code == 0 {
-                self.appendLog("✓ 铸造成功并已登记入 ~/.config/nyxo/packs/\(slug).json！")
+                self.appendLog("✓ 铸造成功并已登记入 ~/.config/hexmoss/packs/\(slug).json！")
                 if equip {
                     self.appendLog("✦ 已设为当前伴侣，正在热同步到桌面...")
                 }
@@ -701,7 +701,7 @@ final class ForgeWorkshopWindowController: NSWindowController {
         let prov = providerOptions[provIdx].slug
         let model = aiModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let outFile = FileManager.default.temporaryDirectory.appendingPathComponent("nyxo-ai-forge-\(Int(Date().timeIntervalSince1970)).json").path
+        let outFile = FileManager.default.temporaryDirectory.appendingPathComponent("hexmoss-ai-forge-\(Int(Date().timeIntervalSince1970)).json").path
         var args = [
             "forge",
             "--mode", mode,
@@ -773,18 +773,18 @@ final class ForgeWorkshopWindowController: NSWindowController {
     ) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var candidates: [String] = []
-        // Always prefer the signed bundled CLI inside Nyxo.app first so BYOK secrets
+        // Always prefer the signed bundled CLI inside Hexmoss.app first so BYOK secrets
         // are never handed to an untrusted PATH/user-writable binary.
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/nyxo").path {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/hexmoss").path {
             candidates.append(bundled)
         }
         candidates.append(contentsOf: [
-            "\(home)/.local/bin/nyxo",
-            "/opt/homebrew/bin/nyxo",
-            "/usr/local/bin/nyxo",
+            "\(home)/.local/bin/hexmoss",
+            "/opt/homebrew/bin/hexmoss",
+            "/usr/local/bin/hexmoss",
         ])
         guard let binPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            completion(127, "", "nyxo binary not found in ~/.local/bin/nyxo, Homebrew, or Nyxo.app/Contents/Resources/bin/nyxo")
+            completion(127, "", "hexmoss binary not found in ~/.local/bin/hexmoss, Homebrew, or Hexmoss.app/Contents/Resources/bin/hexmoss")
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {

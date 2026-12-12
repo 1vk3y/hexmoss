@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Nyxo</string>
+    <string>Hexmoss</string>
     <key>CFBundleExecutable</key>
-    <string>Nyxo</string>
+    <string>Hexmoss</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.nyxo.app</string>
+    <string>dev.hexmoss.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Nyxo</string>
+    <string>Hexmoss</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -31,6 +31,6 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Nyxo reads active iTerm2 tab, pane, and visible screen widths so your companion appears only on active AI CLI tabs and dodges terminal text automatically.</string>
+    <string>Hexmoss reads active iTerm2 tab, pane, and visible screen widths so your companion appears only on active AI CLI tabs and dodges terminal text automatically.</string>
 </dict>
 </plist>

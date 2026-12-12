@@ -11,27 +11,27 @@ import (
 )
 
 // EnvStatePath allows overriding the default state file path across hooks and watchers.
-const EnvStatePath = "NYXO_STATE"
+const EnvStatePath = "HEXMOSS_STATE"
 
-// MaxStateFileBytes protects `nyxo watch` from reading oversized files.
+// MaxStateFileBytes protects `hexmoss watch` from reading oversized files.
 const MaxStateFileBytes = 64 * 1024
 
 // DefaultStatePath resolves the shared state file location:
-//  1. $NYXO_STATE (if set)
-//  2. $XDG_CACHE_HOME/nyxo/state.json (if set)
-//  3. ~/.cache/nyxo/state.json
-//  4. <os.TempDir>/nyxo-state.json (fallback)
+//  1. $HEXMOSS_STATE (if set)
+//  2. $XDG_CACHE_HOME/hexmoss/state.json (if set)
+//  3. ~/.cache/hexmoss/state.json
+//  4. <os.TempDir>/hexmoss-state.json (fallback)
 func DefaultStatePath() string {
 	if env := strings.TrimSpace(os.Getenv(EnvStatePath)); env != "" {
 		return env
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
-		return filepath.Join(xdg, "nyxo", "state.json")
+		return filepath.Join(xdg, "hexmoss", "state.json")
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".cache", "nyxo", "state.json")
+		return filepath.Join(home, ".cache", "hexmoss", "state.json")
 	}
-	return filepath.Join(os.TempDir(), "nyxo-state.json")
+	return filepath.Join(os.TempDir(), "hexmoss-state.json")
 }
 
 // ReadEvent reads and sanitizes a canonical Event from path (also accepting raw
@@ -51,7 +51,7 @@ func ReadEvent(path string) (Event, error) {
 		return Event{}, fmt.Errorf("state file exceeds %d bytes", MaxStateFileBytes)
 	}
 
-	// Fast path: canonical Event emitted by `nyxo emit`.
+	// Fast path: canonical Event emitted by `hexmoss emit`.
 	var ev Event
 	if err := json.Unmarshal(data, &ev); err == nil && ev.Version > 0 && ev.State.IsValid() {
 		ev.Sanitize()
@@ -68,7 +68,7 @@ func ReadEvent(path string) (Event, error) {
 }
 
 // SessionsDir returns the per-session state directory adjacent to statePath
-// (e.g. ~/.cache/nyxo/sessions) used by multi-session overlays so concurrent
+// (e.g. ~/.cache/hexmoss/sessions) used by multi-session overlays so concurrent
 // AI CLI tabs/windows never clobber one another.
 func SessionsDir(statePath string) string {
 	return filepath.Join(filepath.Dir(statePath), "sessions")
@@ -106,7 +106,7 @@ func SessionFileKey(ev Event) string {
 }
 
 // WriteEventAtomic persists ev to path using write-temp + rename so concurrent
-// `nyxo watch` readers never observe partial or truncated JSON. When ev
+// `hexmoss watch` readers never observe partial or truncated JSON. When ev
 // carries a session or terminal identifier, it also mirrors an isolated copy
 // into `<dir>/sessions/<key>.json` for multi-window/tab overlays.
 func WriteEventAtomic(path string, ev Event) error {

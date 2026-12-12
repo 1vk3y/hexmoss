@@ -1,27 +1,27 @@
 <p align="center">
-  <img src="docs/assets/hero-banner.png" alt="Nyxo (/ˈnɪk.soʊ/) — AI-Era Digital Creature Atlas & Split-Free macOS Terminal Companion" width="100%" />
+  <img src="docs/assets/hero-banner.png" alt="Hexmoss (/ˈhɛks.mɔs/) — AI-Era Digital Creature Atlas & Split-Free macOS Terminal Companion" width="100%" />
 </p>
 
 <p align="center">
-  <a href="https://github.com/1vk3y/nyxo/actions/workflows/ci.yml"><img src="https://github.com/1vk3y/nyxo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/1vk3y/nyxo/releases"><img src="https://img.shields.io/github/v/release/1vk3y/nyxo?include_prereleases&color=4ce0c5" alt="Release" /></a>
+  <a href="https://github.com/1vk3y/hexmoss/actions/workflows/ci.yml"><img src="https://github.com/1vk3y/hexmoss/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/1vk3y/hexmoss/releases"><img src="https://img.shields.io/github/v/release/1vk3y/hexmoss?include_prereleases&color=4ce0c5" alt="Release" /></a>
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal2-1e293b?logo=apple&logoColor=white" alt="macOS 13+ Universal2" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/Code-AGPL--3.0--only-8b5cf6" alt="Code License: AGPL-3.0-only" /></a>
   <a href="ASSETS_LICENSE.md"><img src="https://img.shields.io/badge/Official%20Assets-Proprietary-f59e0b" alt="Official Assets License" /></a>
 </p>
 
-# nyxo
+# hexmoss
 
-**Nyxo** (`/ˈnɪk.soʊ/`) is an AI-era cyberpunk-naturalist digital creature atlas, pixel creative workshop, and split-free macOS desktop companion for **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **OpenCode**.
+**Hexmoss** (`/ˈhɛks.mɔs/`) is an AI-era cyberpunk-naturalist digital creature atlas, pixel creative workshop, and split-free macOS desktop companion for **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **OpenCode**.
 
-Every real coding turn, tool execution, parallel subagent swarm, approval review, and error recovery feeds your companion—leveling it up, unlocking bilingual **图鉴 / Atlas** evolutions, hatching Mystery Eggs, and earning developer achievements—while rendering natively inside your terminal window via a lightweight Swift + AppKit transparent overlay (`Nyxo.app`) with **zero split panes**, **zero `statusLine` edits**, and **zero Screen Recording permissions**.
+Every real coding turn, tool execution, parallel subagent swarm, approval review, and error recovery feeds your companion—leveling it up, unlocking bilingual **图鉴 / Atlas** evolutions, hatching Mystery Eggs, and earning developer achievements—while rendering natively inside your terminal window via a lightweight Swift + AppKit transparent overlay (`Hexmoss.app`) with **zero split panes**, **zero `statusLine` edits**, and **zero Screen Recording permissions**.
 
 ---
 
 ## Core Atlas Field Guide (`#001–#025`)
 
 <p align="center">
-  <img src="docs/assets/atlas-roster.png" alt="Nyxo Core Atlas #001-#025 Field Guide & Mystery Eggs" width="100%" />
+  <img src="docs/assets/atlas-roster.png" alt="Hexmoss Core Atlas #001-#025 Field Guide & Mystery Eggs" width="100%" />
 </p>
 
 <details>
@@ -62,14 +62,14 @@ Every real coding turn, tool execution, parallel subagent swarm, approval review
   - **`rooted` (扎根)**: Anchors on the window edge, spreading roots, leaves, petals, and glowing spores as level and coding energy grow.
 - **Orthogonal Personality System**:
   - `🌙 安静 Calm`, `🔥 进取 Driven` (ignites Hyper-Drive pixel aura during busy AI coding), `😸 调皮 Playful` (curious cursor peek & polite scamper), and `💢 暴躁 Feisty` (adorable bristled-fur pixel tantrum when poked). Inherited from incubation nutrients and preserved across trades.
-- **Creative Workshop (`nyxo forge` & Native macOS Workshop Window)**:
+- **Creative Workshop (`hexmoss forge` & Native macOS Workshop Window)**:
   - **BYOK Image-to-Sprite Pipeline**: Connects directly to **Gemini Nano Banana 3 (`gemini-nano-banana-3`, native RGBA transparent background + automatic 503 failover to `gemini-3.1-flash-image` / `gemini-2.5-flash-image`)**, OpenAI (`gpt-image-1`), OpenRouter, or custom gateways to generate 1–3 stage 1×4 32×32 animated sprite sheets.
   - **3-Layer IP Originality Guard**: De-biased prompt rules + pre-generation Concept Diverger (with cohesive 3-stage blueprints) + post-generation multimodal Vision lookalike audit with up to 2 automatic redesign loops and hard rejection (`>= 72/100`).
-  - **PNG / Sprite-Sheet Import (`--from-png`)**: Drag & drop local PNGs or 1×4 strips into `Nyxo.app`, complete with Ed25519 Creator Tag signing and Community Egg Pool (`pool-export` / `pool-sync`).
-- **Cryptographic P2P Trading & Chroma Mutations (`nyxo trade`)**:
-  - Serverless Ed25519 Commit-Reveal exchange codes (`NXO1` / `NXA1` / `NXF1`) or LAN direct rooms (`host` / `join`), automatic custom-species transfer, rare `✦ 棱彩 / Chroma` hue mutations, Original Trainer (`OT`) lineage, and 4-phase Cyber-Orb transfer VFX.
-- **Pluggable Expansion & Progression-Skin Protocol (`nyxo dlc`)**:
-  - Non-invasive `dlc-manifest.json` & `.nyxodlc.zip` bundles stored under `~/.config/nyxo/dlc/<id>/`, supporting sandboxed species/egg packs and optional progression-rank skins (`progression_theme`) without ever mutating core XP math or save files. See the free `CC-BY-4.0` creator template in **[examples/dlc/insect_micro](examples/dlc/insect_micro/README.md)**.
+  - **PNG / Sprite-Sheet Import (`--from-png`)**: Drag & drop local PNGs or 1×4 strips into `Hexmoss.app`, complete with Ed25519 Creator Tag signing and Community Egg Pool (`pool-export` / `pool-sync`).
+- **Cryptographic P2P Trading & Chroma Mutations (`hexmoss trade`)**:
+  - Serverless Ed25519 Commit-Reveal exchange codes (`HMO1` / `HMA1` / `HMF1`) or LAN direct rooms (`host` / `join`), automatic custom-species transfer, rare `✦ 棱彩 / Chroma` hue mutations, Original Trainer (`OT`) lineage, and 4-phase Cyber-Orb transfer VFX.
+- **Pluggable Expansion & Progression-Skin Protocol (`hexmoss dlc`)**:
+  - Non-invasive `dlc-manifest.json` & `.hexmossdlc.zip` bundles stored under `~/.config/hexmoss/dlc/<id>/`, supporting sandboxed species/egg packs and optional progression-rank skins (`progression_theme`) without ever mutating core XP math or save files. See the free `CC-BY-4.0` creator template in **[examples/dlc/insect_micro](examples/dlc/insect_micro/README.md)**.
 
 ---
 
@@ -78,41 +78,41 @@ Every real coding turn, tool execution, parallel subagent swarm, approval review
 ### Homebrew (macOS — Recommended)
 
 ```bash
-# Recommended: Native macOS Nyxo.app + `nyxo` CLI (automatically installs formula dependency)
-brew install --cask 1vk3y/nyxo/nyxo-app
+# Recommended: Native macOS Hexmoss.app + `hexmoss` CLI (automatically installs formula dependency)
+brew install --cask 1vk3y/hexmoss/hexmoss-app
 
 # Or CLI only (headless / tmux watch without desktop overlay)
-brew install 1vk3y/nyxo/nyxo
+brew install 1vk3y/hexmoss/hexmoss
 ```
 
 ### Build & Install from Source (macOS 13+)
 
 ```bash
-# 1. Build & install CLI (~/.local/bin/nyxo) and native Nyxo.app (/Applications/Nyxo.app)
+# 1. Build & install CLI (~/.local/bin/hexmoss) and native Hexmoss.app (/Applications/Hexmoss.app)
 make install
 
 # 2. Wire hooks for your AI coding CLI(s)
-nyxo init agy
-nyxo init claude
-nyxo init codex
-nyxo init opencode
+hexmoss init agy
+hexmoss init claude
+hexmoss init codex
+hexmoss init opencode
 
 # 3. Choose your starter or adopt a Mystery Egg
-nyxo start
+hexmoss start
 ```
 
 ### Everyday CLI Commands
 
 ```bash
-nyxo stats                          # Growth stats, 5-dim AI nutrients & achievements
-nyxo atlas                          # Browse full bilingual Atlas (#001-#025 + DLC + Forged)
-nyxo preview wisp --stage 2         # TrueColor terminal preview of any stage
-nyxo config                         # Interactive behavior switch & companion TUI
-nyxo personality driven             # Switch personality (calm | driven | playful | feisty)
-nyxo forge config --image-provider gemini --image-model gemini-nano-banana-3 --save-keychain
-nyxo forge "一只水晶外壳的深海小寄居蟹" --element aqua --locomotion swimmer --stages 3 --equip
-nyxo trade offer --species astra    # Generate signed Commit-Reveal trade code
-nyxo dlc list                       # Manage installed themed expansion packs
+hexmoss stats                          # Growth stats, 5-dim AI nutrients & achievements
+hexmoss atlas                          # Browse full bilingual Atlas (#001-#025 + DLC + Forged)
+hexmoss preview wisp --stage 2         # TrueColor terminal preview of any stage
+hexmoss config                         # Interactive behavior switch & companion TUI
+hexmoss personality driven             # Switch personality (calm | driven | playful | feisty)
+hexmoss forge config --image-provider gemini --image-model gemini-nano-banana-3 --save-keychain
+hexmoss forge "一只水晶外壳的深海小寄居蟹" --element aqua --locomotion swimmer --stages 3 --equip
+hexmoss trade offer --species astra    # Generate signed Commit-Reveal trade code
+hexmoss dlc list                       # Manage installed themed expansion packs
 ```
 
 ### Building a Universal2 Release DMG (Apple Silicon + Intel)
@@ -123,7 +123,7 @@ nyxo dlc list                       # Manage installed themed expansion packs
 
 # Signed & Apple-notarized release (requires Apple Developer ID & Notary credentials)
 DEVELOPER_ID="Developer ID Application: ..." \
-NOTARY_PROFILE="nyxo-notary" \
+NOTARY_PROFILE="hexmoss-notary" \
 ./scripts/release_macos.sh --version v1.0.0
 ```
 
@@ -138,9 +138,9 @@ NOTARY_PROFILE="nyxo-notary" \
 
 ## Licensing & Asset Boundaries
 
-Nyxo follows a **Defensive Open-Source + Dual-License** model:
+Hexmoss follows a **Defensive Open-Source + Dual-License** model:
 
 - **Engine Source Code (`cmd/`, `pkg/`, `macos/Sources/`, `scripts/`)**: Licensed under **[GNU AGPL-3.0-only](LICENSE)**.
-- **Official Core Atlas Art, Mystery Eggs, Official DLC & Branding (`pkg/sprite/packs/*.json`, `AppIcon.icns`, `Nyxo` marks)**: Proprietary copyright — free for personal use and official builds, closed against unauthorized commercial repackaging. See **[ASSETS_LICENSE.md](ASSETS_LICENSE.md)**.
+- **Official Core Atlas Art, Mystery Eggs, Official DLC & Branding (`pkg/sprite/packs/*.json`, `AppIcon.icns`, `Hexmoss` marks)**: Proprietary copyright — free for personal use and official builds, closed against unauthorized commercial repackaging. See **[ASSETS_LICENSE.md](ASSETS_LICENSE.md)**.
 - **Commercial / Enterprise Licensing**: Available for closed-source embedding, branded companions, or custom commercial packs. See **[COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md)**.
 - **Community Egg Pool Submissions**: Creators keep copyright with permanent Ed25519 attribution under strict zero-IP-infringement screening. See **[COMMUNITY_POOL_POLICY.md](COMMUNITY_POOL_POLICY.md)**.

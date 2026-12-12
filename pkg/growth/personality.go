@@ -29,7 +29,7 @@ type PersonalityInfo struct {
 	DescEn  string      `json:"desc_en"`
 }
 
-// AllPersonalities returns the canonical ordered list of Nyxo personalities.
+// AllPersonalities returns the canonical ordered list of Hexmoss personalities.
 func AllPersonalities() []PersonalityInfo {
 	return []PersonalityInfo{
 		{
@@ -118,7 +118,7 @@ func DefaultPersonalityForSpecies(species string, _ time.Time) Personality {
 	case "sylva", "lotus", "wisp", "bonsai", "tideray", "glowcap":
 		return PersonalityCalm
 	}
-	h := sha256.Sum256([]byte("nyxo:personality:" + slug))
+	h := sha256.Sum256([]byte("hexmoss:personality:" + slug))
 	all := []Personality{PersonalityCalm, PersonalityDriven, PersonalityPlayful, PersonalityFeisty}
 	return all[int(binary.BigEndian.Uint16(h[:2]))%len(all)]
 }
@@ -139,7 +139,7 @@ func ResolveHatchPersonality(nut Nutrients, eggID string, startedAt time.Time, h
 			return PersonalityCalm
 		}
 	}
-	h := sha256.Sum256([]byte(fmt.Sprintf("nyxo:egg-personality:%s:%d:%d",
+	h := sha256.Sum256([]byte(fmt.Sprintf("hexmoss:egg-personality:%s:%d:%d",
 		strings.ToLower(strings.TrimSpace(eggID)), startedAt.UTC().Unix(), heat)))
 	all := []Personality{PersonalityCalm, PersonalityDriven, PersonalityPlayful, PersonalityFeisty}
 	return all[int(binary.BigEndian.Uint16(h[:2]))%len(all)]

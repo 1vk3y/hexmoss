@@ -14,25 +14,25 @@ import (
 )
 
 const (
-	EnvDLCDir            = "NYXO_DLC_DIR"
+	EnvDLCDir            = "HEXMOSS_DLC_DIR"
 	DLCManifestFilename  = "dlc-manifest.json"
 	MaxDLCManifestBytes  = 64 * 1024
 	MaxDLCArchiveBytes   = 16 * 1024 * 1024 // 16 MiB total extracted safety cap
 	MaxDLCFilesPerBundle = 128
 )
 
-// DefaultDLCDir resolves ~/.config/nyxo/dlc (respecting NYXO_DLC_DIR and XDG_CONFIG_HOME).
+// DefaultDLCDir resolves ~/.config/hexmoss/dlc (respecting HEXMOSS_DLC_DIR and XDG_CONFIG_HOME).
 func DefaultDLCDir() string {
 	if env := strings.TrimSpace(os.Getenv(EnvDLCDir)); env != "" {
 		return env
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "nyxo", "dlc")
+		return filepath.Join(xdg, "hexmoss", "dlc")
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".config", "nyxo", "dlc")
+		return filepath.Join(home, ".config", "hexmoss", "dlc")
 	}
-	return filepath.Join(os.TempDir(), "nyxo-dlc")
+	return filepath.Join(os.TempDir(), "hexmoss-dlc")
 }
 
 // LoadDLCManifestFile reads and validates a single dlc-manifest.json file,
@@ -227,7 +227,7 @@ func LoadDLCsIntoRegistry(reg *Registry, dlcDir string, disabledIDs []string) ([
 	return dlcs, warnings
 }
 
-// InstallDLCBundle validates and installs a `.nyxodlc.zip` archive OR an
+// InstallDLCBundle validates and installs a `.hexmossdlc.zip` archive OR an
 // unpacked DLC folder into `<dlcDir>/<manifest.id>/` atomically.
 // Strictly blocks Zip Slip, symlinks, executables, and sandbox-invalid packs.
 func InstallDLCBundle(sourcePath, dlcDir string) (*InstalledDLC, error) {
@@ -295,7 +295,7 @@ func InstallDLCBundle(sourcePath, dlcDir string) (*InstalledDLC, error) {
 }
 
 // PackageDLCDirToZip validates a DLC folder and packages allowed files
-// (`dlc-manifest.json`, `.json`, `.sig`, `.md`, `.txt`) into a clean `.nyxodlc.zip`.
+// (`dlc-manifest.json`, `.json`, `.sig`, `.md`, `.txt`) into a clean `.hexmossdlc.zip`.
 // Existing regular destination files are replaced atomically; symlink targets are rejected.
 func PackageDLCDirToZip(srcDir, outZipPath string) (*DLCManifest, error) {
 	return PackageDLCDirToZipWithOptions(srcDir, outZipPath, true)
@@ -479,7 +479,7 @@ func PackageDLCDirToZipWithOptions(srcDir, outZipPath string, overwrite bool) (*
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return nil, err
 	}
-	tmp, err := os.CreateTemp(outDir, ".nyxodlc-pack-*.tmp")
+	tmp, err := os.CreateTemp(outDir, ".hexmossdlc-pack-*.tmp")
 	if err != nil {
 		return nil, err
 	}

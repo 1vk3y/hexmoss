@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // PNGImportStageInput defines one evolution stage sourced from a PNG/JPEG file.
@@ -28,7 +28,7 @@ type PNGImportStageInput struct {
 }
 
 // PNGImportOptions configures converting one or more PNG/JPEG images into a
-// validated, creator-signed Nyxo pixel species JSON pack.
+// validated, creator-signed Hexmoss pixel species JSON pack.
 type PNGImportOptions struct {
 	Slug          string
 	DisplayName   string

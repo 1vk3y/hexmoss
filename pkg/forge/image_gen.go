@@ -45,7 +45,7 @@ type ImageForgeOptions struct {
 }
 
 // BuildChibiSpriteSheetPrompt wraps any short Chinese/English creature concept
-// in Nyxo's original cyber-naturalist 16-bit 1x4 horizontal sprite-sheet prompt
+// in Hexmoss's original cyber-naturalist 16-bit 1x4 horizontal sprite-sheet prompt
 // specification (strictly free of monster-catching franchise triggers) so
 // generated sheets slice cleanly into vivid, original 32x32 animations.
 func BuildChibiSpriteSheetPrompt(userPrompt, element, locomotion string, stage, totalStages, stripFrames int, extraDirectives ...string) string {
@@ -76,7 +76,7 @@ func BuildChibiSpriteSheetPromptWithBG(userPrompt, element, locomotion string, s
 	if totalStages > 1 {
 		switch stage {
 		case 1:
-			stageNote = "Evolution Stage 1 of 3 (adorable baby / hatchling form of this original species, smaller and rounder, establishing its signature Nyxo palette & motif)."
+			stageNote = "Evolution Stage 1 of 3 (adorable baby / hatchling form of this original species, smaller and rounder, establishing its signature Hexmoss palette & motif)."
 		case 2:
 			stageNote = "Evolution Stage 2 of 3 (juvenile / sleek evolved form of the EXACT SAME biological species, keeping the same palette & signature motif, clearly grown up)."
 		case 3:
@@ -125,7 +125,7 @@ func BuildChibiSpriteSheetPromptWithBG(userPrompt, element, locomotion string, s
 Subject: %s
 Element theme: %s. Habitat: %s %s%s
 Visual requirements:
-- Original Nyxo cyber-naturalist indie pixel art (~32x32 pixel grid aesthetic), charming proportions, crisp 1px dark outline.
+- Original Hexmoss cyber-naturalist indie pixel art (~32x32 pixel grid aesthetic), charming proportions, crisp 1px dark outline.
 - BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlights.
 - 100%% ORIGINAL silhouette, anatomy, and color palette — strictly AVOID imitating any existing commercial game, anime, or cartoon franchise mascot.
 - NO blurry anti-aliasing, NO white glow halo, NO floor shadow, NO ground line, NO text, NO borders.`,
@@ -137,7 +137,7 @@ Subject: %s
 Element theme: %s. Habitat: %s %s%s
 
 Visual design rules:
-- Style: Original Nyxo cyber-naturalist indie pixel art (cozy retro desktop companion aesthetic, ~32x32 pixel grid look per frame).
+- Style: Original Hexmoss cyber-naturalist indie pixel art (cozy retro desktop companion aesthetic, ~32x32 pixel grid look per frame).
 - Originality: 100%% ORIGINAL creature silhouette, natural biological posture, fresh color palette, and distinctive cyber/crystal micro-accent — NEVER mimic or copy any famous video game, anime, or cartoon mascot silhouette.
 - Face: BIG expressive sparkling eyes with deep dark pupils and crisp pure-white catchlight sparkles.
 - Outline: crisp 1px dark outline (NO blurry anti-aliasing, NO fuzzy glow halo).
@@ -156,7 +156,7 @@ CRITICAL technical constraints:
 
 // ForgeWithImagePipeline calls the user's configured BYOK image-generation model
 // to synthesize 1x4 Chibi pixel sprite sheet(s), then pipes them directly through
-// Nyxo's deterministic PNG auto-slicer, saliency-preserving quantizer, sandbox
+// Hexmoss's deterministic PNG auto-slicer, saliency-preserving quantizer, sandbox
 // validator, and Ed25519 creator signature stamper.
 func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*ForgeResult, error) {
 	prompt := strings.TrimSpace(opts.Prompt)
@@ -251,7 +251,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 	}
 
 	// Layer 2: Pre-Generation Concept Diverger (rewrites bare/trope-heavy prompts
-	// into an unmistakable original Nyxo visual brief + cohesive 1..3 stage briefs
+	// into an unmistakable original Hexmoss visual brief + cohesive 1..3 stage briefs
 	// and clean bilingual original names/slug).
 	designPrompt := prompt
 	stagePrompts := make([]string, stages)
@@ -306,7 +306,7 @@ func ForgeWithImagePipeline(ctx context.Context, opts ImageForgeOptions) (*Forge
 		}
 	}
 
-	tmpDir, err := os.MkdirTemp("", "nyxo-forge-img-*")
+	tmpDir, err := os.MkdirTemp("", "hexmoss-forge-img-*")
 	if err != nil {
 		return nil, fmt.Errorf("create temp sheet dir: %w", err)
 	}
@@ -873,8 +873,8 @@ func callOpenRouterImageAPI(ctx context.Context, client *http.Client, baseURL, m
 	}
 	headers := map[string]string{
 		"Authorization": "Bearer " + apiKey,
-		"HTTP-Referer":  "https://github.com/1vk3y/nyxo",
-		"X-Title":       "Nyxo Forge",
+		"HTTP-Referer":  "https://github.com/1vk3y/hexmoss",
+		"X-Title":       "Hexmoss Forge",
 	}
 	bodyBytes, err := postJSONAndRead(ctx, client, endpoint, headers, payload)
 	if err != nil {
@@ -1090,7 +1090,7 @@ func deriveSlugFromPrompt(prompt, elem string) string {
 	}
 	prefix := elem
 	if prefix == "" {
-		prefix = "nyxo"
+		prefix = "hexmoss"
 	}
 	return normalizeSlug(fmt.Sprintf("%s_%04x", prefix, sum&0xFFFF))
 }
@@ -1112,7 +1112,7 @@ func deriveDisplayNameFromPrompt(prompt, slug string) string {
 func splitBilingualDisplayName(display string) (zh, en string) {
 	s := strings.TrimSpace(display)
 	if s == "" {
-		return "Nyxo", "Nyxo"
+		return "Hexmoss", "Hexmoss"
 	}
 	open := strings.IndexByte(s, '(')
 	close := strings.LastIndexByte(s, ')')

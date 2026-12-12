@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // Normalize parses a raw JSON payload emitted by an AI CLI hook, notify command,
@@ -246,7 +246,7 @@ func parseAgy(raw []byte, now time.Time) (Event, error) {
 }
 
 // FormatAgyTitle renders a clean single-line window title from an agy `title`
-// JSON payload so `nyxo emit --from agy --passthrough-title` can act as a
+// JSON payload so `hexmoss emit --from agy --passthrough-title` can act as a
 // drop-in `title` script without touching `statusLine`.
 func FormatAgyTitle(raw []byte) string {
 	var p agyPayload

@@ -2,9 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_SRC="$SCRIPT_DIR/build/Nyxo.app"
-APP_DST="/Applications/Nyxo.app"
-PLIST_PATH="$HOME/Library/LaunchAgents/dev.nyxo.app.plist"
+APP_SRC="$SCRIPT_DIR/build/Hexmoss.app"
+APP_DST="/Applications/Hexmoss.app"
+PLIST_PATH="$HOME/Library/LaunchAgents/dev.hexmoss.app.plist"
 AUTOSTART=0
 
 for arg in "$@"; do
@@ -12,7 +12,7 @@ for arg in "$@"; do
     --autostart) AUTOSTART=1 ;;
     -h|--help)
       echo "Usage: $0 [--autostart]"
-      echo "  Builds Nyxo.app from source, installs to /Applications/Nyxo.app,"
+      echo "  Builds Hexmoss.app from source, installs to /Applications/Hexmoss.app,"
       echo "  and optionally registers a macOS LaunchAgent for silent login startup."
       exit 0
       ;;
@@ -25,8 +25,8 @@ done
 
 "$SCRIPT_DIR/build.sh"
 
-echo "Stopping any running Nyxo instance..."
-pkill -x Nyxo 2>/dev/null || true
+echo "Stopping any running Hexmoss instance..."
+pkill -x Hexmoss 2>/dev/null || true
 sleep 0.5
 
 echo "Installing to $APP_DST..."
@@ -41,10 +41,10 @@ if [ "$AUTOSTART" -eq 1 ]; then
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>dev.nyxo.app</string>
+    <string>dev.hexmoss.app</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Applications/Nyxo.app/Contents/MacOS/Nyxo</string>
+        <string>/Applications/Hexmoss.app/Contents/MacOS/Hexmoss</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -57,14 +57,14 @@ if [ "$AUTOSTART" -eq 1 ]; then
 EOF
   chmod 644 "$PLIST_PATH"
   uid="$(id -u)"
-  launchctl bootout "gui/$uid/dev.nyxo.app" 2>/dev/null || true
+  launchctl bootout "gui/$uid/dev.hexmoss.app" 2>/dev/null || true
   launchctl bootstrap "gui/$uid" "$PLIST_PATH" 2>/dev/null || true
   echo "Registered login LaunchAgent: $PLIST_PATH"
 fi
 
 sleep 0.5
-if ! pgrep -x Nyxo >/dev/null 2>&1; then
+if ! pgrep -x Hexmoss >/dev/null 2>&1; then
   echo "Launching $APP_DST (background, no focus steal)..."
   open -g "$APP_DST"
 fi
-echo "Done! Nyxo is running in your menu bar."
+echo "Done! Hexmoss is running in your menu bar."

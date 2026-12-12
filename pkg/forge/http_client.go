@@ -138,7 +138,7 @@ func ResolveEffectiveProxyURL(cfg ForgeConfig) (*url.URL, string) {
 		}
 	}
 
-	// 3. macOS system proxy settings (essential for GUI / launchd-started Nyxo.app)
+	// 3. macOS system proxy settings (essential for GUI / launchd-started Hexmoss.app)
 	if runtime.GOOS == "darwin" {
 		if u, src := detectMacOSSystemProxy(); u != nil {
 			return u, src

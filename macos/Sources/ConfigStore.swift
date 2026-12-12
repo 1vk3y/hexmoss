@@ -1,9 +1,9 @@
 import Darwin
 import Foundation
 
-/// Mirrors Go's `pkg/config.Config` (`~/.config/nyxo/config.json`) so changes
-/// made via `nyxo config set ...` and the macOS menu bar stay in live 2-way sync.
-struct NyxoConfig: Codable, Equatable {
+/// Mirrors Go's `pkg/config.Config` (`~/.config/hexmoss/config.json`) so changes
+/// made via `hexmoss config set ...` and the macOS menu bar stay in live 2-way sync.
+struct HexmossConfig: Codable, Equatable {
     var version: Int = 1
     var activeSpecies: String = "astra"
     var placement: String = "attached"       // attached | floating
@@ -52,7 +52,7 @@ struct NyxoConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let def = NyxoConfig()
+        let def = HexmossConfig()
         version = (try? c.decodeIfPresent(Int.self, forKey: .version)) ?? def.version
         activeSpecies = ((try? c.decodeIfPresent(String.self, forKey: .activeSpecies)) ?? def.activeSpecies).lowercased()
         placement = ((try? c.decodeIfPresent(String.self, forKey: .placement)) ?? def.placement).lowercased()
@@ -118,9 +118,9 @@ final class ConfigStore {
     private var pollTimer: Timer?
     private var lastRawData: Data?
 
-    private(set) var current: NyxoConfig = NyxoConfig()
-    /// Called whenever config changes; `fromExternal` is true when edited by CLI / outside Nyxo.app.
-    var onChange: ((NyxoConfig, Bool) -> Void)?
+    private(set) var current: HexmossConfig = HexmossConfig()
+    /// Called whenever config changes; `fromExternal` is true when edited by CLI / outside Hexmoss.app.
+    var onChange: ((HexmossConfig, Bool) -> Void)?
 
     init(configURL: URL = ConfigStore.defaultConfigURL()) {
         self.configURL = configURL
@@ -128,16 +128,16 @@ final class ConfigStore {
 
     nonisolated static func defaultConfigURL() -> URL {
         let env = ProcessInfo.processInfo.environment
-        if let explicit = env["NYXO_CONFIG"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+        if let explicit = env["HEXMOSS_CONFIG"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return URL(fileURLWithPath: explicit)
         }
         if let xdg = env["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
             return URL(fileURLWithPath: xdg)
-                .appendingPathComponent("nyxo", isDirectory: true)
+                .appendingPathComponent("hexmoss", isDirectory: true)
                 .appendingPathComponent("config.json")
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/nyxo/config.json")
+            .appendingPathComponent(".config/hexmoss/config.json")
     }
 
     func start() {
@@ -166,13 +166,13 @@ final class ConfigStore {
         dirSource = nil
     }
 
-    func update(_ mutate: (inout NyxoConfig) -> Void) {
+    func update(_ mutate: (inout HexmossConfig) -> Void) {
         var next = current
         mutate(&next)
         save(next, notify: true)
     }
 
-    private func save(_ cfg: NyxoConfig, notify: Bool) {
+    private func save(_ cfg: HexmossConfig, notify: Bool) {
         ensureDir()
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -235,7 +235,7 @@ final class ConfigStore {
         if !forceEmit, data == lastRawData { return }
         lastRawData = data
 
-        guard let decoded = try? JSONDecoder().decode(NyxoConfig.self, from: data) else {
+        guard let decoded = try? JSONDecoder().decode(HexmossConfig.self, from: data) else {
             return
         }
         if forceEmit || decoded != current {

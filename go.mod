@@ -1,4 +1,4 @@
-module github.com/1vk3y/nyxo
+module github.com/1vk3y/hexmoss
 
 go 1.27.5
 

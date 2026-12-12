@@ -1,8 +1,8 @@
 import Carbon.HIToolbox
 import Foundation
 
-/// Registers a zero-permission macOS global hotkey (Control+Option+N) using Carbon
-/// EventHotKey so the user can summon the Nyxo menu at the cursor from anywhere,
+/// Registers a zero-permission macOS global hotkey (Control+Option+H) using Carbon
+/// EventHotKey so the user can summon the Hexmoss menu at the cursor from anywhere,
 /// even when click-through is enabled or the creature is hidden.
 @MainActor
 final class GlobalHotKeyManager {
@@ -14,7 +14,7 @@ final class GlobalHotKeyManager {
 
     private init() {}
 
-    func registerControlOptionN(handler: @escaping @MainActor () -> Void) {
+    func registerControlOptionH(handler: @escaping @MainActor () -> Void) {
         unregister()
         self.onTrigger = handler
 
@@ -33,11 +33,11 @@ final class GlobalHotKeyManager {
         )
         guard status == noErr else { return }
 
-        // Signature 'NYXO' (0x4E59584F), id 1, key 'N' (kVK_ANSI_N = 0x2D), Ctrl+Opt
-        let hotKeyID = EventHotKeyID(signature: OSType(0x4E59584F), id: 1)
+        // Signature 'HXMS' (0x48584D53), id 1, key 'H' (kVK_ANSI_H = 0x04), Ctrl+Opt
+        let hotKeyID = EventHotKeyID(signature: OSType(0x48584D53), id: 1)
         let modifiers = UInt32(controlKey | optionKey)
         RegisterEventHotKey(
-            UInt32(kVK_ANSI_N),
+            UInt32(kVK_ANSI_H),
             modifiers,
             hotKeyID,
             GetApplicationEventTarget(),

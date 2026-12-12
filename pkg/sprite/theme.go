@@ -142,7 +142,7 @@ type AtlasEntry struct {
 }
 
 // CreatorMeta records permanent attribution, Ed25519 provenance, and model/tool
-// lineage stamped by `nyxo forge` when creating or registering an original species.
+// lineage stamped by `hexmoss forge` when creating or registering an original species.
 type CreatorMeta struct {
 	Handle      string `json:"handle,omitempty"`       // e.g. "@1vk3y"
 	Tag         string `json:"tag,omitempty"`          // personal badge / short tagline

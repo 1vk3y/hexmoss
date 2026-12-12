@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // makeSynthetic4FrameSheetPNG generates a crisp 1x4 horizontal chibi sprite-sheet

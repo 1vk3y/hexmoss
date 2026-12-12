@@ -51,8 +51,8 @@ func DefaultPackDirs() []string {
 		return nil
 	}
 	return []string{
-		filepath.Join(home, ".config", "nyxo", "packs"),
-		filepath.Join(home, ".cache", "nyxo", "packs"),
+		filepath.Join(home, ".config", "hexmoss", "packs"),
+		filepath.Join(home, ".cache", "hexmoss", "packs"),
 	}
 }
 

@@ -9,8 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/growth"
 )
 
 type configTUIModel struct {
@@ -130,7 +130,7 @@ func (m *configTUIModel) stepCurrent(dir int) {
 		m.statusErr = true
 		return
 	}
-	m.persist(fmt.Sprintf("✓ %s = %s  (已实时同步至 Nyxo.app)", spec.Key, nextVal), spec.Key)
+	m.persist(fmt.Sprintf("✓ %s = %s  (已实时同步至 Hexmoss.app)", spec.Key, nextVal), spec.Key)
 }
 
 func (m *configTUIModel) persist(okMsg string, changedKey string) {
@@ -176,7 +176,7 @@ func (m configTUIModel) View() string {
 
 	b.WriteString(renderBrandHeader(r, "配置中心 / Interactive Settings"))
 	b.WriteString("\n")
-	b.WriteString(r.NewStyle().Foreground(lipgloss.Color("#6E82A6")).Render("  " + m.configPath + "  ·  与 Nyxo.app 双向实时热同步"))
+	b.WriteString(r.NewStyle().Foreground(lipgloss.Color("#6E82A6")).Render("  " + m.configPath + "  ·  与 Hexmoss.app 双向实时热同步"))
 	b.WriteString("\n\n")
 
 	rowActive := r.NewStyle().Background(lipgloss.Color("#17253A")).Foreground(lipgloss.Color("#F0F6FF")).Bold(true)

@@ -10,7 +10,7 @@ import (
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 func init() {
@@ -153,7 +153,7 @@ func renderBrandHeader(r *lipgloss.Renderer, subtitle string) string {
 		Background(lipgloss.Color("#4CE0C5")).
 		Bold(true).
 		Padding(0, 1).
-		Render("✦ NYXO")
+		Render("✦ HEXMOSS")
 	ver := r.NewStyle().
 		Foreground(lipgloss.Color("#7D95BD")).
 		Render(" " + Version)

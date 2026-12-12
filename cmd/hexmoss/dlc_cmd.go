@@ -10,8 +10,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 func runDLCCmd(args []string, stdout, stderr io.Writer) int {
@@ -48,22 +48,22 @@ func runDLCCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func printDLCUsage(w io.Writer) {
-	fmt.Fprint(w, `nyxo dlc — 主题资料片扩展管理 / Pluggable Expansion Pack Manager
+	fmt.Fprint(w, `hexmoss dlc — 主题资料片扩展管理 / Pluggable Expansion Pack Manager
 
 Usage:
-  nyxo dlc list [--json]
-  nyxo dlc install <bundle.nyxodlc.zip | dlc-dir>
-  nyxo dlc enable <dlc-id>
-  nyxo dlc disable <dlc-id>
-  nyxo dlc remove <dlc-id>
-  nyxo dlc pack <src-dir> [--out <bundle.nyxodlc.zip>]
+  hexmoss dlc list [--json]
+  hexmoss dlc install <bundle.hexmossdlc.zip | dlc-dir>
+  hexmoss dlc enable <dlc-id>
+  hexmoss dlc disable <dlc-id>
+  hexmoss dlc remove <dlc-id>
+  hexmoss dlc pack <src-dir> [--out <bundle.hexmossdlc.zip>]
 
 Notes:
-  • DLC bundles live in ~/.config/nyxo/dlc/<id>/ (override via NYXO_DLC_DIR).
-  • All .nyxodlc.zip archives are extracted in a strict sandbox (blocks Zip Slip,
+  • DLC bundles live in ~/.config/hexmoss/dlc/<id>/ (override via HEXMOSS_DLC_DIR).
+  • All .hexmossdlc.zip archives are extracted in a strict sandbox (blocks Zip Slip,
     symlinks, executables, and invalid JSON packs) before atomic commit.
   • Removing or disabling a DLC NEVER erases your XP, levels, or profile history.
-  • Switch progression rank skin via: nyxo config set progression_theme auto|default|<dlc-id>
+  • Switch progression rank skin via: hexmoss config set progression_theme auto|default|<dlc-id>
 `)
 }
 
@@ -115,7 +115,7 @@ func runDLCListCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#8EA3C4")).
 			Render("  暂未安装任何资料片 / No DLC expansion packs installed yet."))
 		fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#637491")).
-			Render("  安装示例: nyxo dlc install ./examples/dlc/insect_micro"))
+			Render("  安装示例: hexmoss dlc install ./examples/dlc/insect_micro"))
 	} else {
 		for _, inst := range dlcs {
 			statusBadge := r.NewStyle().Foreground(lipgloss.Color("#0B1410")).Background(lipgloss.Color("#4CE0C5")).Bold(true).Padding(0, 1).Render("● 已启用 ON")
@@ -195,7 +195,7 @@ func runDLCInstallCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() < 1 {
-		fmt.Fprintf(stderr, "error: specify a .nyxodlc.zip archive or unpacked DLC directory\n")
+		fmt.Fprintf(stderr, "error: specify a .hexmossdlc.zip archive or unpacked DLC directory\n")
 		printDLCUsage(stderr)
 		return 2
 	}
@@ -225,9 +225,9 @@ func runDLCInstallCmd(args []string, stdout, stderr io.Writer) int {
 	if pt := inst.Manifest.ProgressionTheme; pt != nil {
 		fmt.Fprintf(stdout, "  • 成长皮肤 Skin: %s (%d tiers)\n", pt.DisplayName, len(pt.Tiers))
 	}
-	fmt.Fprintf(stdout, "  Tip: 运行 `nyxo atlas --dlc %s` 查看图鉴", inst.Manifest.ID)
+	fmt.Fprintf(stdout, "  Tip: 运行 `hexmoss atlas --dlc %s` 查看图鉴", inst.Manifest.ID)
 	if len(inst.Species) > 0 {
-		fmt.Fprintf(stdout, " · `nyxo lock --species %s --select` 立即设为伙伴", inst.Species[0])
+		fmt.Fprintf(stdout, " · `hexmoss lock --species %s --select` 立即设为伙伴", inst.Species[0])
 	}
 	fmt.Fprintln(stdout)
 	return 0
@@ -289,7 +289,7 @@ func runDLCToggleCmd(args []string, enable bool, stdout, stderr io.Writer) int {
 	}
 
 	if enable {
-		fmt.Fprintf(stdout, "✓ 已启用资料片 / Enabled DLC %q (已同步至 Nyxo.app)\n", id)
+		fmt.Fprintf(stdout, "✓ 已启用资料片 / Enabled DLC %q (已同步至 Hexmoss.app)\n", id)
 	} else {
 		fmt.Fprintf(stdout, "✓ 已停用资料片 / Disabled DLC %q (你的等级与 XP 存档不受任何影响)\n", id)
 	}
@@ -350,7 +350,7 @@ func runDLCPackCmd(args []string, stdout, stderr io.Writer) int {
 		outPath string
 		force   bool
 	)
-	fs.StringVar(&outPath, "out", "", "Output .nyxodlc.zip archive path (defaults to <id>-<version>.nyxodlc.zip)")
+	fs.StringVar(&outPath, "out", "", "Output .hexmossdlc.zip archive path (defaults to <id>-<version>.hexmossdlc.zip)")
 	fs.BoolVar(&force, "force", false, "Allow overwriting an existing output archive file")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
@@ -371,7 +371,7 @@ func runDLCPackCmd(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		cleanVer := strings.TrimPrefix(strings.TrimSpace(m.Version), "v")
-		outPath = filepath.Base(fmt.Sprintf("%s-%s.nyxodlc.zip", m.ID, cleanVer))
+		outPath = filepath.Base(fmt.Sprintf("%s-%s.hexmossdlc.zip", m.ID, cleanVer))
 	}
 
 	manifest, err := sprite.PackageDLCDirToZipWithOptions(srcDir, outPath, force)

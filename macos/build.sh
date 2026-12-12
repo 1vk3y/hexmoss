@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-APP_DIR="$SCRIPT_DIR/build/Nyxo.app"
+APP_DIR="$SCRIPT_DIR/build/Hexmoss.app"
 MACOS_DIR="$APP_DIR/Contents/MacOS"
 RES_DIR="$APP_DIR/Contents/Resources"
 RES_BIN_DIR="$RES_DIR/bin"
@@ -20,10 +20,10 @@ fi
 VERSION="${VERSION:-v0.8.0}"
 
 echo "1/4 Building bundled Go CLI & exporting bundled JSON species packs..."
-(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=${VERSION}" -o "$RES_BIN_DIR/nyxo" ./cmd/nyxo)
-"$RES_BIN_DIR/nyxo" list --builtin-only --json > "$RES_DIR/themes.json"
+(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=${VERSION}" -o "$RES_BIN_DIR/hexmoss" ./cmd/hexmoss)
+"$RES_BIN_DIR/hexmoss" list --builtin-only --json > "$RES_DIR/themes.json"
 
-echo "2/4 Compiling native Swift + AppKit Nyxo.app..."
+echo "2/4 Compiling native Swift + AppKit Hexmoss.app..."
 swiftc -O \
   -parse-as-library \
   -framework AppKit \
@@ -41,7 +41,7 @@ swiftc -O \
   "$SCRIPT_DIR/Sources/ForgeWorkshopWindow.swift" \
   "$SCRIPT_DIR/Sources/OverlayWindow.swift" \
   "$SCRIPT_DIR/Sources/main.swift" \
-  -o "$MACOS_DIR/Nyxo"
+  -o "$MACOS_DIR/Hexmoss"
 
 echo "3/4 Installing Info.plist, AppIcon & Licenses..."
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
@@ -57,9 +57,9 @@ done
 
 echo "4/4 Ad-hoc signing local bundle..."
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --sign - "$RES_BIN_DIR/nyxo" >/dev/null 2>&1 || true
+  codesign --force --sign - "$RES_BIN_DIR/hexmoss" >/dev/null 2>&1 || true
   codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 fi
 
 echo "Built: $APP_DIR"
-ls -lh "$MACOS_DIR/Nyxo" "$RES_BIN_DIR/nyxo" "$RES_DIR/themes.json"
+ls -lh "$MACOS_DIR/Hexmoss" "$RES_BIN_DIR/hexmoss" "$RES_DIR/themes.json"

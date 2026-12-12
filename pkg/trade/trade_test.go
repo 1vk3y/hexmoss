@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/adapter"
-	"github.com/1vk3y/nyxo/pkg/forge"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/adapter"
+	"github.com/1vk3y/hexmoss/pkg/forge"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
@@ -58,7 +58,7 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 	astra, _ := regAlice.Get("astra")
 	pyro, _ := regBob.Get("pyro")
 
-	// Step 1: Alice creates signed offer code NXO1
+	// Step 1: Alice creates signed offer code HMO1
 	offerCode, offerSess, err := CreateOffer(profAlice, "astra", astra, idAlice, "@alice", aliceTrades, now)
 	if err != nil {
 		t.Fatalf("CreateOffer: %v", err)
@@ -71,7 +71,7 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 		t.Fatalf("InspectCode(offer): kind=%q summary=%q err=%v", kind, summary, err)
 	}
 
-	// Step 2: Bob verifies offer (even with whitespace/linebreaks!) & creates NXA1
+	// Step 2: Bob verifies offer (even with whitespace/linebreaks!) & creates HMA1
 	wrappedOffer := offerCode[:20] + "\n  " + offerCode[20:]
 	acceptCode, parsedOffer, _, err := AcceptOffer(wrappedOffer, profBob, "pyro", pyro, idBob, "@bob", bobTrades, now.Add(time.Minute))
 	if err != nil {
@@ -81,7 +81,7 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 		t.Fatalf("parsed trade_id %q != %q", parsedOffer.TradeID, offerSess.TradeID)
 	}
 
-	// Step 3: Alice completes trade & outputs NXF1 finalize code
+	// Step 3: Alice completes trade & outputs HMF1 finalize code
 	finCode, resAlice, err := CompleteTrade(acceptCode, profAlice, regAlice, alicePacks, idAlice, aliceTrades, now.Add(2*time.Minute))
 	if err != nil {
 		t.Fatalf("CompleteTrade: %v", err)
@@ -96,8 +96,8 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 		t.Fatalf("expected first_trade achievement unlocked for Alice")
 	}
 
-	// Idempotent confirmation resend: re-submitting Bob's exact verified NXA1 returns
-	// the original NXF1 finalize code WITHOUT mutating Alice's profile!
+	// Idempotent confirmation resend: re-submitting Bob's exact verified HMA1 returns
+	// the original HMF1 finalize code WITHOUT mutating Alice's profile!
 	finResend, _, err := CompleteTrade(acceptCode, profAlice, regAlice, alicePacks, idAlice, aliceTrades, now.Add(3*time.Minute))
 	if err != nil || finResend != finCode {
 		t.Fatalf("expected idempotent finalize resend for exact same acceptCode: fin=%q err=%v", finResend, err)
@@ -117,7 +117,7 @@ func TestCommitRevealSignedTradeRoundTripAndAntiReplay(t *testing.T) {
 		t.Fatalf("expected replay CompleteTrade with a different acceptCode to fail")
 	}
 
-	// Step 4: Bob verifies NXF1 (SHA256(nonce_a) == commit_a) & receives Alice's Astra
+	// Step 4: Bob verifies HMF1 (SHA256(nonce_a) == commit_a) & receives Alice's Astra
 	resBob, err := FinishTrade(finCode, profBob, regBob, bobPacks, bobTrades, now.Add(3*time.Minute))
 	if err != nil {
 		t.Fatalf("FinishTrade: %v", err)
@@ -996,7 +996,7 @@ func TestLANHostDeliveryPendingWithoutACKAndResumeWithoutDoubleCredit(t *testing
 		t.Fatalf("unexpected DeliveryPendingError payload: %+v", pendingErr)
 	}
 
-	// GetFinalizeCode retrieves original NXF1 with DeliveryConfirmed == false.
+	// GetFinalizeCode retrieves original HMF1 with DeliveryConfirmed == false.
 	gotCode, sess, err := GetFinalizeCode(ta, info.tradeID)
 	if err != nil || gotCode != accResp.FinalizeCode || sess.DeliveryConfirmed {
 		t.Fatalf("GetFinalizeCode mismatch: codeOk=%v confirmed=%v err=%v", gotCode == accResp.FinalizeCode, sess != nil && sess.DeliveryConfirmed, err)
@@ -1381,5 +1381,70 @@ func TestAliasedCustomSpeciesTradesAliasGrowthWhilePreservingSignedName(t *testi
 	}
 	if verified, verr := forge.VerifyThemeSignature(&embedded); verr != nil || !verified {
 		t.Fatalf("embedded aliased pack signature failed: verified=%v err=%v", verified, verr)
+	}
+}
+
+func TestSettlingTradePersistsAcceptCodeAndResumesWithoutPeerCode(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
+	reg := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+
+	profA, profB := growth.NewProfile(), growth.NewProfile()
+	profA.ActiveSpecies = "astra"
+	profB.ActiveSpecies = "pyro"
+	astra, _ := reg.Get("astra")
+	pyro, _ := reg.Get("pyro")
+
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	pa, pb := filepath.Join(tmp, "pa"), filepath.Join(tmp, "pb")
+
+	off, offSess, err := CreateOffer(profA, "astra", astra, idAlice, "@alice", ta, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, _, _, err := AcceptOffer(off, profB, "pyro", pyro, idBob, "@bob", tb, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate host profile persistence failing while entering "settling".
+	badProfPath := filepath.Join(tmp, "corrupt-profile.json")
+	if err := os.WriteFile(badProfPath, []byte("{corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := CompleteTradeToProfile(acc, badProfPath, reg, pa, idAlice, ta, now); err == nil {
+		t.Fatalf("expected CompleteTradeToProfile failure on corrupt profile")
+	}
+
+	// Verify AcceptCode was persisted when entering settling, while GetFinalizeCode still blocks export.
+	if _, _, err := GetFinalizeCode(ta, offSess.TradeID); err == nil {
+		t.Fatalf("GetFinalizeCode must refuse while settling")
+	}
+
+	// Even if LAN room closed and host does NOT have peer's accept code anymore,
+	// ResumeSettlingTradeToProfile recovers cleanly using the persisted verified AcceptCode!
+	goodProfPath := filepath.Join(tmp, "alice-recovered.json")
+	if err := growth.SaveProfileAtomic(goodProfPath, profA); err != nil {
+		t.Fatal(err)
+	}
+	finCode, resA, updatedA, err := ResumeSettlingTradeToProfile(offSess.TradeID, goodProfPath, reg, pa, idAlice, ta, now)
+	if err != nil || finCode == "" || resA == nil || updatedA.TotalTrades != 1 {
+		t.Fatalf("ResumeSettlingTradeToProfile failed: err=%v finEmpty=%v res=%+v trades=%v", err, finCode == "", resA, updatedA)
+	}
+
+	// Calling ResumeSettlingTradeToProfile a second time is strictly idempotent (zero double-credit!).
+	finCode2, _, updatedA2, err := ResumeSettlingTradeToProfile(offSess.TradeID, goodProfPath, reg, pa, idAlice, ta, now)
+	if err != nil || finCode2 != finCode || updatedA2.TotalTrades != 1 {
+		t.Fatalf("repeat ResumeSettlingTradeToProfile not idempotent: err=%v same=%v trades=%v", err, finCode2 == finCode, updatedA2)
+	}
+
+	// Bob verifies the recovered finalize code and completes his side cleanly!
+	bobProfPath := filepath.Join(tmp, "bob.json")
+	_ = growth.SaveProfileAtomic(bobProfPath, profB)
+	resB, updatedB, err := FinishTradeToProfile(finCode, bobProfPath, reg, pb, tb, now)
+	if err != nil || resB.ReceivedSpecies != "astra" || updatedB.TotalTrades != 1 {
+		t.Fatalf("Bob FinishTradeToProfile after host resume failed: err=%v res=%+v trades=%v", err, resB, updatedB)
 	}
 }

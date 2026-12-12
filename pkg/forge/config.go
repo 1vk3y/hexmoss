@@ -18,14 +18,22 @@ var safeKeychainAccountRe = regexp.MustCompile(`^[a-z0-9._:@-]{1,128}$`)
 
 const (
 	ForgeConfigVersion        = 1
-	EnvForgeConfigPath        = "NYXO_FORGE_CONFIG"
+	EnvForgeConfigPath        = "HEXMOSS_FORGE_CONFIG"
 	MaxForgeConfigBytes       = 32 * 1024
-	KeychainServiceName       = "dev.nyxo.forge.apikey"
-	KeychainNativeServiceName = "dev.nyxo.forge.apikey.v2"
+	KeychainServiceName       = "dev.hexmoss.forge.apikey"
+	KeychainNativeServiceName = "dev.hexmoss.forge.apikey.v2"
 	KeychainAccountField      = "default"
 )
 
-// Supported BYOK AI providers for `nyxo forge`.
+// LegacyKeychainServiceNames lists older service names (including pre-rebrand
+// Nyxo Keychain services) searched in order during crash-safe read/migration.
+var LegacyKeychainServiceNames = []string{
+	KeychainServiceName,
+	"dev.nyxo.forge.apikey.v2",
+	"dev.nyxo.forge.apikey",
+}
+
+// Supported BYOK AI providers for `hexmoss forge`.
 const (
 	ProviderOpenAI     = "openai"
 	ProviderAnthropic  = "anthropic"
@@ -74,31 +82,31 @@ func DefaultForgeConfig() ForgeConfig {
 	}
 }
 
-// DefaultForgeConfigPath resolves ~/.config/nyxo/forge.json.
+// DefaultForgeConfigPath resolves ~/.config/hexmoss/forge.json.
 func DefaultForgeConfigPath() string {
 	if env := strings.TrimSpace(os.Getenv(EnvForgeConfigPath)); env != "" {
 		return env
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "nyxo", "forge.json")
+		return filepath.Join(xdg, "hexmoss", "forge.json")
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".config", "nyxo", "forge.json")
+		return filepath.Join(home, ".config", "hexmoss", "forge.json")
 	}
-	return filepath.Join(os.TempDir(), "nyxo-forge.json")
+	return filepath.Join(os.TempDir(), "hexmoss-forge.json")
 }
 
-// DefaultIdentityKeyPath resolves ~/.config/nyxo/creator_ed25519.key.
+// DefaultIdentityKeyPath resolves ~/.config/hexmoss/creator_ed25519.key.
 func DefaultIdentityKeyPath() string {
 	return filepath.Join(filepath.Dir(DefaultForgeConfigPath()), "creator_ed25519.key")
 }
 
-// DefaultUserPacksDir resolves ~/.config/nyxo/packs where registered species packs live.
+// DefaultUserPacksDir resolves ~/.config/hexmoss/packs where registered species packs live.
 func DefaultUserPacksDir() string {
 	return filepath.Join(filepath.Dir(DefaultForgeConfigPath()), "packs")
 }
 
-// LoadForgeConfig loads ~/.config/nyxo/forge.json, falling back to defaults if absent.
+// LoadForgeConfig loads ~/.config/hexmoss/forge.json, falling back to defaults if absent.
 func LoadForgeConfig(path string) (ForgeConfig, error) {
 	cfg := DefaultForgeConfig()
 	if strings.TrimSpace(path) == "" {
@@ -344,7 +352,7 @@ func EndpointOriginKey(rawURL string) string {
 
 // LegacyEndpointOriginKey reproduces the pre-hash host[:port] origin key used
 // by earlier builds (e.g. commit 14590f2) exclusively for explicit user-confirmed
-// Keychain migration (`nyxo forge config --migrate-keychain`).
+// Keychain migration (`hexmoss forge config --migrate-keychain`).
 func LegacyEndpointOriginKey(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Hostname() == "" {
@@ -618,7 +626,7 @@ func (c ForgeConfig) EffectiveAPIKeyEnv() string {
 	case ProviderOllama:
 		return ""
 	default:
-		return "NYXO_FORGE_API_KEY"
+		return "HEXMOSS_FORGE_API_KEY"
 	}
 }
 
@@ -649,15 +657,15 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 				return strings.TrimSpace(v), "keychain:" + acct, nil
 			}
 		}
-		return "", "", fmt.Errorf("自定义端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `nyxo forge config --provider %s --base-url %s --save-keychain` 或显式指定 `--api-key-env <ENV_VAR>`", c.EffectiveBaseURL(), c.Provider, c.EffectiveBaseURL())
+		return "", "", fmt.Errorf("自定义端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `hexmoss forge config --provider %s --base-url %s --save-keychain` 或显式指定 `--api-key-env <ENV_VAR>`", c.EffectiveBaseURL(), c.Provider, c.EffectiveBaseURL())
 	}
 	if envName := c.EffectiveAPIKeyEnv(); envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			return v, "env:" + envName, nil
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("NYXO_FORGE_API_KEY")); v != "" {
-		return v, "env:NYXO_FORGE_API_KEY", nil
+	if v := strings.TrimSpace(os.Getenv("HEXMOSS_FORGE_API_KEY")); v != "" {
+		return v, "env:HEXMOSS_FORGE_API_KEY", nil
 	}
 	if c.UseKeychain && runtime.GOOS == "darwin" {
 		acct := c.KeychainAccountForText()
@@ -666,7 +674,7 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 			return strings.TrimSpace(v), "keychain:" + acct, nil
 		}
 	}
-	return "", "", fmt.Errorf("未检测到 %s API Key：请先设置环境变量 %s，或运行 `nyxo forge config --save-keychain` 安全写入 macOS 钥匙串", c.Provider, c.EffectiveAPIKeyEnv())
+	return "", "", fmt.Errorf("未检测到 %s API Key：请先设置环境变量 %s，或运行 `hexmoss forge config --save-keychain` 安全写入 macOS 钥匙串", c.Provider, c.EffectiveAPIKeyEnv())
 }
 
 // EffectiveImageProvider returns the active BYOK image-generation provider.
@@ -775,7 +783,7 @@ func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
 	case ProviderOpenRouter:
 		return "OPENROUTER_API_KEY"
 	default:
-		return "NYXO_FORGE_IMAGE_API_KEY"
+		return "HEXMOSS_FORGE_IMAGE_API_KEY"
 	}
 }
 
@@ -803,18 +811,18 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 				}
 			}
 		}
-		return "", "", fmt.Errorf("自定义生图端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `nyxo forge config --image-provider %s --image-base-url %s --save-keychain` 或显式指定 `--image-api-key-env <ENV_VAR>`", c.EffectiveImageBaseURL(), prov, c.EffectiveImageBaseURL())
+		return "", "", fmt.Errorf("自定义生图端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `hexmoss forge config --image-provider %s --image-base-url %s --save-keychain` 或显式指定 `--image-api-key-env <ENV_VAR>`", c.EffectiveImageBaseURL(), prov, c.EffectiveImageBaseURL())
 	}
 	if envName := c.EffectiveImageAPIKeyEnv(); envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			return v, "env:" + envName, nil
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("NYXO_FORGE_IMAGE_API_KEY")); v != "" {
-		return v, "env:NYXO_FORGE_IMAGE_API_KEY", nil
+	if v := strings.TrimSpace(os.Getenv("HEXMOSS_FORGE_IMAGE_API_KEY")); v != "" {
+		return v, "env:HEXMOSS_FORGE_IMAGE_API_KEY", nil
 	}
-	if v := strings.TrimSpace(os.Getenv("NYXO_FORGE_API_KEY")); v != "" {
-		return v, "env:NYXO_FORGE_API_KEY", nil
+	if v := strings.TrimSpace(os.Getenv("HEXMOSS_FORGE_API_KEY")); v != "" {
+		return v, "env:HEXMOSS_FORGE_API_KEY", nil
 	}
 	if c.UseKeychain && runtime.GOOS == "darwin" {
 		imgAcct := c.KeychainAccountForImage()
@@ -825,10 +833,10 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 			return strings.TrimSpace(v), "keychain:" + prov, nil
 		}
 	}
-	return "", "", fmt.Errorf("未检测到 %s 生图 API Key：请设置环境变量 %s，或运行 `nyxo forge config --image-provider %s --save-keychain`", prov, c.EffectiveImageAPIKeyEnv(), prov)
+	return "", "", fmt.Errorf("未检测到 %s 生图 API Key：请设置环境变量 %s，或运行 `hexmoss forge config --image-provider %s --save-keychain`", prov, c.EffectiveImageAPIKeyEnv(), prov)
 }
 
-// ShouldUseImagePipeline decides whether `nyxo forge "<prompt>"` should route
+// ShouldUseImagePipeline decides whether `hexmoss forge "<prompt>"` should route
 // through the Image-API -> 4-frame PNG slicer pipeline instead of text-ASCII JSON.
 func (c ForgeConfig) ShouldUseImagePipeline(requestedMode string) bool {
 	switch strings.ToLower(strings.TrimSpace(requestedMode)) {

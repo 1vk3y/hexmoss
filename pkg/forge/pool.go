@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 const PoolIndexVersion = 1
@@ -161,7 +161,7 @@ func BuildPoolIndex(dir, poolName, description string) (*PoolIndex, error) {
 		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 	if idx.Name == "" {
-		idx.Name = "nyxo-community-egg-pool"
+		idx.Name = "hexmoss-community-egg-pool"
 	}
 
 	var names []string

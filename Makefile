@@ -18,13 +18,13 @@ test-race:
 	CC=/usr/bin/clang go test -race ./...
 
 build-cli:
-	GOOS=darwin GOARCH=$(GOARCH_NATIVE) CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=$(VERSION)" -o ./bin/nyxo ./cmd/nyxo
-	file ./bin/nyxo
+	GOOS=darwin GOARCH=$(GOARCH_NATIVE) CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=$(VERSION)" -o ./bin/hexmoss ./cmd/hexmoss
+	file ./bin/hexmoss
 
 install-cli:
 	mkdir -p $(BIN_DIR)
-	GOOS=darwin GOARCH=$(GOARCH_NATIVE) CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/nyxo ./cmd/nyxo
-	file $(BIN_DIR)/nyxo
+	GOOS=darwin GOARCH=$(GOARCH_NATIVE) CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/hexmoss ./cmd/hexmoss
+	file $(BIN_DIR)/hexmoss
 
 build-app:
 	./macos/build.sh

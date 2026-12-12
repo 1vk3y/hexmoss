@@ -9,7 +9,7 @@ final class StateWatcher {
     private let legacySessionsDirURL: URL
     private let legacyStateURL: URL
 
-    private let decoder = JSONDecoder.nyxoEventDecoder()
+    private let decoder = JSONDecoder.hexmossEventDecoder()
     private var rootSource: DispatchSourceFileSystemObject?
     private var sessionsSource: DispatchSourceFileSystemObject?
     private var pollTimer: Timer?
@@ -27,35 +27,35 @@ final class StateWatcher {
     var onProfileUpdate: ((GrowthProfile) -> Void)?
     var onProfilePatchError: ((String) -> Void)?
 
-    private let profileWriteQueue = DispatchQueue(label: "dev.nyxo.profile-writer", qos: .userInitiated)
+    private let profileWriteQueue = DispatchQueue(label: "dev.hexmoss.profile-writer", qos: .userInitiated)
 
     init(stateURL: URL = StateWatcher.defaultStateURL()) {
         self.stateURL = stateURL
         let baseDir = stateURL.deletingLastPathComponent()
         self.sessionsDirURL = baseDir.appendingPathComponent("sessions", isDirectory: true)
         self.profileURL = StateWatcher.defaultProfileURL(baseDir: baseDir)
-        let legacyBase = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/term-pet", isDirectory: true)
+        let legacyBase = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/nyxo", isDirectory: true)
         self.legacySessionsDirURL = legacyBase.appendingPathComponent("sessions", isDirectory: true)
         self.legacyStateURL = legacyBase.appendingPathComponent("state.json")
     }
 
     nonisolated static func defaultStateURL() -> URL {
         let env = ProcessInfo.processInfo.environment
-        if let explicit = env["NYXO_STATE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+        if let explicit = env["HEXMOSS_STATE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return URL(fileURLWithPath: explicit)
         }
         if let xdg = env["XDG_CACHE_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
             return URL(fileURLWithPath: xdg)
-                .appendingPathComponent("nyxo", isDirectory: true)
+                .appendingPathComponent("hexmoss", isDirectory: true)
                 .appendingPathComponent("state.json")
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".cache/nyxo/state.json")
+            .appendingPathComponent(".cache/hexmoss/state.json")
     }
 
     nonisolated static func defaultProfileURL(baseDir: URL) -> URL {
         let env = ProcessInfo.processInfo.environment
-        if let explicit = env["NYXO_PROFILE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+        if let explicit = env["HEXMOSS_PROFILE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return URL(fileURLWithPath: explicit)
         }
         return baseDir.appendingPathComponent("profile.json")
@@ -261,20 +261,20 @@ final class StateWatcher {
         }
     }
 
-    /// Runs the companion `nyxo` CLI asynchronously off the main thread (single
+    /// Runs the companion `hexmoss` CLI asynchronously off the main thread (single
     /// source of truth for egg adoption & hatching) and triggers immediate profile reload.
-    func runNyxoCLI(arguments: [String], onComplete: (@MainActor (Bool) -> Void)? = nil) {
+    func runHexmossCLI(arguments: [String], onComplete: (@MainActor (Bool) -> Void)? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var candidates: [String] = []
-        // Prefer the signed bundled CLI inside Nyxo.app first so DMG-only installs
+        // Prefer the signed bundled CLI inside Hexmoss.app first so DMG-only installs
         // work out of the box and never invoke an untrusted local binary first.
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/nyxo").path {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/hexmoss").path {
             candidates.append(bundled)
         }
         candidates.append(contentsOf: [
-            "\(home)/.local/bin/nyxo",
-            "/opt/homebrew/bin/nyxo",
-            "/usr/local/bin/nyxo",
+            "\(home)/.local/bin/hexmoss",
+            "/opt/homebrew/bin/hexmoss",
+            "/usr/local/bin/hexmoss",
         ])
         guard let binPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             onComplete?(false)

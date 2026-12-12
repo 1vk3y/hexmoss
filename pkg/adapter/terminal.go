@@ -10,7 +10,7 @@ import (
 )
 
 // TerminalContext captures the terminal emulator, session/pane identity, TTY,
-// and long-lived host AI CLI PID inherited when `nyxo emit` runs inside a
+// and long-lived host AI CLI PID inherited when `hexmoss emit` runs inside a
 // hook or `title` command.
 type TerminalContext struct {
 	Program   string
@@ -28,7 +28,7 @@ func DetectTerminalContext() TerminalContext {
 		SessionID: detectTerminalSessionID(),
 	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		if os.Getenv("NYXO_NO_HOST_DETECT") == "" {
+		if os.Getenv("HEXMOSS_NO_HOST_DETECT") == "" {
 			ctx.HostPID, ctx.TTY = detectHostProcessAndTTY(os.Getppid())
 		}
 	}

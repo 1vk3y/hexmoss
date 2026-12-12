@@ -61,8 +61,8 @@ jobs:
           CLEAN_VER: ${{ steps.ver.outputs.clean }}
         run: |
           set -euo pipefail
-          CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
-          DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
+          CLI_TAR="hexmoss_${CLEAN_VER}_darwin_universal.tar.gz"
+          DMG_FILE="Hexmoss-${CLEAN_VER}-universal.dmg"
           CLI_SHA="$(awk -v f="$CLI_TAR" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           DMG_SHA="$(awk -v f="$DMG_FILE" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           if [[ ! "$CLI_SHA" =~ ^[0-9a-f]{64}$ ]]; then
@@ -74,10 +74,10 @@ jobs:
             exit 1
           fi
           mkdir -p dist/homebrew/Formula dist/homebrew/Casks
-          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${CLI_SHA}/g" packaging/homebrew/nyxo.rb > dist/homebrew/Formula/nyxo.rb
-          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${DMG_SHA}/g" packaging/homebrew/nyxo-app.rb > dist/homebrew/Casks/nyxo-app.rb
-          ruby -c dist/homebrew/Formula/nyxo.rb
-          ruby -c dist/homebrew/Casks/nyxo-app.rb
+          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${CLI_SHA}/g" packaging/homebrew/hexmoss.rb > dist/homebrew/Formula/hexmoss.rb
+          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${DMG_SHA}/g" packaging/homebrew/hexmoss-app.rb > dist/homebrew/Casks/hexmoss-app.rb
+          ruby -c dist/homebrew/Formula/hexmoss.rb
+          ruby -c dist/homebrew/Casks/hexmoss-app.rb
           echo "cli_sha=${CLI_SHA}" >> "$GITHUB_OUTPUT"
           echo "dmg_sha=${DMG_SHA}" >> "$GITHUB_OUTPUT"
 
@@ -98,10 +98,10 @@ jobs:
       - name: Upload dry-run artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: nyxo-dryrun-${{ steps.ver.outputs.clean }}
+          name: hexmoss-dryrun-${{ steps.ver.outputs.clean }}
           path: |
-            dist/nyxo_${{ steps.ver.outputs.clean }}_darwin_universal.tar.gz
-            dist/Nyxo-${{ steps.ver.outputs.clean }}-universal.dmg
+            dist/hexmoss_${{ steps.ver.outputs.clean }}_darwin_universal.tar.gz
+            dist/Hexmoss-${{ steps.ver.outputs.clean }}-universal.dmg
             dist/SHA256SUMS.txt
             dist/homebrew/
 
@@ -152,8 +152,8 @@ jobs:
           done
 
           CLEAN_VER="${REF_NAME#v}"
-          CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
-          DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
+          CLI_TAR="hexmoss_${CLEAN_VER}_darwin_universal.tar.gz"
+          DMG_FILE="Hexmoss-${CLEAN_VER}-universal.dmg"
           REUSE_EXISTING="false"
 
           # Same-tag rerun protection:
@@ -163,7 +163,7 @@ jobs:
           #   reuse its public SHA256SUMS.txt to avoid overwriting live binaries; the
           #   subsequent public verification step independently re-downloads and
           #   cryptographically verifies commit SHA, Developer ID, and Apple notarization
-          #   before touching 1vk3y/homebrew-nyxo.
+          #   before touching 1vk3y/homebrew-hexmoss.
           if gh release view "$REF_NAME" --json isDraft,assets > "$RUNNER_TEMP/existing-release.json" 2>/dev/null; then
             EXISTING_IS_DRAFT="$(jq -r '.isDraft' "$RUNNER_TEMP/existing-release.json")"
             jq -r '.assets[].name' "$RUNNER_TEMP/existing-release.json" > "$RUNNER_TEMP/existing-assets.txt"
@@ -177,7 +177,7 @@ jobs:
               REUSE_EXISTING="true"
               mkdir -p dist
               curl -fsSL --max-time 60 \
-                "https://github.com/1vk3y/nyxo/releases/download/${REF_NAME}/SHA256SUMS.txt" \
+                "https://github.com/1vk3y/hexmoss/releases/download/${REF_NAME}/SHA256SUMS.txt" \
                 -o dist/SHA256SUMS.txt
               echo "Found published non-draft release ${REF_NAME}; will verify public artifacts and sync Homebrew tap."
             else
@@ -206,7 +206,7 @@ jobs:
           NOTARY_KEY_B64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
         run: |
           set -euo pipefail
-          KEYCHAIN="$RUNNER_TEMP/nyxo-signing.keychain-db"
+          KEYCHAIN="$RUNNER_TEMP/hexmoss-signing.keychain-db"
           KC_PASS="$(uuidgen)"
           security create-keychain -p "$KC_PASS" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
@@ -240,8 +240,8 @@ jobs:
           CLEAN_VER: ${{ steps.ver.outputs.clean }}
         run: |
           set -euo pipefail
-          CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
-          DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
+          CLI_TAR="hexmoss_${CLEAN_VER}_darwin_universal.tar.gz"
+          DMG_FILE="Hexmoss-${CLEAN_VER}-universal.dmg"
           CLI_SHA="$(awk -v f="$CLI_TAR" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           DMG_SHA="$(awk -v f="$DMG_FILE" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           if [[ ! "$CLI_SHA" =~ ^[0-9a-f]{64}$ ]]; then
@@ -253,10 +253,10 @@ jobs:
             exit 1
           fi
           mkdir -p dist/homebrew/Formula dist/homebrew/Casks
-          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${CLI_SHA}/g" packaging/homebrew/nyxo.rb > dist/homebrew/Formula/nyxo.rb
-          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${DMG_SHA}/g" packaging/homebrew/nyxo-app.rb > dist/homebrew/Casks/nyxo-app.rb
-          ruby -c dist/homebrew/Formula/nyxo.rb
-          ruby -c dist/homebrew/Casks/nyxo-app.rb
+          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${CLI_SHA}/g" packaging/homebrew/hexmoss.rb > dist/homebrew/Formula/hexmoss.rb
+          sed -e "s/__VERSION__/${CLEAN_VER}/g" -e "s/__SHA256__/${DMG_SHA}/g" packaging/homebrew/hexmoss-app.rb > dist/homebrew/Casks/hexmoss-app.rb
+          ruby -c dist/homebrew/Formula/hexmoss.rb
+          ruby -c dist/homebrew/Casks/hexmoss-app.rb
           echo "cli_sha=${CLI_SHA}" >> "$GITHUB_OUTPUT"
           echo "dmg_sha=${DMG_SHA}" >> "$GITHUB_OUTPUT"
 
@@ -269,8 +269,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$RELEASE_TAG" \
-            "dist/nyxo_${CLEAN_VER}_darwin_universal.tar.gz" \
-            "dist/Nyxo-${CLEAN_VER}-universal.dmg" \
+            "dist/hexmoss_${CLEAN_VER}_darwin_universal.tar.gz" \
+            "dist/Hexmoss-${CLEAN_VER}-universal.dmg" \
             "dist/SHA256SUMS.txt" \
             --title "$RELEASE_TAG" \
             --generate-notes
@@ -294,7 +294,7 @@ jobs:
           chmod +x ./scripts/verify_public_release.sh
           ./scripts/verify_public_release.sh
 
-      - name: Push & verify updated Formula & Cask in 1vk3y/homebrew-nyxo
+      - name: Push & verify updated Formula & Cask in 1vk3y/homebrew-hexmoss
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
@@ -303,17 +303,17 @@ jobs:
           DMG_SHA: ${{ steps.sums.outputs.dmg_sha }}
         run: |
           set -euo pipefail
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/1vk3y/homebrew-nyxo.git" "$RUNNER_TEMP/homebrew-nyxo"
-          mkdir -p "$RUNNER_TEMP/homebrew-nyxo/Formula" "$RUNNER_TEMP/homebrew-nyxo/Casks"
-          cp dist/homebrew/Formula/nyxo.rb "$RUNNER_TEMP/homebrew-nyxo/Formula/nyxo.rb"
-          cp dist/homebrew/Casks/nyxo-app.rb "$RUNNER_TEMP/homebrew-nyxo/Casks/nyxo-app.rb"
-          cd "$RUNNER_TEMP/homebrew-nyxo"
-          git config user.name "nyxo-release-bot"
-          git config user.email "release@nyxo.dev"
-          git add Formula/nyxo.rb Casks/nyxo-app.rb
-          git diff --cached --quiet || (git commit -m "chore: release nyxo ${RELEASE_TAG}" && git push origin main)
-          grep -Fq "version \"${CLEAN_VER}\"" Formula/nyxo.rb
-          grep -Fq "sha256 \"${CLI_SHA}\"" Formula/nyxo.rb
-          grep -Fq "version \"${CLEAN_VER}\"" Casks/nyxo-app.rb
-          grep -Fq "sha256 \"${DMG_SHA}\"" Casks/nyxo-app.rb
-          echo "Verified 1vk3y/homebrew-nyxo points to ${RELEASE_TAG} (CLI=${CLI_SHA}, DMG=${DMG_SHA})."
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/1vk3y/homebrew-hexmoss.git" "$RUNNER_TEMP/homebrew-hexmoss"
+          mkdir -p "$RUNNER_TEMP/homebrew-hexmoss/Formula" "$RUNNER_TEMP/homebrew-hexmoss/Casks"
+          cp dist/homebrew/Formula/hexmoss.rb "$RUNNER_TEMP/homebrew-hexmoss/Formula/hexmoss.rb"
+          cp dist/homebrew/Casks/hexmoss-app.rb "$RUNNER_TEMP/homebrew-hexmoss/Casks/hexmoss-app.rb"
+          cd "$RUNNER_TEMP/homebrew-hexmoss"
+          git config user.name "hexmoss-release-bot"
+          git config user.email "release@hexmoss.dev"
+          git add Formula/hexmoss.rb Casks/hexmoss-app.rb
+          git diff --cached --quiet || (git commit -m "chore: release hexmoss ${RELEASE_TAG}" && git push origin main)
+          grep -Fq "version \"${CLEAN_VER}\"" Formula/hexmoss.rb
+          grep -Fq "sha256 \"${CLI_SHA}\"" Formula/hexmoss.rb
+          grep -Fq "version \"${CLEAN_VER}\"" Casks/hexmoss-app.rb
+          grep -Fq "sha256 \"${DMG_SHA}\"" Casks/hexmoss-app.rb
+          echo "Verified 1vk3y/homebrew-hexmoss points to ${RELEASE_TAG} (CLI=${CLI_SHA}, DMG=${DMG_SHA})."

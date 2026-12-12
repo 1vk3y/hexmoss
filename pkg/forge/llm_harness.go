@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // ForgePromptOptions controls BYOK LLM pixel-creature generation via the deterministic Harness.
@@ -44,7 +44,7 @@ type llmMessage struct {
 }
 
 // llmBlueprint is the compact creative JSON schema requested from the LLM; the
-// deterministic Harness expands verified keyframes into all 7 Nyxo states so
+// deterministic Harness expands verified keyframes into all 7 Hexmoss states so
 // token usage stays lean and pixel alignment accuracy stays high.
 type llmBlueprint struct {
 	Slug        string              `json:"slug"`
@@ -179,7 +179,7 @@ func ForgeWithLLM(ctx context.Context, opts ForgePromptOptions) (*ForgeResult, e
 }
 
 func buildHarnessSystemPrompt(pxW, pxH, stages int) string {
-	return fmt.Sprintf(`You are Nyxo Forge, an expert cyber-pixel creature designer.
+	return fmt.Sprintf(`You are Hexmoss Forge, an expert cyber-pixel creature designer.
 Output ONLY a single raw JSON object (no markdown fences, no commentary).
 
 CRITICAL DESIGN RULES:
@@ -215,7 +215,7 @@ JSON SCHEMA:
 
 func buildHarnessUserPrompt(prompt, slugHint, elemHint, locHint string, pxW, pxH, stages int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Design an original cyber-pixel creature for Nyxo based on this concept:\n%s\n\n", prompt)
+	fmt.Fprintf(&b, "Design an original cyber-pixel creature for Hexmoss based on this concept:\n%s\n\n", prompt)
 	fmt.Fprintf(&b, "Canvas: %dx%d pixels (%d evolution stage(s)).\n", pxW, pxH, stages)
 	if strings.TrimSpace(slugHint) != "" {
 		fmt.Fprintf(&b, "Use slug: %q.\n", normalizeSlug(slugHint))

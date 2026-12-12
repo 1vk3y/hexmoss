@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // CreatorIdentity holds the user's local Ed25519 signing keypair used to stamp
@@ -228,7 +228,7 @@ func ComputeGenomeHash(t *sprite.Theme) (string, error) {
 }
 
 func creatorSignaturePayload(genome, handle, tag string) []byte {
-	return []byte("nyxo:creator:v2\x00" + strings.TrimSpace(genome) + "\x00" + strings.TrimSpace(handle) + "\x00" + strings.TrimSpace(tag))
+	return []byte("hexmoss:creator:v2\x00" + strings.TrimSpace(genome) + "\x00" + strings.TrimSpace(handle) + "\x00" + strings.TrimSpace(tag))
 }
 
 // StampTheme computes GenomeHash and stamps an Ed25519-signed Creator Tag onto t.

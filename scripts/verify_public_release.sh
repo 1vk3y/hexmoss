@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Independently verifies release artifacts BEFORE updating 1vk3y/homebrew-nyxo:
+# Independently verifies release artifacts BEFORE updating 1vk3y/homebrew-hexmoss:
 #   - VERIFY_MODE=public (default, formal release):
 #       1. Downloads CLI tarball, DMG, and SHA256SUMS.txt WITHOUT authentication
 #       2. Verifies SHA-256 checksums match both SHA256SUMS.txt and expected hashes
 #       3. Verifies both CLI slices (arm64 + x86_64) record EXPECTED_SHA & vcs.modified=false
-#       4. Verifies exact EXPECTED_DEVELOPER_ID + Hardened Runtime on CLI & Nyxo.app
+#       4. Verifies exact EXPECTED_DEVELOPER_ID + Hardened Runtime on CLI & Hexmoss.app
 #       5. Verifies Apple notarization staple (xcrun stapler validate) & Gatekeeper (spctl)
 #       6. Mounts DMG, confirms tarball CLI == DMG-embedded CLI, and cleanly unmounts DMG
 #   - VERIFY_MODE=dry-run (unsigned dry-run CI):
@@ -32,14 +32,14 @@ else
   RELEASE_TAG="${RELEASE_TAG:-v${CLEAN_VER}}"
 fi
 
-REPO_SLUG="${REPO_SLUG:-1vk3y/nyxo}"
-CLI_TAR="nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
-DMG_FILE="Nyxo-${CLEAN_VER}-universal.dmg"
+REPO_SLUG="${REPO_SLUG:-1vk3y/hexmoss}"
+CLI_TAR="hexmoss_${CLEAN_VER}_darwin_universal.tar.gz"
+DMG_FILE="Hexmoss-${CLEAN_VER}-universal.dmg"
 BASE_URL="https://github.com/${REPO_SLUG}/releases/download/${RELEASE_TAG}"
 
 WORK_BASE="${TMPDIR:-/tmp}"
 WORK_BASE="${WORK_BASE%/}"
-WORK_DIR="$(mktemp -d "${WORK_BASE}/nyxo-pub-verify.XXXXXX")"
+WORK_DIR="$(mktemp -d "${WORK_BASE}/hexmoss-pub-verify.XXXXXX")"
 WORK_DIR="$(cd "$WORK_DIR" && pwd -P)"
 MNT_DIR="${WORK_DIR}/mnt"
 DMG_ATTACHED=0
@@ -134,7 +134,7 @@ echo "==> [Verify 3/5] Inspecting CLI binary commit SHA & signature on both slic
 CLI_DIR="$WORK_DIR/cli"
 mkdir -p "$CLI_DIR"
 tar -xzf "${WORK_DIR}/${CLI_TAR}" -C "$CLI_DIR"
-CLI_BIN="$CLI_DIR/nyxo"
+CLI_BIN="$CLI_DIR/hexmoss"
 test -x "$CLI_BIN"
 
 LIPO_OUT="$(lipo -info "$CLI_BIN")"
@@ -155,7 +155,7 @@ for arch in arm64 x86_64; do
       exit 1
     fi
   fi
-  SLICE_BIN="$WORK_DIR/nyxo-${arch}"
+  SLICE_BIN="$WORK_DIR/hexmoss-${arch}"
   lipo -thin "$arch" "$CLI_BIN" -output "$SLICE_BIN"
   BUILD_INFO="$(go version -m "$SLICE_BIN")"
   if [[ "$BUILD_INFO" != *"vcs.revision=${EXPECTED_SHA}"* ]]; then
@@ -169,7 +169,7 @@ for arch in arm64 x86_64; do
   fi
 done
 
-echo "==> [Verify 4/5] Mounting DMG and inspecting Nyxo.app..."
+echo "==> [Verify 4/5] Mounting DMG and inspecting Hexmoss.app..."
 if [ "$VERIFY_MODE" = "public" ]; then
   xcrun stapler validate "${WORK_DIR}/${DMG_FILE}"
 fi
@@ -179,14 +179,14 @@ ATTACH_OUT="$(hdiutil attach "${WORK_DIR}/${DMG_FILE}" -nobrowse -readonly -moun
 DMG_ATTACHED=1
 DMG_DEV="$(printf '%s\n' "$ATTACH_OUT" | awk '$1 ~ /^\/dev\/disk/ {print $1; exit}')"
 
-APP_PATH="$MNT_DIR/Nyxo.app"
+APP_PATH="$MNT_DIR/Hexmoss.app"
 test -d "$APP_PATH"
 
 if [ "$VERIFY_MODE" = "public" ]; then
   codesign --verify --deep --strict --verbose=2 "$APP_PATH"
   APP_CS_INFO="$(codesign -dvv "$APP_PATH" 2>&1)"
   if [[ "$APP_CS_INFO" != *"Authority=${EXPECTED_DEVELOPER_ID}"* ]] || [[ "$APP_CS_INFO" != *"(runtime)"* ]]; then
-    echo "ERROR: Nyxo.app signature does not match expected Developer ID '${EXPECTED_DEVELOPER_ID}' + Hardened Runtime" >&2
+    echo "ERROR: Hexmoss.app signature does not match expected Developer ID '${EXPECTED_DEVELOPER_ID}' + Hardened Runtime" >&2
     printf '%s\n' "$APP_CS_INFO" >&2
     exit 1
   fi
@@ -194,11 +194,11 @@ if [ "$VERIFY_MODE" = "public" ]; then
 fi
 
 echo "==> [Verify 5/5] Confirming tarball CLI and DMG-embedded CLI are byte-identical & detaching DMG..."
-cmp -s "$CLI_BIN" "$APP_PATH/Contents/Resources/bin/nyxo"
+cmp -s "$CLI_BIN" "$APP_PATH/Contents/Resources/bin/hexmoss"
 
 detach_dmg
 if [ -d "$APP_PATH" ]; then
-  echo "ERROR: DMG mountpoint still contains Nyxo.app after detach (${MNT_DIR})" >&2
+  echo "ERROR: DMG mountpoint still contains Hexmoss.app after detach (${MNT_DIR})" >&2
   exit 1
 fi
 

@@ -10,8 +10,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/growth"
 )
 
 func runConfigCmd(args []string, stdout, stderr io.Writer) int {
@@ -22,7 +22,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 		configFile string
 		asJSON     bool
 	)
-	fs.StringVar(&configFile, "config-file", config.DefaultConfigPath(), "Config JSON path (default ~/.config/nyxo/config.json)")
+	fs.StringVar(&configFile, "config-file", config.DefaultConfigPath(), "Config JSON path (default ~/.config/hexmoss/config.json)")
 	fs.BoolVar(&asJSON, "json", false, "Output raw config JSON")
 	if err := fs.Parse(movePositionalAfterFlags(args)); err != nil {
 		if err == flag.ErrHelp {
@@ -37,7 +37,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 		action = strings.ToLower(strings.TrimSpace(pos[0]))
 	}
 
-	// Interactive TUI by default when user runs bare `nyxo config` in a TTY!
+	// Interactive TUI by default when user runs bare `hexmoss config` in a TTY!
 	if action == "" {
 		if !asJSON && isWriterTTY(stdout) {
 			return runConfigInteractive(configFile, stdout, stderr)
@@ -68,7 +68,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 
 	case "get":
 		if len(pos) < 2 {
-			fmt.Fprintln(stderr, "usage: nyxo config get <key>")
+			fmt.Fprintln(stderr, "usage: hexmoss config get <key>")
 			return 2
 		}
 		cfg, _ := config.Load(configFile)
@@ -82,7 +82,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer) int {
 
 	case "set":
 		if len(pos) < 3 {
-			fmt.Fprintln(stderr, "usage: nyxo config set <key> <value>")
+			fmt.Fprintln(stderr, "usage: hexmoss config set <key> <value>")
 			return 2
 		}
 		cfg, _ := config.Load(configFile)
@@ -188,5 +188,5 @@ func renderConfigTable(stdout io.Writer, configFile string, cfg config.Config) {
 		Padding(0, 1).
 		Render(strings.Join(lines, "\n"))
 	fmt.Fprintln(stdout, box)
-	fmt.Fprintln(stdout, defStyle.Render("  Tip: 直接运行 `nyxo config` 进入交互式开关面板 · 或 `nyxo config set <key> <value>`"))
+	fmt.Fprintln(stdout, defStyle.Render("  Tip: 直接运行 `hexmoss config` 进入交互式开关面板 · 或 `hexmoss config set <key> <value>`"))
 }

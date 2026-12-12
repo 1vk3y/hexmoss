@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 func TestPoolSyncBlocksRemoteLocalFileAndTraversal(t *testing.T) {
@@ -288,11 +288,11 @@ func TestCustomGatewayNeverReadsOfficialProviderEnvVars(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-official-openai-secret")
 	t.Setenv("GEMINI_API_KEY", "AIza-official-gemini-secret")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-official-secret")
-	t.Setenv("NYXO_FORGE_API_KEY", "sk-generic-forge-secret")
-	t.Setenv("NYXO_FORGE_IMAGE_API_KEY", "sk-generic-img-secret")
+	t.Setenv("HEXMOSS_FORGE_API_KEY", "sk-generic-forge-secret")
+	t.Setenv("HEXMOSS_FORGE_IMAGE_API_KEY", "sk-generic-img-secret")
 	t.Setenv("MY_GATEWAY_KEY", "gw-bound-secret")
 
-	// 1. Custom text gateway WITHOUT explicit origin-bound env MUST NOT read OPENAI_API_KEY or NYXO_FORGE_API_KEY!
+	// 1. Custom text gateway WITHOUT explicit origin-bound env MUST NOT read OPENAI_API_KEY or HEXMOSS_FORGE_API_KEY!
 	cfg := DefaultForgeConfig()
 	cfg.SetProvider(ProviderOpenAI)
 	cfg.SetBaseURL("https://my-gateway.example.com/v1")
@@ -306,7 +306,7 @@ func TestCustomGatewayNeverReadsOfficialProviderEnvVars(t *testing.T) {
 		t.Fatalf("unexpected legacy keychain account: %q", leg)
 	}
 
-	// 2. Custom image gateway WITHOUT explicit origin-bound env MUST NOT read GEMINI_API_KEY or NYXO_FORGE_IMAGE_API_KEY!
+	// 2. Custom image gateway WITHOUT explicit origin-bound env MUST NOT read GEMINI_API_KEY or HEXMOSS_FORGE_IMAGE_API_KEY!
 	imgCfg := DefaultForgeConfig()
 	imgCfg.SetImageProvider(ProviderGemini)
 	imgCfg.SetImageBaseURL("https://my-img-gateway.example.com/v1beta")

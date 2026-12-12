@@ -15,10 +15,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/1vk3y/nyxo/pkg/adapter"
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/adapter"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=v0.8.0".
@@ -74,8 +74,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runPreviewCmd(rest, stdout, stderr)
 	case "list", "ls":
 		return runListCmd(rest, stdout, stderr)
+	case "migrate-legacy":
+		return runMigrateLegacyCmd(rest, stdout, stderr)
 	case "version", "-v", "--version":
-		fmt.Fprintf(stdout, "nyxo %s\n", Version)
+		fmt.Fprintf(stdout, "hexmoss %s\n", Version)
 		return 0
 	case "help", "-h", "--help":
 		printUsage(stdout)
@@ -88,22 +90,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `nyxo %s (/ˈnɪk.soʊ/) — AI 终端数字共生图鉴与免分屏伴侣
+	fmt.Fprintf(w, `hexmoss %s (/ˈhɛks.mɔs/) — AI 终端数字共生图鉴与免分屏伴侣
 
 Usage:
-  nyxo <command> [flags]
+  hexmoss <command> [flags]
 
 Commands:
   start     交互式开局向导：挑选御三家或 3 枚候选神秘蛋（支持 --pick / --fast）
   hatch     查看神秘蛋双因子孵化进度（真实时长 + AI 热量）并触发破壳诞生
-  config    交互式配置开关面板 (TTY) 或 list/get/set/reset，与 Nyxo.app 双向实时同步
+  config    交互式配置开关面板 (TTY) 或 list/get/set/reset，与 Hexmoss.app 双向实时同步
   stats     查看成长档案、5 维 AI 养分、等级 XP 进度条、成就与多 CLI 统计
   atlas     查看图鉴名录、属性对照与各阶段解锁状态
   evolve    手动确认并触发达到门槛的小怪兽进化仪式
   lock      管理定形锁 (Lock)、切换已解锁形态或切换活跃伙伴物种
   forge     创意工坊：PNG 图像转像素包、BYOK AI 造兽 Harness、沙箱校验与蛋池管理
-  dlc       资料片扩展：安装/启停/卸载/打包 .nyxodlc.zip 主题扩展包与成长换肤
-  trade     端到端签名交换：离线三步码 (NXO1/NXA1/NXF1)、局域网直连房间与棱彩 (Chroma) 异变
+  dlc       资料片扩展：安装/启停/卸载/打包 .hexmossdlc.zip 主题扩展包与成长换肤
+  trade     端到端签名交换：离线三步码 (HMO1/HMA1/HMF1)、局域网直连房间与棱彩 (Chroma) 异变
   nickname     查看或修改小怪兽昵称（支持 --clear 恢复默认名称，限制宽度与安全字符）
   personality  查看或切换小怪兽性格（安静 calm / 进取 driven / 调皮 playful / 暴躁 feisty）
   emit      接收并归一化 agy / Claude / Gemini / Codex / OpenCode 事件
@@ -112,18 +114,19 @@ Commands:
   tmux      在 tmux 右侧开启 28 列无焦点伴侣分屏
   preview   非交互式预览 TrueColor 像素物种与进化阶段 (--stage 1|2|3)
   list      列出内置与本地发现的 JSON 物种包与神秘蛋 (支持 --json 导出)
+  migrate-legacy  无损复制旧版 ~/.cache/nyxo 与 ~/.config/nyxo 存档至 Hexmoss（不覆盖现有文件）
   version   显示版本信息
 
 Examples:
-  nyxo start
-  nyxo hatch
-  nyxo config
-  nyxo stats
-  nyxo atlas
-  nyxo preview sylva --stage 2
-  nyxo init claude
+  hexmoss start
+  hexmoss hatch
+  hexmoss config
+  hexmoss stats
+  hexmoss atlas
+  hexmoss preview sylva --stage 2
+  hexmoss init claude
 
-Run "nyxo <command> --help" for command-specific flags.
+Run "hexmoss <command> --help" for command-specific flags.
 `, Version)
 }
 
@@ -169,7 +172,7 @@ func runWatchCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&speciesName, "species", cfg.ActiveSpecies, "Species slug (astra, pyro, or local JSON pack)")
 	fs.StringVar(&schemeFlag, "color-scheme", "auto", "Terminal background adaptation: auto, dark, or light")
 	fs.StringVar(&speedFlag, "speed", cfg.Speed, "Animation speed: fast, medium, slow, or off")
-	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path populated by `nyxo emit`")
+	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path populated by `hexmoss emit`")
 	fs.StringVar(&customDir, "custom-dir", "", "Optional extra directory for custom *.json species packs")
 	fs.DurationVar(&idleAfter, "idle-after", adapter.DefaultIdleAfter, "Decay stale active states back to idle after duration (0 disables)")
 	fs.BoolVar(&demoMode, "demo", false, "Start in auto-cycling demo carousel mode")
@@ -235,7 +238,7 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&stateFlag, "state", "", "Explicit state override: idle, working, subagents, approval, or error")
 	fs.StringVar(&labelFlag, "label", "", "Optional short activity label (sanitized)")
 	fs.IntVar(&subagentsFlag, "subagents", -1, "Optional running subagent count override")
-	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path read by `nyxo watch` / Nyxo.app")
+	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path read by `hexmoss watch` / Hexmoss.app")
 	fs.BoolVar(&passthroughTitle, "passthrough-title", false, "Print a clean single-line window title to stdout (for agy `title` integration)")
 	fs.BoolVar(&jsonOK, "json-ok", false, "Print \"{}\" to stdout on exit 0 (for strict JSON hook hosts such as Gemini CLI)")
 	fs.BoolVar(&quiet, "quiet", false, "Suppress non-fatal parse errors and exit 0 so upstream CLI hooks never fail")
@@ -498,7 +501,7 @@ func runTmuxCmd(args []string, stdout, stderr io.Writer) int {
 
 	binPath, err := os.Executable()
 	if err != nil || strings.TrimSpace(binPath) == "" {
-		binPath = "nyxo"
+		binPath = "hexmoss"
 	}
 	tmuxArgs := buildTmuxSplitArgs(binPath, width, speciesName, schemeFlag, speedFlag, stateFile, customDir, demoMode, minimal)
 
@@ -507,7 +510,7 @@ func runTmuxCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if strings.TrimSpace(os.Getenv("TMUX")) == "" {
-		fmt.Fprintf(stderr, "error: not inside a tmux session ($TMUX is empty).\nRun `nyxo watch --species %s` or launch Nyxo.app instead.\n", speciesName)
+		fmt.Fprintf(stderr, "error: not inside a tmux session ($TMUX is empty).\nRun `hexmoss watch --species %s` or launch Hexmoss.app instead.\n", speciesName)
 		return 1
 	}
 

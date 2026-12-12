@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 func TestParseSourceAndAliases(t *testing.T) {
@@ -73,7 +73,7 @@ func TestNormalizeAutoDetectionAcrossCLIs(t *testing.T) {
 		},
 		{
 			name:      "agy startup snapshot detected via conversation_id",
-			raw:       `{"conversation_id":"conv-boot","model":{"id":"gemini-4","display_name":"Gemini 4"},"workspace":{"current_dir":"/workspace/nyxo"}}`,
+			raw:       `{"conversation_id":"conv-boot","model":{"id":"gemini-4","display_name":"Gemini 4"},"workspace":{"current_dir":"/workspace/hexmoss"}}`,
 			wantSrc:   SourceAgy,
 			wantState: sprite.StateIdle,
 		},
@@ -294,10 +294,10 @@ func TestNormalizeNestedAgyOfficialSnapshot(t *testing.T) {
 		"tool_confirmation_pending": false,
 		"subagents": [{"name": "research", "status": "running"}],
 		"model": {"id": "gemini-4", "display_name": "Gemini 4"},
-		"workspace": {"current_dir": "/workspace/nyxo", "project_dir": "/workspace/nyxo"},
+		"workspace": {"current_dir": "/workspace/hexmoss", "project_dir": "/workspace/hexmoss"},
 		"vcs": {"branch": "main", "dirty": true},
 		"context_window": {"used_percentage": 42.6},
-		"cwd": "/workspace/nyxo"
+		"cwd": "/workspace/hexmoss"
 	}`)
 
 	ev, err := Normalize(SourceAuto, raw, now)
@@ -310,8 +310,8 @@ func TestNormalizeNestedAgyOfficialSnapshot(t *testing.T) {
 	if ev.Model != "Gemini 4" || ev.Branch != "main" || ev.ContextPct != 43 || ev.SessionID != "conv-1" {
 		t.Fatalf("unexpected metadata: model=%q branch=%q ctx=%d sid=%q", ev.Model, ev.Branch, ev.ContextPct, ev.SessionID)
 	}
-	if title := FormatAgyTitle(raw); title != "⚡ agy · nyxo" {
-		t.Fatalf("FormatAgyTitle nested = %q, want %q", title, "⚡ agy · nyxo")
+	if title := FormatAgyTitle(raw); title != "⚡ agy · hexmoss" {
+		t.Fatalf("FormatAgyTitle nested = %q, want %q", title, "⚡ agy · hexmoss")
 	}
 }
 
@@ -427,8 +427,8 @@ func TestInitSnippetsAllSources(t *testing.T) {
 		if err != nil {
 			t.Fatalf("InitSnippet(%q) failed: %v", src, err)
 		}
-		if !strings.Contains(snippet, "nyxo") || !strings.Contains(snippet, "emit") {
-			t.Fatalf("InitSnippet(%q) missing nyxo emit command:\n%s", src, snippet)
+		if !strings.Contains(snippet, "hexmoss") || !strings.Contains(snippet, "emit") {
+			t.Fatalf("InitSnippet(%q) missing hexmoss emit command:\n%s", src, snippet)
 		}
 	}
 	if _, err := InitSnippet(SourceGeneric, ""); err == nil {

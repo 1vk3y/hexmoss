@@ -23,13 +23,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/forge"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/forge"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 const (
-	roomTokenHeader      = "X-Nyxo-Room-Token"
+	roomTokenHeader      = "X-Hexmoss-Room-Token"
 	lanCertPinBytes      = 12 // 96-bit SHA-256 fingerprint of ephemeral TLS cert
 	lanCertPinHexLen     = lanCertPinBytes * 2
 	lanRoomSecretLen     = 6
@@ -39,8 +39,8 @@ const (
 // DeliveryPendingError indicates the host settled and persisted its local side
 // of the trade, but the LAN room ended before receiving the peer's /v1/ack
 // delivery confirmation. The host can safely redeliver the exact same FinalCode
-// without double-crediting via `nyxo trade code <TradeID>` or
-// `nyxo trade host --resume <TradeID>`.
+// without double-crediting via `hexmoss trade code <TradeID>` or
+// `hexmoss trade host --resume <TradeID>`.
 type DeliveryPendingError struct {
 	TradeID   string
 	FinalCode string
@@ -49,7 +49,7 @@ type DeliveryPendingError struct {
 }
 
 func (e *DeliveryPendingError) Error() string {
-	return fmt.Sprintf("host settled trade %s locally, but peer delivery ACK was not received before room closed (%v); recover without double-crediting via `nyxo trade code %s` or `nyxo trade host --resume %s`",
+	return fmt.Sprintf("host settled trade %s locally, but peer delivery ACK was not received before room closed (%v); recover without double-crediting via `hexmoss trade code %s` or `hexmoss trade host --resume %s`",
 		e.TradeID, e.Cause, e.TradeID, e.TradeID)
 }
 
@@ -117,7 +117,7 @@ func generateEphemeralLANTLS(hostIP string) (tls.Certificate, []byte, error) {
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName: "nyxo-lan-trade",
+			CommonName: "hexmoss-lan-trade",
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(24 * time.Hour),
@@ -218,8 +218,8 @@ func buildPinnedLANHTTPClient(base *http.Client, expectedPin []byte) *http.Clien
 //   - The host reports clean success ONLY AFTER receiving the peer's POST /v1/ack
 //     (which JoinLANTrade sends after persisting its own profile). If the room
 //     times out or is cancelled after local settlement without ACK, HostLANTrade
-//     returns *DeliveryPendingError so the host can recover via `nyxo trade code`
-//     or `nyxo trade host --resume <TRADE_ID>` with zero double-crediting.
+//     returns *DeliveryPendingError so the host can recover via `hexmoss trade code`
+//     or `hexmoss trade host --resume <TRADE_ID>` with zero double-crediting.
 func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error) {
 	if opts.Registry == nil || opts.Identity == nil {
 		return nil, fmt.Errorf("missing required LAN host dependencies")
@@ -237,7 +237,19 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 	if resumeID := strings.TrimSpace(opts.ResumeTradeID); resumeID != "" {
 		finCode, existing, gerr := GetFinalizeCode(opts.TradesDir, resumeID)
 		if gerr != nil {
-			return nil, fmt.Errorf("resume LAN trade %s: %w", resumeID, gerr)
+			// If a previous host profile write failed in "settling" status and the
+			// verified AcceptCode was persisted, finish local settlement atomically
+			// BEFORE opening the LAN delivery-resume room.
+			if strings.TrimSpace(opts.ProfilePath) != "" {
+				if _, _, _, rerr := ResumeSettlingTradeToProfile(resumeID, opts.ProfilePath, opts.Registry, opts.PacksDir, opts.Identity, opts.TradesDir, time.Now().UTC()); rerr == nil {
+					finCode, existing, gerr = GetFinalizeCode(opts.TradesDir, resumeID)
+				} else {
+					return nil, fmt.Errorf("resume LAN trade %s: %w", resumeID, rerr)
+				}
+			}
+			if gerr != nil {
+				return nil, fmt.Errorf("resume LAN trade %s: %w", resumeID, gerr)
+			}
 		}
 		if existing.Status != "completed" || existing.SettledResult == nil {
 			return nil, fmt.Errorf("resume LAN trade %s: local settlement is incomplete (status=%s); finish settlement first", resumeID, existing.Status)
@@ -246,7 +258,7 @@ func HostLANTrade(ctx context.Context, opts LANHostOptions) (*TradeResult, error
 			return nil, fmt.Errorf("local creator identity does not match initiator key of trade %s", resumeID)
 		}
 		if strings.TrimSpace(existing.OfferCode) == "" || strings.TrimSpace(existing.AcceptDigest) == "" {
-			return nil, fmt.Errorf("trade %s lacks offer metadata for LAN resume; deliver finalize code manually via `nyxo trade code %s`", resumeID, resumeID)
+			return nil, fmt.Errorf("trade %s lacks offer metadata for LAN resume; deliver finalize code manually via `hexmoss trade code %s`", resumeID, resumeID)
 		}
 		sess = existing
 		offerCode = existing.OfferCode
@@ -599,7 +611,7 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 
 	client := buildPinnedLANHTTPClient(opts.HTTPClient, expectedPin)
 
-	// 1. Fetch Alice's signed NXO1 offer code over pinned TLS 1.3.
+	// 1. Fetch Alice's signed HMO1 offer code over pinned TLS 1.3.
 	reqOffer, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/offer", nil)
 	if err != nil {
 		return nil, err
@@ -667,13 +679,13 @@ func JoinLANTrade(ctx context.Context, opts LANJoinOptions) (*TradeResult, error
 		return savedRes, nil
 	}
 
-	// 2b. Verify Alice's offer & generate Bob's signed NXA1 accept code (idempotent on reconnect!).
+	// 2b. Verify Alice's offer & generate Bob's signed HMA1 accept code (idempotent on reconnect!).
 	acceptCode, _, _, err := AcceptOffer(offerResp.OfferCode, initialProf, theme.EffectiveSlug(), theme, opts.Identity, opts.Handle, opts.TradesDir, now)
 	if err != nil {
 		return nil, err
 	}
 
-	// 3. Submit NXA1 to Alice and receive Alice's signed NXF1 finalize code (revealing nonce_a).
+	// 3. Submit HMA1 to Alice and receive Alice's signed HMF1 finalize code (revealing nonce_a).
 	payload, _ := json.Marshal(lanAcceptRequest{AcceptCode: acceptCode})
 	reqAcc, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/accept", bytes.NewReader(payload))
 	if err != nil {

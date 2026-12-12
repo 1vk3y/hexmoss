@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Universal2 (arm64 + x86_64) macOS release artifacts for Nyxo:
-#   1. dist/nyxo_<version>_darwin_universal.tar.gz   (Homebrew Formula CLI — signed & notarized)
-#   2. dist/Nyxo-<version>-universal.dmg             (Homebrew Cask & Direct DMG — signed & notarized)
+# Build Universal2 (arm64 + x86_64) macOS release artifacts for Hexmoss:
+#   1. dist/hexmoss_<version>_darwin_universal.tar.gz   (Homebrew Formula CLI — signed & notarized)
+#   2. dist/Hexmoss-<version>-universal.dmg             (Homebrew Cask & Direct DMG — signed & notarized)
 #   3. dist/SHA256SUMS.txt
 #
 # Local unsigned dry-run:
@@ -11,7 +11,7 @@ set -euo pipefail
 #
 # Full Developer ID signed & Apple notarized build:
 #   DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
-#   NOTARY_PROFILE="nyxo-notary" \
+#   NOTARY_PROFILE="hexmoss-notary" \
 #   ./scripts/release_macos.sh --version v0.8.0
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -52,7 +52,7 @@ if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
 fi
 
 CLEAN_VER="${VERSION#v}"
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nyxo-release.XXXXXX")"
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hexmoss-release.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
 mkdir -p "$DIST_DIR"
@@ -77,16 +77,16 @@ echo "==> [1/6] Building Universal2 Go CLI (arm64 + amd64, Security.framework Ke
 (
   cd "$REPO_ROOT"
   go version
-  GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 CC="/usr/bin/clang -arch arm64 -mmacosx-version-min=13.0" go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/nyxo-arm64" ./cmd/nyxo
-  GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 CC="/usr/bin/clang -arch x86_64 -mmacosx-version-min=13.0" go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/nyxo-amd64" ./cmd/nyxo
+  GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 CC="/usr/bin/clang -arch arm64 -mmacosx-version-min=13.0" go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/hexmoss-arm64" ./cmd/hexmoss
+  GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 CC="/usr/bin/clang -arch x86_64 -mmacosx-version-min=13.0" go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o "$STAGE_DIR/hexmoss-amd64" ./cmd/hexmoss
 )
-lipo -create -output "$STAGE_DIR/nyxo" "$STAGE_DIR/nyxo-arm64" "$STAGE_DIR/nyxo-amd64"
-chmod +x "$STAGE_DIR/nyxo"
-lipo -info "$STAGE_DIR/nyxo"
+lipo -create -output "$STAGE_DIR/hexmoss" "$STAGE_DIR/hexmoss-arm64" "$STAGE_DIR/hexmoss-amd64"
+chmod +x "$STAGE_DIR/hexmoss"
+lipo -info "$STAGE_DIR/hexmoss"
 
 if [ "$REQUIRE_CLEAN_VCS" -eq 1 ]; then
   EXPECTED_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-  BUILD_INFO="$(go version -m "$STAGE_DIR/nyxo-arm64")"
+  BUILD_INFO="$(go version -m "$STAGE_DIR/hexmoss-arm64")"
   if ! printf '%s\n' "$BUILD_INFO" | grep -q "vcs.revision=${EXPECTED_SHA}"; then
     echo "ERROR: built CLI revision does not match HEAD (${EXPECTED_SHA})" >&2
     printf '%s\n' "$BUILD_INFO" >&2
@@ -105,10 +105,10 @@ if [ "$SKIP_SIGN" -eq 0 ]; then
     echo "ERROR: DEVELOPER_ID is required when signing is enabled (or pass --skip-sign)." >&2
     exit 1
   fi
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$STAGE_DIR/nyxo"
-  codesign --verify --strict --verbose=2 "$STAGE_DIR/nyxo"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$STAGE_DIR/hexmoss"
+  codesign --verify --strict --verbose=2 "$STAGE_DIR/hexmoss"
   for arch in arm64 x86_64; do
-    CS_INFO="$(codesign -dvv --arch="$arch" "$STAGE_DIR/nyxo" 2>&1)"
+    CS_INFO="$(codesign -dvv --arch="$arch" "$STAGE_DIR/hexmoss" 2>&1)"
     if [[ "$CS_INFO" != *"Authority=Developer ID Application"* ]] || [[ "$CS_INFO" != *"(runtime)"* ]]; then
       echo "ERROR: CLI slice $arch missing Developer ID Application Hardened Runtime signature" >&2
       printf '%s\n' "$CS_INFO" >&2
@@ -117,19 +117,19 @@ if [ "$SKIP_SIGN" -eq 0 ]; then
   done
 else
   echo "  (--skip-sign set: applying local ad-hoc signature to CLI)"
-  codesign --force --sign - "$STAGE_DIR/nyxo" >/dev/null 2>&1 || true
+  codesign --force --sign - "$STAGE_DIR/hexmoss" >/dev/null 2>&1 || true
 fi
 
-echo "==> [3/6] Building Universal2 Swift Nyxo.app (arm64 + x86_64)..."
-APP_DIR="$STAGE_DIR/Nyxo.app"
+echo "==> [3/6] Building Universal2 Swift Hexmoss.app (arm64 + x86_64)..."
+APP_DIR="$STAGE_DIR/Hexmoss.app"
 MACOS_DIR="$APP_DIR/Contents/MacOS"
 RES_DIR="$APP_DIR/Contents/Resources"
 RES_BIN_DIR="$RES_DIR/bin"
 RES_LIC_DIR="$RES_DIR/Licenses"
 mkdir -p "$MACOS_DIR" "$RES_DIR" "$RES_BIN_DIR" "$RES_LIC_DIR"
 
-cp -p "$STAGE_DIR/nyxo" "$RES_BIN_DIR/nyxo"
-"$STAGE_DIR/nyxo" list --builtin-only --json > "$RES_DIR/themes.json"
+cp -p "$STAGE_DIR/hexmoss" "$RES_BIN_DIR/hexmoss"
+"$STAGE_DIR/hexmoss" list --builtin-only --json > "$RES_DIR/themes.json"
 cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/ASSETS_LICENSE.md" "$REPO_ROOT/NOTICE" "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$RES_LIC_DIR/"
 
 SWIFT_SOURCES=(
@@ -150,17 +150,17 @@ swiftc -O -parse-as-library \
   -target arm64-apple-macosx13.0 \
   -framework AppKit -framework Foundation -framework CoreGraphics -framework Carbon \
   "${SWIFT_SOURCES[@]}" \
-  -o "$STAGE_DIR/Nyxo-arm64"
+  -o "$STAGE_DIR/Hexmoss-arm64"
 
 swiftc -O -parse-as-library \
   -target x86_64-apple-macosx13.0 \
   -framework AppKit -framework Foundation -framework CoreGraphics -framework Carbon \
   "${SWIFT_SOURCES[@]}" \
-  -o "$STAGE_DIR/Nyxo-x86_64"
+  -o "$STAGE_DIR/Hexmoss-x86_64"
 
-lipo -create -output "$MACOS_DIR/Nyxo" "$STAGE_DIR/Nyxo-arm64" "$STAGE_DIR/Nyxo-x86_64"
-chmod +x "$MACOS_DIR/Nyxo"
-lipo -info "$MACOS_DIR/Nyxo"
+lipo -create -output "$MACOS_DIR/Hexmoss" "$STAGE_DIR/Hexmoss-arm64" "$STAGE_DIR/Hexmoss-x86_64"
+chmod +x "$MACOS_DIR/Hexmoss"
+lipo -info "$MACOS_DIR/Hexmoss"
 
 cp "$REPO_ROOT/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${CLEAN_VER}" "$APP_DIR/Contents/Info.plist"
@@ -168,21 +168,21 @@ if [ -f "$REPO_ROOT/macos/Resources/AppIcon.icns" ]; then
   cp "$REPO_ROOT/macos/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 fi
 
-echo "==> [4/6] Code signing Nyxo.app & packaging Universal2 CLI tarball..."
+echo "==> [4/6] Code signing Hexmoss.app & packaging Universal2 CLI tarball..."
 if [ "$SKIP_SIGN" -eq 0 ]; then
   codesign --force --options runtime --timestamp \
-    --entitlements "$REPO_ROOT/macos/Nyxo.entitlements" \
+    --entitlements "$REPO_ROOT/macos/Hexmoss.entitlements" \
     --sign "$DEVELOPER_ID" "$APP_DIR"
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 else
-  echo "  (--skip-sign set: applying local ad-hoc signature to Nyxo.app)"
+  echo "  (--skip-sign set: applying local ad-hoc signature to Hexmoss.app)"
   codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 fi
 
-CLI_TAR="$DIST_DIR/nyxo_${CLEAN_VER}_darwin_universal.tar.gz"
+CLI_TAR="$DIST_DIR/hexmoss_${CLEAN_VER}_darwin_universal.tar.gz"
 CLI_STAGE="$STAGE_DIR/cli-pkg"
 mkdir -p "$CLI_STAGE"
-cp -p "$STAGE_DIR/nyxo" "$CLI_STAGE/nyxo"
+cp -p "$STAGE_DIR/hexmoss" "$CLI_STAGE/hexmoss"
 cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/ASSETS_LICENSE.md" "$REPO_ROOT/NOTICE" "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$REPO_ROOT/README.md" "$CLI_STAGE/"
 tar -C "$CLI_STAGE" -czf "$CLI_TAR" .
 
@@ -190,11 +190,11 @@ tar -C "$CLI_STAGE" -czf "$CLI_TAR" .
 CLI_VERIFY_DIR="$STAGE_DIR/cli-verify"
 mkdir -p "$CLI_VERIFY_DIR"
 tar -xzf "$CLI_TAR" -C "$CLI_VERIFY_DIR"
-lipo -info "$CLI_VERIFY_DIR/nyxo"
+lipo -info "$CLI_VERIFY_DIR/hexmoss"
 if [ "$SKIP_SIGN" -eq 0 ]; then
-  codesign --verify --strict --verbose=2 "$CLI_VERIFY_DIR/nyxo"
+  codesign --verify --strict --verbose=2 "$CLI_VERIFY_DIR/hexmoss"
   for arch in arm64 x86_64; do
-    CS_INFO="$(codesign -dvv --arch="$arch" "$CLI_VERIFY_DIR/nyxo" 2>&1)"
+    CS_INFO="$(codesign -dvv --arch="$arch" "$CLI_VERIFY_DIR/hexmoss" 2>&1)"
     if [[ "$CS_INFO" != *"Authority=Developer ID Application"* ]] || [[ "$CS_INFO" != *"(runtime)"* ]]; then
       echo "ERROR: extracted tarball CLI slice $arch missing Developer ID Hardened Runtime signature" >&2
       printf '%s\n' "$CS_INFO" >&2
@@ -204,13 +204,13 @@ if [ "$SKIP_SIGN" -eq 0 ]; then
 fi
 
 echo "==> [5/6] Packaging Universal2 macOS DMG..."
-DMG_PATH="$DIST_DIR/Nyxo-${CLEAN_VER}-universal.dmg"
+DMG_PATH="$DIST_DIR/Hexmoss-${CLEAN_VER}-universal.dmg"
 DMG_STAGE="$STAGE_DIR/dmg-root"
 mkdir -p "$DMG_STAGE"
-cp -R "$APP_DIR" "$DMG_STAGE/Nyxo.app"
+cp -R "$APP_DIR" "$DMG_STAGE/Hexmoss.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 rm -f "$DMG_PATH"
-hdiutil create -volname "Nyxo ${VERSION}" \
+hdiutil create -volname "Hexmoss ${VERSION}" \
   -srcfolder "$DMG_STAGE" \
   -ov -format UDZO \
   "$DMG_PATH" >/dev/null
@@ -222,8 +222,8 @@ fi
 echo "==> [6/6] Apple Notarization & Checksums..."
 if [ "$SKIP_NOTARIZE" -eq 0 ] && [ "$SKIP_SIGN" -eq 0 ]; then
   # 1. Notarize standalone CLI archive explicitly so direct CLI tarball installs are covered in Apple's notary DB
-  CLI_NOTARY_ZIP="$STAGE_DIR/nyxo_${CLEAN_VER}_darwin_universal.zip"
-  ditto -c -k "$CLI_STAGE/nyxo" "$CLI_NOTARY_ZIP"
+  CLI_NOTARY_ZIP="$STAGE_DIR/hexmoss_${CLEAN_VER}_darwin_universal.zip"
+  ditto -c -k "$CLI_STAGE/hexmoss" "$CLI_NOTARY_ZIP"
   echo "  Submitting standalone CLI zip to Apple notarization..."
   submit_notary "$CLI_NOTARY_ZIP"
 

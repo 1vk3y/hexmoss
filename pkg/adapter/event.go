@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
-// SchemaVersion identifies the normalized nyxo state file format.
+// SchemaVersion identifies the normalized hexmoss state file format.
 const SchemaVersion = 1
 
 // DefaultIdleAfter is how long an active non-approval state remains visible
@@ -90,7 +90,7 @@ func (s Source) DisplayName() string {
 }
 
 // Event is the canonical, sandbox-sanitized session state persisted by
-// `nyxo emit` and consumed by `nyxo watch`.
+// `hexmoss emit` and consumed by `hexmoss watch`.
 type Event struct {
 	Version           int               `json:"version"`
 	Source            Source            `json:"source"`

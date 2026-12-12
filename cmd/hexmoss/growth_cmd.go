@@ -13,9 +13,9 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/1vk3y/nyxo/pkg/config"
-	"github.com/1vk3y/nyxo/pkg/growth"
-	"github.com/1vk3y/nyxo/pkg/sprite"
+	"github.com/1vk3y/hexmoss/pkg/config"
+	"github.com/1vk3y/hexmoss/pkg/growth"
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 func runStatsCmd(args []string, stdout, stderr io.Writer) int {
@@ -139,7 +139,7 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 			Render("🔒 定形锁 Lock")
 	} else if sp.PendingEvolutionStage > sp.Stage {
 		titleLine += "  " + r.NewStyle().Foreground(lipgloss.Color("#0B101A")).Background(lipgloss.Color("#4CE0C5")).Bold(true).Padding(0, 1).
-			Render("✨ 可进化! 运行 nyxo evolve")
+			Render("✨ 可进化! 运行 hexmoss evolve")
 	}
 	if th != nil && th.Creator != nil && th.Creator.Handle != "" {
 		cBadge := "✦ by " + th.Creator.Handle
@@ -249,7 +249,7 @@ func runStatsCmd(args []string, stdout, stderr io.Writer) int {
 		bannerMsg := fmt.Sprintf("🥚 神秘蛋温育中 / Incubating %s  ·  时长 %.0f/%d min (%d%%)  ·  热量 %d/%d (%d%%)",
 			eggName, elapsedMin, egg.RequiredMinutes, tPct, egg.CurrentHeat, egg.RequiredHeat, hPct)
 		if egg.ReadyToHatch {
-			bannerMsg = fmt.Sprintf("✨ %s 已就绪！运行 `nyxo hatch` 立即破壳诞生！", eggName)
+			bannerMsg = fmt.Sprintf("✨ %s 已就绪！运行 `hexmoss hatch` 立即破壳诞生！", eggName)
 		}
 		fmt.Fprintln(stdout)
 		fmt.Fprintln(stdout, r.NewStyle().
@@ -438,7 +438,7 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 	)
 
 	if len(speciesList) == 0 {
-		fmt.Fprintf(stdout, "  未找到匹配 --dlc %q 的物种。运行 `nyxo dlc list` 查看已安装的资料片。\n\n", filterKey)
+		fmt.Fprintf(stdout, "  未找到匹配 --dlc %q 的物种。运行 `hexmoss dlc list` 查看已安装的资料片。\n\n", filterKey)
 	}
 
 	for _, th := range speciesList {
@@ -537,7 +537,7 @@ func runAtlasCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintln(stdout, r.NewStyle().Foreground(lipgloss.Color("#637491")).
-		Render("  Tip: `nyxo preview <species> --stage 1|2|3` 预览任意进化阶段 · `nyxo config` 交互式切换伙伴与开关"))
+		Render("  Tip: `hexmoss preview <species> --stage 1|2|3` 预览任意进化阶段 · `hexmoss config` 交互式切换伙伴与开关"))
 	return 0
 }
 
@@ -813,13 +813,13 @@ func runNicknameCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "当前伙伴：%s %s\n", dexTag, current)
 		fmt.Fprintf(stdout, "规则：最多 6 个汉字或 12 个英文/数字（视觉宽度 ≤ %d），仅支持常用汉字、A-Z、0-9 及 - _ · 空格。\n", growth.MaxNicknameDisplayWidth)
-		fmt.Fprintf(stdout, "用法：nyxo nickname <新昵称>  |  nyxo nickname --clear\n")
+		fmt.Fprintf(stdout, "用法：hexmoss nickname <新昵称>  |  hexmoss nickname --clear\n")
 		return 0
 	}
 	if cleanNick == "" {
 		fmt.Fprintf(stdout, "✓ 已恢复默认名称：%s %s\n", dexTag, defaultName)
 	} else {
-		fmt.Fprintf(stdout, "✓ 昵称已更新：%s %s  (已实时同步至 Nyxo.app)\n", dexTag, cleanNick)
+		fmt.Fprintf(stdout, "✓ 昵称已更新：%s %s  (已实时同步至 Hexmoss.app)\n", dexTag, cleanNick)
 	}
 	return 0
 }
@@ -905,11 +905,11 @@ func runPersonalityCmd(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stdout, "  %s %-8s %s %s / %-7s  %s\n", mark, p.ID, p.Icon, p.TitleZh, p.TitleEn, p.DescZh)
 		}
-		fmt.Fprintf(stdout, "\n用法：nyxo personality <calm|driven|playful|feisty> [--species <slug>]\n")
+		fmt.Fprintf(stdout, "\n用法：hexmoss personality <calm|driven|playful|feisty> [--species <slug>]\n")
 		return 0
 	}
 	info := growth.PersonalityMetadata(string(newPers))
-	fmt.Fprintf(stdout, "✓ 性格已切换：%s → %s %s / %s  (已实时同步至 Nyxo.app)\n", targetTh.DisplayName, info.Icon, info.TitleZh, info.TitleEn)
+	fmt.Fprintf(stdout, "✓ 性格已切换：%s → %s %s / %s  (已实时同步至 Hexmoss.app)\n", targetTh.DisplayName, info.Icon, info.TitleZh, info.TitleEn)
 	return 0
 }
 
