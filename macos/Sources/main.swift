@@ -600,34 +600,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fillColor: CGColor = urgent ? accent.cgColor : NSColor.black.cgColor
         let img = NSImage(size: size, flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            ctx.setShouldAntialias(false)
-            ctx.setFillColor(fillColor)
-            // Refined bold 18x18 negative-space Hexmoss Vivarium emblem (1pt/cell, 2px @2x Retina)
-            let rows = [
-                "..................",
-                "........##........",
-                "......######......",
-                "....##########....",
-                "..##############..",
-                "..##############..",
-                "..########..####..",
-                "..####..##...###..",
-                "..####..##..####..",
-                "..#####...######..",
-                "..#######.######..",
-                "..#######.######..",
-                "..####.......###..",
-                "..##############..",
-                "....##########....",
-                "......######......",
-                "........##........",
-                "..................",
+            ctx.saveGState()
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            // Design space 36x36 scaled into 18x18pt (macOS renders natively at @1x/@2x/@3x Retina DPI)
+            ctx.scaleBy(x: 0.5, y: 0.5)
+
+            // 1. Open hexagonal cradle (C6 Apple SF harmonized R=1.6)
+            let cradlePts = [
+                CGPoint(x: 5.0, y: 16.4),
+                CGPoint(x: 5.0, y: 25.0),
+                CGPoint(x: 18.0, y: 32.5),
+                CGPoint(x: 31.0, y: 25.0),
+                CGPoint(x: 31.0, y: 16.4),
             ]
-            for (r, line) in rows.enumerated() {
-                for (c, ch) in line.enumerated() where ch == "#" {
-                    ctx.fill(CGRect(x: c, y: r, width: 1, height: 1))
-                }
+            let cradle = CGMutablePath()
+            cradle.move(to: cradlePts[0])
+            for i in 1..<(cradlePts.count - 1) {
+                cradle.addArc(tangent1End: cradlePts[i], tangent2End: cradlePts[i + 1], radius: 1.6)
             }
+            cradle.addLine(to: cradlePts[cradlePts.count - 1])
+            ctx.setStrokeColor(fillColor)
+            ctx.setLineWidth(2.6)
+            ctx.setLineJoin(.round)
+            ctx.setLineCap(.round)
+            ctx.addPath(cradle)
+            ctx.strokePath()
+
+            // 2. Floating asymmetric botanical leaves (crisp breathing gap above crown)
+            let leftLeaf = CGMutablePath()
+            leftLeaf.move(to: CGPoint(x: 16.8, y: 12.4))
+            leftLeaf.addCurve(to: CGPoint(x: 9.0, y: 5.8), control1: CGPoint(x: 11.6, y: 12.6), control2: CGPoint(x: 8.6, y: 9.8))
+            leftLeaf.addCurve(to: CGPoint(x: 16.8, y: 12.4), control1: CGPoint(x: 13.0, y: 5.4), control2: CGPoint(x: 16.4, y: 8.2))
+            leftLeaf.closeSubpath()
+
+            let rightLeaf = CGMutablePath()
+            rightLeaf.move(to: CGPoint(x: 19.0, y: 12.4))
+            rightLeaf.addCurve(to: CGPoint(x: 29.0, y: 3.6), control1: CGPoint(x: 19.4, y: 6.2), control2: CGPoint(x: 23.6, y: 3.0))
+            rightLeaf.addCurve(to: CGPoint(x: 19.0, y: 12.4), control1: CGPoint(x: 29.2, y: 9.0), control2: CGPoint(x: 25.0, y: 12.6))
+            rightLeaf.closeSubpath()
+
+            ctx.setFillColor(fillColor)
+            ctx.addPath(leftLeaf)
+            ctx.addPath(rightLeaf)
+            ctx.fillPath()
+
+            // 3. Soft-bottom moss spirit dome with pure vector vertical pill eye cutouts (C6-2)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            let body = CGMutablePath()
+            body.move(to: CGPoint(x: 8.8, y: 22.8))
+            body.addCurve(to: CGPoint(x: 18.0, y: 14.0), control1: CGPoint(x: 8.8, y: 17.0), control2: CGPoint(x: 12.6, y: 14.0))
+            body.addCurve(to: CGPoint(x: 27.2, y: 22.8), control1: CGPoint(x: 23.4, y: 14.0), control2: CGPoint(x: 27.2, y: 17.0))
+            body.addQuadCurve(to: CGPoint(x: 26.0, y: 24.4), control: CGPoint(x: 27.2, y: 23.9))
+            body.addLine(to: CGPoint(x: 19.3, y: 28.2))
+            body.addQuadCurve(to: CGPoint(x: 16.7, y: 28.2), control: CGPoint(x: 18.0, y: 28.9))
+            body.addLine(to: CGPoint(x: 10.0, y: 24.4))
+            body.addQuadCurve(to: CGPoint(x: 8.8, y: 22.8), control: CGPoint(x: 8.8, y: 23.9))
+            body.closeSubpath()
+            ctx.setFillColor(fillColor)
+            ctx.addPath(body)
+            ctx.fillPath()
+
+            ctx.setBlendMode(.clear)
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: 12.5, y: 18.0, width: 3.2, height: 5.4), cornerWidth: 1.6, cornerHeight: 1.6, transform: nil))
+            ctx.addPath(CGPath(roundedRect: CGRect(x: 20.3, y: 18.0, width: 3.2, height: 5.4), cornerWidth: 1.6, cornerHeight: 1.6, transform: nil))
+            ctx.fillPath()
+            ctx.endTransparencyLayer()
+
+            ctx.restoreGState()
             return true
         }
         img.isTemplate = !urgent

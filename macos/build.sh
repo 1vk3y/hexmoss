@@ -20,8 +20,13 @@ fi
 VERSION="${VERSION:-v0.8.0}"
 
 echo "1/4 Building bundled Go CLI & exporting bundled JSON species packs..."
-(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=${VERSION}" -o "$RES_BIN_DIR/hexmoss" ./cmd/hexmoss)
-"$RES_BIN_DIR/hexmoss" list --builtin-only --json > "$RES_DIR/themes.json"
+CLI_STAGE_BIN="$SCRIPT_DIR/build/hexmoss-cli"
+(cd "$REPO_ROOT" && GOOS=darwin GOARCH="$NATIVE_GOARCH" CGO_ENABLED=1 CC="/usr/bin/clang -mmacosx-version-min=13.0" go build -ldflags "-X main.Version=${VERSION}" -o "$CLI_STAGE_BIN" ./cmd/hexmoss)
+# Run the staged CLI outside Hexmoss.app to export themes.json before copying into the
+# bundle, avoiding macOS first-run bundle write locks (EIO) when executing from *.app.
+"$CLI_STAGE_BIN" list --builtin-only --json > "$RES_DIR/themes.json"
+cp -p "$CLI_STAGE_BIN" "$RES_BIN_DIR/hexmoss"
+rm -f "$CLI_STAGE_BIN"
 
 echo "2/4 Compiling native Swift + AppKit Hexmoss.app..."
 swiftc -O \
