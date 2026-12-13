@@ -2242,7 +2242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.0"
+        let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.1"
         let quitItem = NSMenuItem(title: t("退出 Hexmoss (v\(appVer))", "Quit Hexmoss (v\(appVer))"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.image = menuSymbol("power")
         quitItem.target = self

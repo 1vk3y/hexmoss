@@ -176,7 +176,48 @@ func TestMigrateLegacyRejectsSymlinkedRootsAndSubdirs(t *testing.T) {
 		}
 	})
 
-	// Case 5: Destination leaf file is a symlink -> MUST fail.
+	// Case 5: Symlinked parent directory when destination leaf ALREADY exists -> MUST fail (R-02)!
+	t.Run("symlink_dest_parent_leaf_exists", func(t *testing.T) {
+		tmp := t.TempDir()
+		src := filepath.Join(tmp, "src")
+		_ = os.MkdirAll(src, 0700)
+		_ = os.WriteFile(filepath.Join(src, "creator_ed25519.key"), []byte("secret"), 0600)
+		outside := filepath.Join(tmp, "outside")
+		_ = os.MkdirAll(filepath.Join(outside, "hexmoss"), 0700)
+		symParent := filepath.Join(tmp, "sym-parent")
+		if err := os.Symlink(outside, symParent); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(symParent, "hexmoss")
+		if _, err := MigrateLegacyNyxoDirs(src, dst, "", ""); err == nil {
+			t.Fatalf("expected symlinked destination ancestor with existing leaf to be rejected")
+		}
+		if _, err := os.Lstat(filepath.Join(outside, "hexmoss", "creator_ed25519.key")); !os.IsNotExist(err) {
+			t.Fatalf("nothing should have been written through symlinked destination parent")
+		}
+	})
+
+	// Case 6: Symlinked parent directory when source leaf ALREADY exists -> MUST fail (R-02)!
+	t.Run("symlink_src_parent_leaf_exists", func(t *testing.T) {
+		tmp := t.TempDir()
+		outside := filepath.Join(tmp, "outside")
+		_ = os.MkdirAll(filepath.Join(outside, "nyxo"), 0700)
+		_ = os.WriteFile(filepath.Join(outside, "nyxo", "creator_ed25519.key"), []byte("secret"), 0600)
+		symParent := filepath.Join(tmp, "sym-src-parent")
+		if err := os.Symlink(outside, symParent); err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(symParent, "nyxo")
+		dst := filepath.Join(tmp, "dst")
+		if _, err := MigrateLegacyNyxoDirs(src, dst, "", ""); err == nil {
+			t.Fatalf("expected symlinked source ancestor with existing leaf to be rejected")
+		}
+		if _, err := os.Lstat(filepath.Join(dst, "creator_ed25519.key")); !os.IsNotExist(err) {
+			t.Fatalf("nothing should have been read from symlinked source parent")
+		}
+	})
+
+	// Case 7: Destination leaf file is a symlink -> MUST fail.
 	t.Run("symlink_dest_leaf_file", func(t *testing.T) {
 		tmp := t.TempDir()
 		src := filepath.Join(tmp, "src")

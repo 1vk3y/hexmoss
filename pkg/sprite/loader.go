@@ -44,16 +44,36 @@ func DefaultCustomDirs() []string {
 }
 
 // DefaultPackDirs returns extra directories for declarative JSON species packs
-// (for scaling up to 100+ Atlas creatures without recompiling).
+// (respecting XDG_CONFIG_HOME and XDG_CACHE_HOME so migrated and forged packs
+// under custom XDG roots are always discovered consistently).
 func DefaultPackDirs() []string {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return nil
+	home, _ := os.UserHomeDir()
+	home = strings.TrimSpace(home)
+
+	cfgRoot := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
+	if cfgRoot == "" && home != "" {
+		cfgRoot = filepath.Join(home, ".config")
 	}
-	return []string{
-		filepath.Join(home, ".config", "hexmoss", "packs"),
-		filepath.Join(home, ".cache", "hexmoss", "packs"),
+	cacheRoot := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME"))
+	if cacheRoot == "" && home != "" {
+		cacheRoot = filepath.Join(home, ".cache")
 	}
+
+	var dirs []string
+	seen := make(map[string]bool)
+	add := func(base string) {
+		if base == "" {
+			return
+		}
+		p := filepath.Join(base, "hexmoss", "packs")
+		if !seen[p] {
+			seen[p] = true
+			dirs = append(dirs, p)
+		}
+	}
+	add(cfgRoot)
+	add(cacheRoot)
+	return dirs
 }
 
 // LoadThemeBytes parses, validates, and normalizes a custom theme JSON payload.

@@ -266,3 +266,18 @@ func TestLoadCustomThemesFromDirsPrecedenceAndFaultIsolation(t *testing.T) {
 		t.Fatalf("omitted fps normalized to %d, want %d", noFPS.States[StateIdle].FPS, DefaultFPSForState(StateIdle))
 	}
 }
+
+func TestDefaultPackDirsRespectsXDGEnv(t *testing.T) {
+	tmp := t.TempDir()
+	customCfg := filepath.Join(tmp, "xdg-cfg")
+	customCache := filepath.Join(tmp, "xdg-cache")
+	t.Setenv("XDG_CONFIG_HOME", customCfg)
+	t.Setenv("XDG_CACHE_HOME", customCache)
+
+	dirs := DefaultPackDirs()
+	wantCfg := filepath.Join(customCfg, "hexmoss", "packs")
+	wantCache := filepath.Join(customCache, "hexmoss", "packs")
+	if len(dirs) != 2 || dirs[0] != wantCfg || dirs[1] != wantCache {
+		t.Fatalf("DefaultPackDirs() = %v, want [%s %s]", dirs, wantCfg, wantCache)
+	}
+}

@@ -1538,11 +1538,24 @@ enum ThemeStore {
             }
         }
 
-        // 3. Discover dynamic local Workshop / Forged JSON species packs
+        // 3. Discover dynamic local Workshop / Forged JSON species packs (respecting XDG_CONFIG_HOME / XDG_CACHE_HOME)
         let home = FileManager.default.homeDirectoryForCurrentUser
+        let env = ProcessInfo.processInfo.environment
+        let xdgCfgBase: URL = {
+            if let xdg = env["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
+                return URL(fileURLWithPath: xdg, isDirectory: true)
+            }
+            return home.appendingPathComponent(".config", isDirectory: true)
+        }()
+        let xdgCacheBase: URL = {
+            if let xdg = env["XDG_CACHE_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdg.isEmpty {
+                return URL(fileURLWithPath: xdg, isDirectory: true)
+            }
+            return home.appendingPathComponent(".cache", isDirectory: true)
+        }()
         let customDirs = [
-            home.appendingPathComponent(".cache/hexmoss/packs", isDirectory: true),
-            home.appendingPathComponent(".config/hexmoss/packs", isDirectory: true),
+            xdgCacheBase.appendingPathComponent("hexmoss/packs", isDirectory: true),
+            xdgCfgBase.appendingPathComponent("hexmoss/packs", isDirectory: true),
             home.appendingPathComponent(".config/agy/buddies", isDirectory: true),
             home.appendingPathComponent(".gemini/antigravity-cli/buddies", isDirectory: true),
         ]

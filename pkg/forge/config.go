@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -148,7 +149,18 @@ func (c *ForgeConfig) Normalize() {
 	default:
 		c.Provider = ProviderOpenAI
 	}
-	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	rawBase := strings.TrimSpace(c.BaseURL)
+	if rawBase != "" {
+		if _, _, err := ValidateEndpointURL(rawBase); err == nil {
+			c.BaseURL = strings.TrimRight(rawBase, "/")
+		} else {
+			// Preserve non-empty malformed value so validation & credential
+			// resolution explicitly reject it instead of falling back to official endpoints.
+			c.BaseURL = rawBase
+		}
+	} else {
+		c.BaseURL = ""
+	}
 	c.BaseURLProvider = normalizeKnownProvider(c.BaseURLProvider)
 	if c.BaseURL == "" {
 		c.BaseURLProvider = ""
@@ -174,7 +186,16 @@ func (c *ForgeConfig) Normalize() {
 	default:
 		c.ImageProvider = ""
 	}
-	c.ImageBaseURL = strings.TrimRight(strings.TrimSpace(c.ImageBaseURL), "/")
+	rawImgBase := strings.TrimSpace(c.ImageBaseURL)
+	if rawImgBase != "" {
+		if _, _, err := ValidateEndpointURL(rawImgBase); err == nil {
+			c.ImageBaseURL = strings.TrimRight(rawImgBase, "/")
+		} else {
+			c.ImageBaseURL = rawImgBase
+		}
+	} else {
+		c.ImageBaseURL = ""
+	}
 	c.ImageBaseURLProvider = normalizeKnownImageProvider(c.ImageBaseURLProvider)
 	if c.ImageBaseURL == "" {
 		c.ImageBaseURLProvider = ""
@@ -211,12 +232,12 @@ func SaveForgeConfigAtomic(path string, cfg ForgeConfig) error {
 	cfg.Normalize()
 	if cfg.BaseURL != "" {
 		if _, _, err := ValidateEndpointURL(cfg.BaseURL); err != nil {
-			return fmt.Errorf("invalid base_url %q: %w", cfg.BaseURL, err)
+			return fmt.Errorf("invalid base_url %q: %w", RedactEndpointURL(cfg.BaseURL), err)
 		}
 	}
 	if cfg.ImageBaseURL != "" {
 		if _, _, err := ValidateEndpointURL(cfg.ImageBaseURL); err != nil {
-			return fmt.Errorf("invalid image_base_url %q: %w", cfg.ImageBaseURL, err)
+			return fmt.Errorf("invalid image_base_url %q: %w", RedactEndpointURL(cfg.ImageBaseURL), err)
 		}
 	}
 	dir := filepath.Dir(path)
@@ -339,10 +360,49 @@ func sameEndpointOrigin(rawA, rawB string) bool {
 	return sameOrigin(ua, ub)
 }
 
+// RedactEndpointURL returns a safe representation of rawURL with any embedded
+// credentials, query parameters, or fragments stripped so secrets in malformed
+// or misconfigured endpoint URLs are never echoed into error messages or logs.
+func RedactEndpointURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		if strings.ContainsAny(trimmed, "@?#") {
+			return "<redacted-invalid-url>"
+		}
+		return trimmed
+	}
+	hadSensitive := u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(trimmed, "@?#")
+	if u.Scheme == "" || u.Host == "" {
+		if hadSensitive {
+			return "<redacted-invalid-url>"
+		}
+		return trimmed
+	}
+	clean := url.URL{
+		Scheme: u.Scheme,
+		Host:   u.Host,
+		Path:   u.Path,
+	}
+	out := clean.String()
+	if hadSensitive {
+		out += " (credentials/query redacted)"
+	}
+	return out
+}
+
+func isEndpointResetToken(raw string) bool {
+	s := strings.TrimSpace(raw)
+	return strings.EqualFold(s, "none") || strings.EqualFold(s, "default") || strings.EqualFold(s, "reset")
+}
+
 // ValidateEndpointURL validates that rawURL is a well-formed absolute HTTP(S)
 // endpoint URL (scheme + non-empty host + optional valid port 1..65535, no
-// embedded userinfo) and returns its canonical RFC 6454 origin string and
-// collision-resistant origin key.
+// embedded userinfo, no query string, and no fragment) and returns its
+// canonical RFC 6454 origin string and collision-resistant origin key.
 func ValidateEndpointURL(rawURL string) (canonicalOrigin string, originKey string, err error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -350,7 +410,7 @@ func ValidateEndpointURL(rawURL string) (canonicalOrigin string, originKey strin
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return "", "", fmt.Errorf("parse endpoint URL: %w", err)
+		return "", "", fmt.Errorf("malformed endpoint URL")
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	if scheme != "https" && scheme != "http" {
@@ -358,6 +418,12 @@ func ValidateEndpointURL(rawURL string) (canonicalOrigin string, originKey strin
 	}
 	if u.User != nil {
 		return "", "", fmt.Errorf("endpoint URL must not contain embedded userinfo credentials")
+	}
+	if u.RawQuery != "" || strings.Contains(trimmed, "?") {
+		return "", "", fmt.Errorf("endpoint URL must not contain query parameters; store credentials via environment variable or macOS Keychain")
+	}
+	if u.Fragment != "" || strings.Contains(trimmed, "#") {
+		return "", "", fmt.Errorf("endpoint URL must not contain URL fragments")
 	}
 	if strings.ContainsAny(u.Host, " \t\r\n") {
 		return "", "", fmt.Errorf("endpoint URL host contains whitespace")
@@ -435,12 +501,12 @@ func (c ForgeConfig) LegacyKeychainAccountForText() (string, error) {
 		return "", nil
 	}
 	if _, _, err := ValidateEndpointURL(c.EffectiveBaseURL()); err != nil {
-		return "", fmt.Errorf("invalid custom text base_url %q: %w", c.EffectiveBaseURL(), err)
+		return "", fmt.Errorf("invalid custom text base_url %q: %w", RedactEndpointURL(c.EffectiveBaseURL()), err)
 	}
 	if leg := LegacyEndpointOriginKey(c.EffectiveBaseURL()); leg != "" {
 		return c.Provider + "@" + leg, nil
 	}
-	return "", fmt.Errorf("cannot derive legacy keychain account for %q", c.EffectiveBaseURL())
+	return "", fmt.Errorf("cannot derive legacy keychain account for %q", RedactEndpointURL(c.EffectiveBaseURL()))
 }
 
 // LegacyKeychainAccountForImage returns the legacy hostname-based Keychain
@@ -451,12 +517,12 @@ func (c ForgeConfig) LegacyKeychainAccountForImage() (string, error) {
 		return "", nil
 	}
 	if _, _, err := ValidateEndpointURL(c.EffectiveImageBaseURL()); err != nil {
-		return "", fmt.Errorf("invalid custom image_base_url %q: %w", c.EffectiveImageBaseURL(), err)
+		return "", fmt.Errorf("invalid custom image_base_url %q: %w", RedactEndpointURL(c.EffectiveImageBaseURL()), err)
 	}
 	if leg := LegacyEndpointOriginKey(c.EffectiveImageBaseURL()); leg != "" {
 		return "image:" + prov + "@" + leg, nil
 	}
-	return "", fmt.Errorf("cannot derive legacy image keychain account for %q", c.EffectiveImageBaseURL())
+	return "", fmt.Errorf("cannot derive legacy image keychain account for %q", RedactEndpointURL(c.EffectiveImageBaseURL()))
 }
 
 func originMatchesBinding(boundOrigin, curOrigin string, isCustom bool) bool {
@@ -528,15 +594,17 @@ func (c *ForgeConfig) SetBaseURL(raw string) error {
 	c.Normalize()
 	prevOrigin := EndpointOriginKey(c.EffectiveBaseURL())
 	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
+	rawTrim := strings.TrimSpace(raw)
+	if rawTrim == "" || isEndpointResetToken(rawTrim) {
 		c.BaseURL = ""
 		c.BaseURLProvider = ""
 	} else {
-		if _, _, err := ValidateEndpointURL(trimmed); err != nil {
-			return fmt.Errorf("invalid base_url %q: %w", trimmed, err)
+		// Validate RAW input BEFORE stripping trailing slashes so inputs like "///"
+		// are explicitly rejected instead of turning into an empty reset!
+		if _, _, err := ValidateEndpointURL(rawTrim); err != nil {
+			return fmt.Errorf("invalid base_url %q: %w", RedactEndpointURL(rawTrim), err)
 		}
-		c.BaseURL = trimmed
+		c.BaseURL = strings.TrimRight(rawTrim, "/")
 		c.BaseURLProvider = c.Provider
 	}
 	if nextOrigin := EndpointOriginKey(c.EffectiveBaseURL()); nextOrigin != prevOrigin {
@@ -595,15 +663,17 @@ func (c *ForgeConfig) SetImageAPIKeyEnv(envName string) {
 func (c *ForgeConfig) SetImageBaseURL(raw string) error {
 	c.Normalize()
 	prevOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "reset") {
+	rawTrim := strings.TrimSpace(raw)
+	if rawTrim == "" || isEndpointResetToken(rawTrim) {
 		c.ImageBaseURL = ""
 		c.ImageBaseURLProvider = ""
 	} else {
-		if _, _, err := ValidateEndpointURL(trimmed); err != nil {
-			return fmt.Errorf("invalid image_base_url %q: %w", trimmed, err)
+		// Validate RAW input BEFORE stripping trailing slashes so inputs like "///"
+		// are explicitly rejected instead of turning into an empty reset!
+		if _, _, err := ValidateEndpointURL(rawTrim); err != nil {
+			return fmt.Errorf("invalid image_base_url %q: %w", RedactEndpointURL(rawTrim), err)
 		}
-		c.ImageBaseURL = trimmed
+		c.ImageBaseURL = strings.TrimRight(rawTrim, "/")
 		c.ImageBaseURLProvider = c.EffectiveImageProvider()
 	}
 	if nextOrigin := EndpointOriginKey(c.EffectiveImageBaseURL()); nextOrigin != prevOrigin {
@@ -640,11 +710,11 @@ func (c ForgeConfig) KeychainAccountForText() (string, error) {
 	eff := c.EffectiveBaseURL()
 	_, origin, err := ValidateEndpointURL(eff)
 	if err != nil {
-		return "", fmt.Errorf("invalid text base_url %q: %w", eff, err)
+		return "", fmt.Errorf("invalid text base_url %q: %w", RedactEndpointURL(eff), err)
 	}
 	if c.HasCustomBaseURL() {
 		if origin == "" {
-			return "", fmt.Errorf("invalid custom text base_url %q: unable to derive RFC 6454 origin", eff)
+			return "", fmt.Errorf("invalid custom text base_url %q: unable to derive RFC 6454 origin", RedactEndpointURL(eff))
 		}
 		return c.Provider + "@" + origin, nil
 	}
@@ -714,7 +784,7 @@ func (c ForgeConfig) EffectiveAPIKeyEnv() string {
 // official provider env vars like OPENAI_API_KEY / ANTHROPIC_API_KEY).
 func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 	if _, _, verr := ValidateEndpointURL(c.EffectiveBaseURL()); verr != nil {
-		return "", "", fmt.Errorf("自定义或当前文本端点地址无效 (%s): %w", c.EffectiveBaseURL(), verr)
+		return "", "", fmt.Errorf("自定义或当前文本端点地址无效 (%s): %w", RedactEndpointURL(c.EffectiveBaseURL()), verr)
 	}
 	if c.Provider == ProviderOllama {
 		if envName := c.EffectiveAPIKeyEnv(); envName != "" {
@@ -739,8 +809,11 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 			if kerr == nil && strings.TrimSpace(v) != "" {
 				return strings.TrimSpace(v), "keychain:" + acct, nil
 			}
+			if kerr != nil && !errors.Is(kerr, errKeychainItemNotFound) {
+				return "", "", kerr
+			}
 		}
-		return "", "", fmt.Errorf("自定义端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `hexmoss forge config --provider %s --base-url %s --save-keychain` 或显式指定 `--api-key-env <ENV_VAR>`", c.EffectiveBaseURL(), c.Provider, c.EffectiveBaseURL())
+		return "", "", fmt.Errorf("自定义端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `hexmoss forge config --provider %s --base-url %s --save-keychain` 或显式指定 `--api-key-env <ENV_VAR>`", RedactEndpointURL(c.EffectiveBaseURL()), c.Provider, RedactEndpointURL(c.EffectiveBaseURL()))
 	}
 	if envName := c.EffectiveAPIKeyEnv(); envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
@@ -758,6 +831,9 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 		v, kerr := ReadKeychainSecret(acct)
 		if kerr == nil && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v), "keychain:" + acct, nil
+		}
+		if kerr != nil && !errors.Is(kerr, errKeychainItemNotFound) {
+			return "", "", kerr
 		}
 	}
 	return "", "", fmt.Errorf("未检测到 %s API Key：请先设置环境变量 %s，或运行 `hexmoss forge config --save-keychain` 安全写入 macOS 钥匙串", c.Provider, c.EffectiveAPIKeyEnv())
@@ -811,11 +887,11 @@ func (c ForgeConfig) KeychainAccountForImage() (string, error) {
 	eff := c.EffectiveImageBaseURL()
 	_, origin, err := ValidateEndpointURL(eff)
 	if err != nil {
-		return "", fmt.Errorf("invalid image_base_url %q: %w", eff, err)
+		return "", fmt.Errorf("invalid image_base_url %q: %w", RedactEndpointURL(eff), err)
 	}
 	if c.HasCustomImageBaseURL() {
 		if origin == "" {
-			return "", fmt.Errorf("invalid custom image_base_url %q: unable to derive RFC 6454 origin", eff)
+			return "", fmt.Errorf("invalid custom image_base_url %q: unable to derive RFC 6454 origin", RedactEndpointURL(eff))
 		}
 		return "image:" + prov + "@" + origin, nil
 	}
@@ -888,7 +964,7 @@ func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
 func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error) {
 	prov := c.EffectiveImageProvider()
 	if _, _, verr := ValidateEndpointURL(c.EffectiveImageBaseURL()); verr != nil {
-		return "", "", fmt.Errorf("自定义或当前生图端点地址无效 (%s): %w", c.EffectiveImageBaseURL(), verr)
+		return "", "", fmt.Errorf("自定义或当前生图端点地址无效 (%s): %w", RedactEndpointURL(c.EffectiveImageBaseURL()), verr)
 	}
 	if c.HasCustomImageBaseURL() {
 		imgAcct, aerr := c.KeychainAccountForImage()
@@ -901,18 +977,26 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 			}
 		}
 		if c.UseKeychain && runtime.GOOS == "darwin" {
-			if v, kerr := ReadKeychainSecret(imgAcct); kerr == nil && strings.TrimSpace(v) != "" {
+			v, kerr := ReadKeychainSecret(imgAcct)
+			if kerr == nil && strings.TrimSpace(v) != "" {
 				return strings.TrimSpace(v), "keychain:" + imgAcct, nil
+			}
+			if kerr != nil && !errors.Is(kerr, errKeychainItemNotFound) {
+				return "", "", kerr
 			}
 			if prov == c.Provider && sameEndpointOrigin(c.EffectiveImageBaseURL(), c.EffectiveBaseURL()) {
 				if textAcct, terr := c.KeychainAccountForText(); terr == nil {
-					if v, kerr := ReadKeychainSecret(textAcct); kerr == nil && strings.TrimSpace(v) != "" {
+					v, tkerr := ReadKeychainSecret(textAcct)
+					if tkerr == nil && strings.TrimSpace(v) != "" {
 						return strings.TrimSpace(v), "keychain:" + textAcct, nil
+					}
+					if tkerr != nil && !errors.Is(tkerr, errKeychainItemNotFound) {
+						return "", "", tkerr
 					}
 				}
 			}
 		}
-		return "", "", fmt.Errorf("自定义生图端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `hexmoss forge config --image-provider %s --image-base-url %s --save-keychain` 或显式指定 `--image-api-key-env <ENV_VAR>`", c.EffectiveImageBaseURL(), prov, c.EffectiveImageBaseURL())
+		return "", "", fmt.Errorf("自定义生图端点 %s 尚未绑定专属凭据（为防止官方 Key 泄漏，不会自动读取官方环境变量）：请运行 `hexmoss forge config --image-provider %s --image-base-url %s --save-keychain` 或显式指定 `--image-api-key-env <ENV_VAR>`", RedactEndpointURL(c.EffectiveImageBaseURL()), prov, RedactEndpointURL(c.EffectiveImageBaseURL()))
 	}
 	if envName := c.EffectiveImageAPIKeyEnv(); envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
@@ -930,11 +1014,19 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 		if aerr != nil {
 			return "", "", aerr
 		}
-		if v, kerr := ReadKeychainSecret(imgAcct); kerr == nil && strings.TrimSpace(v) != "" {
+		v, kerr := ReadKeychainSecret(imgAcct)
+		if kerr == nil && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v), "keychain:" + imgAcct, nil
 		}
-		if v, kerr := ReadKeychainSecret(prov); kerr == nil && strings.TrimSpace(v) != "" {
+		if kerr != nil && !errors.Is(kerr, errKeychainItemNotFound) {
+			return "", "", kerr
+		}
+		v, pkerr := ReadKeychainSecret(prov)
+		if pkerr == nil && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v), "keychain:" + prov, nil
+		}
+		if pkerr != nil && !errors.Is(pkerr, errKeychainItemNotFound) {
+			return "", "", pkerr
 		}
 	}
 	return "", "", fmt.Errorf("未检测到 %s 生图 API Key：请设置环境变量 %s，或运行 `hexmoss forge config --image-provider %s --save-keychain`", prov, c.EffectiveImageAPIKeyEnv(), prov)

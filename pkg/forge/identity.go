@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/1vk3y/hexmoss/pkg/sprite"
@@ -29,8 +30,101 @@ type CreatorIdentity struct {
 	PubKeyShort string
 }
 
+// openVerifiedDirFromRoot walks every ancestor component from the filesystem
+// root down to dir via kernel-confined *os.Root handles, rejecting symlinks at
+// ANY ancestor or target component (allowing only OS-verified macOS /tmp, /var,
+// /etc -> private/* root aliases). Returns (nil, nil) if dir does not exist.
+func openVerifiedDirFromRoot(dir string) (*os.Root, error) {
+	abs, err := filepath.Abs(filepath.Clean(dir))
+	if err != nil {
+		return nil, fmt.Errorf("resolve directory path %s: %w", dir, err)
+	}
+	vol := filepath.VolumeName(abs)
+	rootPath := vol + string(os.PathSeparator)
+	rel := strings.TrimPrefix(abs, rootPath)
+	var comps []string
+	if rel != "" {
+		for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+			if part == "" || part == "." {
+				continue
+			}
+			comps = append(comps, part)
+		}
+	}
+	if vol == "" && len(comps) > 0 && (comps[0] == "tmp" || comps[0] == "var" || comps[0] == "etc") {
+		topPath := string(os.PathSeparator) + comps[0]
+		if info, lerr := os.Lstat(topPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if target, rerr := os.Readlink(topPath); rerr == nil && filepath.Clean(target) == filepath.Join("private", comps[0]) {
+				expanded := make([]string, 0, len(comps)+1)
+				expanded = append(expanded, "private", comps[0])
+				expanded = append(expanded, comps[1:]...)
+				comps = expanded
+			}
+		}
+	}
+
+	cur, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, fmt.Errorf("open filesystem root %s: %w", rootPath, err)
+	}
+	for _, comp := range comps {
+		if comp == "" || comp == "." || comp == ".." || strings.ContainsAny(comp, `/\`) {
+			_ = cur.Close()
+			return nil, fmt.Errorf("invalid path component %q", comp)
+		}
+		linfo, lerr := cur.Lstat(comp)
+		if errors.Is(lerr, os.ErrNotExist) {
+			_ = cur.Close()
+			return nil, nil
+		}
+		if lerr != nil {
+			_ = cur.Close()
+			return nil, fmt.Errorf("stat path component %s: %w", filepath.Join(cur.Name(), comp), lerr)
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			full := filepath.Join(cur.Name(), comp)
+			_ = cur.Close()
+			return nil, fmt.Errorf("symlinks are forbidden in directory path: %s", full)
+		}
+		if !linfo.IsDir() {
+			full := filepath.Join(cur.Name(), comp)
+			_ = cur.Close()
+			return nil, fmt.Errorf("path component is not a directory: %s", full)
+		}
+		next, oerr := cur.OpenRoot(comp)
+		if oerr != nil {
+			_ = cur.Close()
+			return nil, fmt.Errorf("open directory %s: %w", filepath.Join(cur.Name(), comp), oerr)
+		}
+		ninfo, serr := next.Stat(".")
+		if serr != nil || !ninfo.IsDir() || !os.SameFile(linfo, ninfo) {
+			full := filepath.Join(cur.Name(), comp)
+			_ = next.Close()
+			_ = cur.Close()
+			return nil, fmt.Errorf("directory identity changed during open: %s", full)
+		}
+		_ = cur.Close()
+		cur = next
+	}
+	return cur, nil
+}
+
 func loadExistingIdentityFile(keyPath string) (*CreatorIdentity, error) {
-	info, err := os.Lstat(keyPath)
+	parentDir := filepath.Dir(keyPath)
+	base := filepath.Base(keyPath)
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
+		return nil, fmt.Errorf("invalid creator identity key filename: %s", keyPath)
+	}
+	parentRoot, err := openVerifiedDirFromRoot(parentDir)
+	if err != nil {
+		return nil, err
+	}
+	if parentRoot == nil {
+		return nil, os.ErrNotExist
+	}
+	defer parentRoot.Close()
+
+	info, err := parentRoot.Lstat(base)
 	if err != nil {
 		return nil, err
 	}
@@ -40,11 +134,18 @@ func loadExistingIdentityFile(keyPath string) (*CreatorIdentity, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("creator identity key must be a regular file: %s", keyPath)
 	}
-	f, err := os.Open(keyPath)
+	f, err := parentRoot.OpenFile(base, os.O_RDONLY|noFollowNonBlockFlags, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(info, finfo) {
+		return nil, fmt.Errorf("creator identity key identity changed during open: %s", keyPath)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, 4096))
 	if err != nil {
 		return nil, err
@@ -376,10 +477,37 @@ type LegacyPackUpgradeReport struct {
 	ThirdPartyLegacy []string
 }
 
+func acquirePackUpgradeLock(root *os.Root) (func(), error) {
+	const lockName = ".upgrade-packs.lock"
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		f, err := root.OpenFile(lockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollowFlag, 0600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "pid=%d ts=%d\n", os.Getpid(), time.Now().Unix())
+			_ = f.Close()
+			return func() { _ = root.Remove(lockName) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("acquire pack upgrade lock: %w", err)
+		}
+		if st, lerr := root.Lstat(lockName); lerr == nil && st.Mode().IsRegular() && time.Since(st.ModTime()) > 30*time.Second {
+			_ = root.Remove(lockName)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timeout acquiring pack upgrade lock in %s", root.Name())
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
 // UpgradeMigratedLegacyPacks inspects regular `.json` packs inside packsDir
-// (using a symlink-safe *os.Root) after `hexmoss migrate-legacy`.
+// (using an ancestor-verified symlink-safe *os.Root, serialized via an in-root
+// lockfile, with O_NOFOLLOW|O_NONBLOCK + SameFile verification) after
+// `hexmoss migrate-legacy`.
 //   - Packs signed by the local user's own Ed25519 key under `nyxo:creator:v2`
-//     are safely re-signed under `hexmoss:creator:v2` in place (atomic 0600).
+//     are safely re-signed under `hexmoss:creator:v2` using compact JSON so
+//     large valid packs stay within sprite.MaxThemeFileBytes (256 KiB).
 //   - Packs signed by third-party creators under `nyxo:creator:v2` are left
 //     untouched to preserve original author attribution and reported in
 //     ThirdPartyLegacy.
@@ -388,25 +516,20 @@ func UpgradeMigratedLegacyPacks(packsDir, identityKeyPath string) (LegacyPackUpg
 	if strings.TrimSpace(packsDir) == "" {
 		return rep, nil
 	}
-	linfo, err := os.Lstat(packsDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return rep, nil
-		}
-		return rep, err
-	}
-	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
-		return rep, fmt.Errorf("packs directory is not a regular directory: %s", packsDir)
-	}
-	root, err := os.OpenRoot(packsDir)
+	root, err := openVerifiedDirFromRoot(packsDir)
 	if err != nil {
 		return rep, err
+	}
+	if root == nil {
+		return rep, nil
 	}
 	defer root.Close()
-	rinfo, serr := root.Stat(".")
-	if serr != nil || !rinfo.IsDir() || !os.SameFile(linfo, rinfo) {
-		return rep, fmt.Errorf("packs directory identity changed during open: %s", packsDir)
+
+	unlock, lerr := acquirePackUpgradeLock(root)
+	if lerr != nil {
+		return rep, lerr
 	}
+	defer unlock()
 
 	var ownerID *CreatorIdentity
 	if strings.TrimSpace(identityKeyPath) != "" {
@@ -427,7 +550,7 @@ func UpgradeMigratedLegacyPacks(packsDir, identityKeyPath string) (LegacyPackUpg
 		return rep, rerr
 	}
 
-	const maxPackFileBytes = 2 * 1024 * 1024
+	const maxPackFileBytes = sprite.MaxThemeFileBytes
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == "" || strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
@@ -437,8 +560,16 @@ func UpgradeMigratedLegacyPacks(packsDir, identityKeyPath string) (LegacyPackUpg
 		if lerr != nil || einfo.Mode()&os.ModeSymlink != 0 || !einfo.Mode().IsRegular() || einfo.Size() > maxPackFileBytes {
 			continue
 		}
-		f, oerr := root.Open(name)
+		f, oerr := root.OpenFile(name, os.O_RDONLY|noFollowNonBlockFlags, 0)
 		if oerr != nil {
+			if errors.Is(oerr, syscall.ELOOP) {
+				continue
+			}
+			continue
+		}
+		finfo, serr := f.Stat()
+		if serr != nil || !finfo.Mode().IsRegular() || !os.SameFile(einfo, finfo) || finfo.Size() > maxPackFileBytes {
+			_ = f.Close()
 			continue
 		}
 		raw, rdErr := io.ReadAll(io.LimitReader(f, maxPackFileBytes+1))
@@ -463,21 +594,29 @@ func UpgradeMigratedLegacyPacks(packsDir, identityKeyPath string) (LegacyPackUpg
 				return rep, rserr
 			}
 			if resigned {
-				out, merr := json.MarshalIndent(&th, "", "  ")
+				// Use compact JSON (never MarshalIndent) so large valid packs remain
+				// well under sprite.MaxThemeFileBytes (256 KiB) after re-signing!
+				out, merr := json.Marshal(&th)
 				if merr != nil {
 					return rep, merr
 				}
-				out = append(out, '\n')
+				if len(out) > maxPackFileBytes {
+					return rep, fmt.Errorf("re-signed pack %s exceeds loader limit (%d > %d bytes); original file preserved", name, len(out), maxPackFileBytes)
+				}
 				var rnd [8]byte
 				if _, err := rand.Read(rnd[:]); err != nil {
 					return rep, err
 				}
 				tmpName := ".resign-" + hex.EncodeToString(rnd[:]) + ".tmp"
-				tf, terr := root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+				tf, terr := root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL|noFollowFlag, 0600)
 				if terr != nil {
 					return rep, terr
 				}
-				_ = tf.Chmod(0600)
+				if cerr := tf.Chmod(0600); cerr != nil {
+					_ = tf.Close()
+					_ = root.Remove(tmpName)
+					return rep, cerr
+				}
 				if _, werr := tf.Write(out); werr != nil {
 					_ = tf.Close()
 					_ = root.Remove(tmpName)
@@ -486,6 +625,12 @@ func UpgradeMigratedLegacyPacks(packsDir, identityKeyPath string) (LegacyPackUpg
 				if cerr := tf.Close(); cerr != nil {
 					_ = root.Remove(tmpName)
 					return rep, cerr
+				}
+				// Re-verify target file identity right before rename to guard against swap.
+				curInfo, clerr := root.Lstat(name)
+				if clerr != nil || curInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(einfo, curInfo) {
+					_ = root.Remove(tmpName)
+					return rep, fmt.Errorf("pack %s changed concurrently before re-sign commit", name)
 				}
 				if rerr := root.Rename(tmpName, name); rerr != nil {
 					_ = root.Remove(tmpName)

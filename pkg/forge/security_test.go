@@ -533,10 +533,15 @@ func TestMalformedCustomGatewayNeverTouchesOfficialKeychain(t *testing.T) {
 	mem.setRaw(KeychainNativeServiceName, "gemini", "AIza-official-gemini-text")
 
 	malformedURLs := []string{
+		"///",                             // slash-only MUST NOT trim to empty reset (R-01)!
+		"/",                               // single slash MUST NOT trim to empty reset!
 		"gw.example.com/v1",               // missing scheme
 		"ftp://gw.example.com/v1",         // unsupported scheme
 		"https://gw.example.com:99999/v1", // invalid port
-		"https://user:pass@gw.example.com/v1",
+		"https://gw.example.com:65536/v1", // out-of-range port
+		"https://user:SUPERSECRET@gw.example.com/v1",
+		"https://gw.example.com/v1?api_key=PLAIN_QUERY_SECRET",
+		"https://gw.example.com/v1#FRAG_SECRET",
 		"https:///missing-host/v1",
 	}
 
@@ -546,6 +551,8 @@ func TestMalformedCustomGatewayNeverTouchesOfficialKeychain(t *testing.T) {
 		cfg.UseKeychain = true
 		if err := cfg.SetBaseURL(bad); err == nil {
 			t.Fatalf("SetBaseURL(%q) should reject malformed URL", bad)
+		} else if strings.Contains(err.Error(), "SUPERSECRET") || strings.Contains(err.Error(), "PLAIN_QUERY_SECRET") || strings.Contains(err.Error(), "FRAG_SECRET") {
+			t.Fatalf("SetBaseURL error leaked secret in output: %v", err)
 		}
 		if cfg.BaseURL != "" {
 			t.Fatalf("SetBaseURL(%q) mutated config on error: %q", bad, cfg.BaseURL)
@@ -559,8 +566,11 @@ func TestMalformedCustomGatewayNeverTouchesOfficialKeychain(t *testing.T) {
 			BaseURLProvider: ProviderOpenAI,
 			UseKeychain:     true,
 		}
+		handEdited.Normalize()
 		if err := SaveForgeConfigAtomic(filepath.Join(t.TempDir(), "forge.json"), handEdited); err == nil {
 			t.Fatalf("SaveForgeConfigAtomic should reject malformed base_url %q", bad)
+		} else if strings.Contains(err.Error(), "SUPERSECRET") || strings.Contains(err.Error(), "PLAIN_QUERY_SECRET") || strings.Contains(err.Error(), "FRAG_SECRET") {
+			t.Fatalf("SaveForgeConfigAtomic error leaked secret: %v", err)
 		}
 		if acct, err := handEdited.KeychainAccountForText(); err == nil || acct != "" {
 			t.Fatalf("KeychainAccountForText(%q) MUST fail, got acct=%q err=%v", bad, acct, err)
@@ -578,6 +588,8 @@ func TestMalformedCustomGatewayNeverTouchesOfficialKeychain(t *testing.T) {
 		imgCfg.UseKeychain = true
 		if err := imgCfg.SetImageBaseURL(bad); err == nil {
 			t.Fatalf("SetImageBaseURL(%q) should reject malformed URL", bad)
+		} else if strings.Contains(err.Error(), "SUPERSECRET") || strings.Contains(err.Error(), "PLAIN_QUERY_SECRET") || strings.Contains(err.Error(), "FRAG_SECRET") {
+			t.Fatalf("SetImageBaseURL error leaked secret: %v", err)
 		}
 		handImg := ForgeConfig{
 			Version:              1,
@@ -587,6 +599,7 @@ func TestMalformedCustomGatewayNeverTouchesOfficialKeychain(t *testing.T) {
 			ImageBaseURLProvider: ProviderGemini,
 			UseKeychain:          true,
 		}
+		handImg.Normalize()
 		if acct, err := handImg.KeychainAccountForImage(); err == nil || acct != "" {
 			t.Fatalf("KeychainAccountForImage(%q) MUST fail, got acct=%q err=%v", bad, acct, err)
 		}
@@ -601,6 +614,83 @@ func TestMalformedCustomGatewayNeverTouchesOfficialKeychain(t *testing.T) {
 	// Assert ZERO Keychain reads or writes occurred on ANY official account!
 	if len(mem.reads) != 0 || len(mem.writes) != 0 {
 		t.Fatalf("malformed custom URL touched Keychain! reads=%v writes=%v", mem.reads, mem.writes)
+	}
+}
+
+func TestKeychainConflictAndImageCleanupErrorIsolation(t *testing.T) {
+	mem := withMemKeychain(t)
+
+	// R-03: Two legacy services hold DISTINCT secrets for the same old custom gateway account.
+	// MigrateKeychainSecret MUST return *KeychainConflictError and preserve BOTH untouched!
+	oldAcct := "openai@conflict-gw.example.com"
+	newAcct := "openai@" + EndpointOriginKey("https://conflict-gw.example.com/v1")
+	mem.setRaw("dev.nyxo.forge.apikey.v2", oldAcct, "secret-from-nyxo-v2")
+	mem.setRaw("dev.nyxo.forge.apikey", oldAcct, "different-secret-from-nyxo-v1")
+
+	err := MigrateKeychainSecret(oldAcct, newAcct)
+	var conflictErr *KeychainConflictError
+	if !errors.As(err, &conflictErr) {
+		t.Fatalf("expected *KeychainConflictError when legacy services hold distinct secrets, got %v", err)
+	}
+	if mem.items["dev.nyxo.forge.apikey.v2"][oldAcct] != "secret-from-nyxo-v2" ||
+		mem.items["dev.nyxo.forge.apikey"][oldAcct] != "different-secret-from-nyxo-v1" {
+		t.Fatalf("conflicting legacy secrets were modified or deleted!")
+	}
+	if _, wroteTarget := mem.items[KeychainNativeServiceName][newAcct]; wroteTarget {
+		t.Fatalf("target account should not be written when legacy sources conflict")
+	}
+
+	// Same conflict safety on auto-read!
+	mem.setRaw("dev.nyxo.forge.apikey.v2", "anthropic", "ant-a")
+	mem.setRaw("dev.nyxo.forge.apikey", "anthropic", "ant-b")
+	if _, rerr := ReadKeychainSecret("anthropic"); !errors.As(rerr, &conflictErr) {
+		t.Fatalf("ReadKeychainSecret should report conflict when legacy services disagree, got %v", rerr)
+	}
+	if mem.items["dev.nyxo.forge.apikey.v2"]["anthropic"] != "ant-a" ||
+		mem.items["dev.nyxo.forge.apikey"]["anthropic"] != "ant-b" {
+		t.Fatalf("ReadKeychainSecret deleted conflicting legacy secret!")
+	}
+
+	// R-07 Half A: When image:gemini encounters a partial cleanup error during auto-migration,
+	// ResolveImageAPIKey MUST surface that error instead of falling through to text "gemini" key!
+	mem.setRaw(KeychainNativeServiceName, "gemini", "text-gemini-key-WRONG-FOR-IMAGE")
+	mem.setRaw("dev.nyxo.forge.apikey", "image:gemini", "image-gemini-key")
+	mem.failDelete["dev.nyxo.forge.apikey"] = errors.New("delete denied")
+
+	imgCfg := DefaultForgeConfig()
+	imgCfg.SetProvider(ProviderGemini)
+	imgCfg.SetImageProvider(ProviderGemini)
+	imgCfg.UseKeychain = true
+
+	var cleanupErr *KeychainPartialCleanupError
+	if key, src, rerr := imgCfg.ResolveImageAPIKey(); !errors.As(rerr, &cleanupErr) || key != "" || src != "" {
+		t.Fatalf("ResolveImageAPIKey must surface image:gemini partial cleanup error instead of falling back to text key: key=%q src=%q err=%v", key, src, rerr)
+	}
+
+	// R-07 Half B: Custom gateway retry via MigrateKeychainSecret(oldHostAcct, newOriginAcct)
+	// MUST find and clean leftover legacy service entry on newOriginAcct when oldHostAcct is absent!
+	gwURL := "https://retry-gw.example.com/v1"
+	gwCfg := DefaultForgeConfig()
+	gwCfg.SetProvider(ProviderOpenAI)
+	if err := gwCfg.SetBaseURL(gwURL); err != nil {
+		t.Fatal(err)
+	}
+	gwNewAcct, err := gwCfg.KeychainAccountForText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwOldAcct, err := gwCfg.LegacyKeychainAccountForText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem.setRaw(KeychainNativeServiceName, gwNewAcct, "gw-synced-secret")
+	mem.setRaw("dev.nyxo.forge.apikey", gwNewAcct, "gw-synced-secret")
+	delete(mem.failDelete, "dev.nyxo.forge.apikey")
+	if err := MigrateKeychainSecret(gwOldAcct, gwNewAcct); err != nil {
+		t.Fatalf("custom gateway --migrate-keychain retry should clean leftover legacy entry on newAcct: %v", err)
+	}
+	if _, leftover := mem.items["dev.nyxo.forge.apikey"][gwNewAcct]; leftover {
+		t.Fatalf("expected leftover legacy entry on custom gateway newAcct to be deleted")
 	}
 }
 
@@ -652,10 +742,15 @@ func TestKeychainMigrationAndPartialCleanupRetry(t *testing.T) {
 		t.Fatalf("expected failed legacy entry to still exist before retry")
 	}
 
-	// Clear injected delete error and retry via MigrateKeychainSecret("openai", "openai")!
+	// Clear injected delete error: MigrateKeychainSecret MUST still protect the distinct
+	// old secret as a conflict, while re-running SaveKeychainSecret completes cleanup!
 	delete(mem.failDelete, "dev.nyxo.forge.apikey")
-	if err := MigrateKeychainSecret("openai", "openai"); err != nil {
-		t.Fatalf("retry cleanup via MigrateKeychainSecret failed: %v", err)
+	var conflictErr *KeychainConflictError
+	if err := MigrateKeychainSecret("openai", "openai"); !errors.As(err, &conflictErr) {
+		t.Fatalf("expected conflict when legacy secret differs from active secret, got: %v", err)
+	}
+	if err := SaveKeychainSecret("openai", "new-hexmoss-key"); err != nil {
+		t.Fatalf("retry cleanup via SaveKeychainSecret failed: %v", err)
 	}
 	if _, leftover := mem.items["dev.nyxo.forge.apikey"]["openai"]; leftover {
 		t.Fatalf("expected retry cleanup to remove leftover legacy entry")
@@ -780,5 +875,94 @@ func TestUpgradeMigratedLegacyPacksResignsOwnedAndPreservesThirdParty(t *testing
 	gotThird, _ := os.ReadFile(thirdPartyPath)
 	if string(gotThird) != string(thirdRaw) {
 		t.Fatalf("third-party pack was modified during legacy pack upgrade!")
+	}
+
+	// R-05: Large valid (~205 KiB compact) owned legacy pack MUST stay within
+	// sprite.MaxThemeFileBytes (256 KiB) after re-signing AND remain loadable via sprite.LoadThemeFile!
+	largeFrames := make([]sprite.Frame, 0, 16)
+	row := strings.Repeat("G.", 16)
+	grid := make([]string, 32)
+	for i := range grid {
+		grid[i] = row
+	}
+	for i := 0; i < 16; i++ {
+		largeFrames = append(largeFrames, sprite.Frame{Color: "accent", Pixels: grid})
+	}
+	largeStates := map[sprite.BuddyState]sprite.StateAnimation{
+		sprite.StateIdle:             {FPS: 2, Frames: largeFrames},
+		sprite.StateWorking:          {FPS: 4, Frames: largeFrames[:8]},
+		sprite.StateThinking:         {FPS: 2, Frames: largeFrames[:8]},
+		sprite.StateSleeping:         {FPS: 1, Frames: largeFrames[:4]},
+		sprite.StateWaitingApproval:  {FPS: 3, Frames: largeFrames[:4]},
+		sprite.StateError:            {FPS: 4, Frames: largeFrames[:4]},
+		sprite.StateSubagentsRunning: {FPS: 5, Frames: largeFrames[:4]},
+	}
+	largeTheme := &sprite.Theme{
+		Name:        "big_legacy_ray",
+		DisplayName: "Big Legacy Ray",
+		Author:      "@owner",
+		Element:     "aqua",
+		Locomotion:  "swimmer",
+		RenderMode:  sprite.RenderModePixel,
+		Width:       32,
+		Height:      16,
+		Palette:     map[string]string{".": "transparent", "G": "#4CE0C5"},
+		Evolutions: []sprite.EvolutionStage{
+			{Stage: 1, Name: "S1", MinLevel: 1, Palette: map[string]string{".": "transparent", "G": "#4CE0C5"}, States: largeStates},
+			{Stage: 2, Name: "S2", MinLevel: 10, Palette: map[string]string{".": "transparent", "G": "#4CE0C5"}, States: largeStates},
+			{Stage: 3, Name: "S3", MinLevel: 25, Palette: map[string]string{".": "transparent", "G": "#4CE0C5"}, States: largeStates},
+		},
+	}
+	lgh, err := ComputeGenomeHash(largeTheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeTheme.GenomeHash = lgh
+	lsig := ed25519.Sign(ownerID.PrivateKey, legacyNyxoCreatorSignaturePayload(lgh, "@owner", "BigLab"))
+	largeTheme.Creator = &sprite.CreatorMeta{
+		Handle:      "@owner",
+		Tag:         "BigLab",
+		PubKeyShort: ownerID.PubKeyShort,
+		PubKey:      ownerID.PubKeyB64,
+		Signature:   base64.StdEncoding.EncodeToString(lsig),
+	}
+	largeCompact, err := json.Marshal(largeTheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(largeCompact) < 150*1024 || len(largeCompact) > sprite.MaxThemeFileBytes {
+		t.Fatalf("test fixture size out of intended range (150..256 KiB): %d bytes", len(largeCompact))
+	}
+	largePath := filepath.Join(packsDir, "big_legacy_ray.json")
+	if err := os.WriteFile(largePath, largeCompact, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep2, err := UpgradeMigratedLegacyPacks(packsDir, ownerKeyPath)
+	if err != nil {
+		t.Fatalf("UpgradeMigratedLegacyPacks(large) failed: %v", err)
+	}
+	if len(rep2.ResignedOwned) != 1 || rep2.ResignedOwned[0] != "big_legacy_ray.json" {
+		t.Fatalf("expected big_legacy_ray.json to be re-signed, got %+v", rep2)
+	}
+	st, err := os.Lstat(largePath)
+	if err != nil || st.Size() > sprite.MaxThemeFileBytes {
+		t.Fatalf("re-signed large pack exceeded MaxThemeFileBytes (%d): size=%d err=%v", sprite.MaxThemeFileBytes, st.Size(), err)
+	}
+	loadedLarge, err := sprite.LoadThemeFile(largePath)
+	if err != nil {
+		t.Fatalf("sprite.LoadThemeFile failed on re-signed large pack: %v", err)
+	}
+	if ok, verr := VerifyThemeSignature(loadedLarge); verr != nil || !ok {
+		t.Fatalf("re-signed large pack failed VerifyThemeSignature: ok=%v err=%v", ok, verr)
+	}
+
+	// R-08: UpgradeMigratedLegacyPacks MUST reject symlinked ancestor directory!
+	symParent := filepath.Join(tmp, "sym-parent")
+	if err := os.Symlink(tmp, symParent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpgradeMigratedLegacyPacks(filepath.Join(symParent, "packs"), ownerKeyPath); err == nil {
+		t.Fatalf("UpgradeMigratedLegacyPacks MUST reject symlinked ancestor directory")
 	}
 }

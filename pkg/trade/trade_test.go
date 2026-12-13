@@ -349,9 +349,14 @@ func TestLANDirectRoomEndToEndHandshake(t *testing.T) {
 		}{res: res, err: err}
 	}()
 
-	info := <-readyCh
-
-	// Wrong room token must be rejected with 401.
+	var info readyInfo
+	select {
+	case info = <-readyCh:
+	case hd := <-hostDone:
+		t.Fatalf("HostLANTrade exited before ready: res=%+v err=%v", hd.res, hd.err)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for HostLANTrade ready: %v", ctx.Err())
+	}
 	if _, err := JoinLANTrade(ctx, LANJoinOptions{
 		PeerAddr:  info.addr,
 		RoomToken: "WRONG1",
@@ -608,7 +613,14 @@ func TestLANTradePreservesConcurrentHookXPAndEnforcesTLSPinning(t *testing.T) {
 		hostDone <- err
 	}()
 
-	info := <-readyCh
+	var info readyInfo
+	select {
+	case info = <-readyCh:
+	case herr := <-hostDone:
+		t.Fatalf("HostLANTrade exited before ready: %v", herr)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for HostLANTrade ready: %v", ctx.Err())
+	}
 
 	// While LAN host is waiting, simulate a hook writing new XP/turns to Alice's profile.json!
 	astra, _ := regAlice.Get("astra")
@@ -952,7 +964,14 @@ func TestLANHostDeliveryPendingWithoutACKAndResumeWithoutDoubleCredit(t *testing
 		hostDone <- err
 	}()
 
-	info := <-readyCh
+	var info readyInfo
+	select {
+	case info = <-readyCh:
+	case herr := <-hostDone:
+		t.Fatalf("HostLANTrade exited before ready: %v", herr)
+	case <-ctx1.Done():
+		t.Fatalf("timed out waiting for HostLANTrade ready: %v", ctx1.Err())
+	}
 	secret, pin, err := parseLANPairingToken(info.token)
 	if err != nil {
 		t.Fatal(err)
@@ -1026,7 +1045,14 @@ func TestLANHostDeliveryPendingWithoutACKAndResumeWithoutDoubleCredit(t *testing
 		})
 		hostDone2 <- err
 	}()
-	info2 := <-readyCh2
+	var info2 readyInfo
+	select {
+	case info2 = <-readyCh2:
+	case herr := <-hostDone2:
+		t.Fatalf("HostLANTrade resume exited before ready: %v", herr)
+	case <-ctx2.Done():
+		t.Fatalf("timed out waiting for HostLANTrade resume ready: %v", ctx2.Err())
+	}
 	if _, err := JoinLANTrade(ctx2, LANJoinOptions{
 		PeerAddr:    info2.addr,
 		RoomToken:   info2.token,
@@ -1224,7 +1250,14 @@ func TestLANBothSidesSettledLostACKRecoversIdempotently(t *testing.T) {
 		hostDone <- err
 	}()
 
-	info := <-readyCh
+	var info readyInfo
+	select {
+	case info = <-readyCh:
+	case herr := <-hostDone:
+		t.Fatalf("HostLANTrade exited before ready: %v", herr)
+	case <-ctx1.Done():
+		t.Fatalf("timed out waiting for HostLANTrade ready: %v", ctx1.Err())
+	}
 	secret, pin, err := parseLANPairingToken(info.token)
 	if err != nil {
 		t.Fatal(err)
@@ -1292,7 +1325,14 @@ func TestLANBothSidesSettledLostACKRecoversIdempotently(t *testing.T) {
 		})
 		hostDone2 <- err
 	}()
-	info2 := <-readyCh2
+	var info2 readyInfo
+	select {
+	case info2 = <-readyCh2:
+	case herr := <-hostDone2:
+		t.Fatalf("HostLANTrade resume exited before ready: %v", herr)
+	case <-ctx2.Done():
+		t.Fatalf("timed out waiting for HostLANTrade resume ready: %v", ctx2.Err())
+	}
 	resBob, err := JoinLANTrade(ctx2, LANJoinOptions{
 		PeerAddr:    info2.addr,
 		RoomToken:   info2.token,
@@ -1548,7 +1588,14 @@ func TestLANSettlingOverflowCloseRoomAndResume(t *testing.T) {
 		hostErrCh <- err
 	}()
 
-	info := <-readyCh
+	var info readyInfo
+	select {
+	case info = <-readyCh:
+	case herr := <-hostErrCh:
+		t.Fatalf("HostLANTrade exited before ready: %v", herr)
+	case <-ctx1.Done():
+		t.Fatalf("timed out waiting for HostLANTrade ready: %v", ctx1.Err())
+	}
 	// Bob joins; Alice's profile overflows >128 KiB -> settling saved, room fails & closes!
 	_, joinErr := JoinLANTrade(ctx1, LANJoinOptions{
 		PeerAddr:    info.addr,
@@ -1610,7 +1657,14 @@ func TestLANSettlingOverflowCloseRoomAndResume(t *testing.T) {
 		hostErrCh2 <- err
 	}()
 
-	info2 := <-readyCh2
+	var info2 readyInfo
+	select {
+	case info2 = <-readyCh2:
+	case herr := <-hostErrCh2:
+		t.Fatalf("HostLANTrade resume exited before ready: %v", herr)
+	case <-ctx2.Done():
+		t.Fatalf("timed out waiting for HostLANTrade resume ready: %v", ctx2.Err())
+	}
 	bobRes, err := JoinLANTrade(ctx2, LANJoinOptions{
 		PeerAddr:    info2.addr,
 		RoomToken:   info2.token,

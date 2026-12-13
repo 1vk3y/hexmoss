@@ -238,7 +238,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			cfg.UseKeychain = true
 			mutated = true
-			fmt.Fprintf(stdout, "✓ 已安全迁移钥匙串凭据 (%s -> %s / %s)\n", oldAcct, forge.ActiveKeychainServiceName(), newAcct)
+			fmt.Fprintf(stdout, "✓ 已安全迁移/清理钥匙串凭据 (%s / %s)\n", forge.ActiveKeychainServiceName(), newAcct)
 		}
 	}
 
@@ -285,7 +285,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 				cfg.UseKeychain = true
 				mutated = true
 				fmt.Fprintf(stdout, "✓ 新凭据已安全写入 macOS Keychain (%s / %s)\n", forge.ActiveKeychainServiceName(), kcTarget)
-				fmt.Fprintf(stderr, "warning: 旧版钥匙串条目清理失败（可再次运行 `--migrate-keychain` 或 `--save-keychain` 重试清理）: %v\n", cerr)
+				fmt.Fprintf(stderr, "warning: 旧版钥匙串条目清理失败（可再次运行 `--save-keychain` 重试清理）: %v\n", cerr)
 			} else {
 				fmt.Fprintf(stderr, "error: %v\n", err)
 				return 1

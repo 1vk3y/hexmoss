@@ -756,7 +756,7 @@ The static outlined IPA phonetic pronunciation glyphs (`/ˈhɛks.mɔs/`) inside 
 
 ```text
 Fonts are (c) Bitstream (see below). DejaVu changes are in public domain.
-Glyphs imported from Arev fonts are (c) Tavmjung Bah (see below).
+Glyphs imported from Arev fonts are (c) Tavmjong Bah (see below).
 
 Bitstream Vera Fonts Copyright
 ------------------------------

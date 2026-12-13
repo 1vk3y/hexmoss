@@ -175,19 +175,12 @@ func DefaultLegacyNyxoDirs() (legacyCfg, dstCfg, legacyCache, dstCache string, e
 }
 
 func verifyExistingDestNotSymlink(dir string) error {
-	clean := filepath.Clean(dir)
-	linfo, err := os.Lstat(clean)
+	root, err := OpenVerifiedDirFromRoot(dir, false)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("stat destination dir %s: %w", clean, err)
+		return err
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("symlinks are forbidden as destination directory: %s", clean)
-	}
-	if !linfo.IsDir() {
-		return fmt.Errorf("destination path is not a directory: %s", clean)
+	if root != nil {
+		_ = root.Close()
 	}
 	return nil
 }
@@ -209,117 +202,127 @@ func verifyExistingChildNotSymlink(parent *os.Root, name string) error {
 	return nil
 }
 
-// openVerifiedSourceRoot opens an existing legacy source directory as a
-// kernel-confined *os.Root, rejecting symlinks and closing the Lstat->OpenRoot
-// TOCTOU swap window via os.SameFile. Returns (nil, nil) if dir does not exist.
-func openVerifiedSourceRoot(dir string) (*os.Root, error) {
-	clean := filepath.Clean(dir)
-	linfo, err := os.Lstat(clean)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("stat legacy source dir %s: %w", clean, err)
+// expandOSSystemRootAlias translates ONLY standard macOS root-level OS aliases
+// (/tmp -> private/tmp, /var -> private/var, /etc -> private/etc) when verified
+// via Lstat + Readlink, so walking every ancestor component from `/` rejects all
+// user-controlled symlinked ancestors while still allowing paths under /tmp or /var.
+func expandOSSystemRootAlias(comps []string) []string {
+	if len(comps) == 0 {
+		return comps
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("symlinks are forbidden as legacy source directory: %s", clean)
+	first := comps[0]
+	if first != "tmp" && first != "var" && first != "etc" {
+		return comps
 	}
-	if !linfo.IsDir() {
-		return nil, fmt.Errorf("legacy source path is not a directory: %s", clean)
+	topPath := string(os.PathSeparator) + first
+	info, err := os.Lstat(topPath)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return comps
 	}
-	root, err := os.OpenRoot(clean)
-	if err != nil {
-		return nil, fmt.Errorf("open legacy source root %s: %w", clean, err)
+	target, rerr := os.Readlink(topPath)
+	if rerr != nil {
+		return comps
 	}
-	rinfo, serr := root.Stat(".")
-	if serr != nil || !rinfo.IsDir() || !os.SameFile(linfo, rinfo) {
-		_ = root.Close()
-		return nil, fmt.Errorf("legacy source directory identity changed during open (possible symlink swap rejected): %s", clean)
+	if filepath.Clean(target) == filepath.Join("private", first) {
+		out := make([]string, 0, len(comps)+1)
+		out = append(out, "private", first)
+		out = append(out, comps[1:]...)
+		return out
 	}
-	return root, nil
+	return comps
 }
 
-// isSystemRootAlias reports whether p is a standard OS top-level directory
-// alias (such as macOS /tmp -> private/tmp, /var -> private/var, /etc -> private/etc)
-// so creating a brand-new directory directly under /tmp still succeeds while
-// rejecting any user-controlled symlinked parent or target directory.
-func isSystemRootAlias(p string) bool {
-	switch filepath.Clean(p) {
-	case "/tmp", "/var", "/etc":
-		return true
-	default:
-		return false
+// OpenVerifiedDirFromRoot walks EVERY path component from the filesystem root
+// down to dir using kernel-confined *os.Root handles, verifying via Lstat +
+// OpenRoot + os.SameFile that NO ancestor or target component is a symlink.
+// When createMissing is false and a component does not exist, returns (nil, nil).
+func OpenVerifiedDirFromRoot(dir string, createMissing bool) (*os.Root, error) {
+	abs, err := filepath.Abs(filepath.Clean(dir))
+	if err != nil {
+		return nil, fmt.Errorf("resolve absolute directory path %s: %w", dir, err)
 	}
+	vol := filepath.VolumeName(abs)
+	rootPath := vol + string(os.PathSeparator)
+	rel := strings.TrimPrefix(abs, rootPath)
+	var comps []string
+	if rel != "" {
+		for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+			if part == "" || part == "." {
+				continue
+			}
+			comps = append(comps, part)
+		}
+	}
+	if vol == "" {
+		comps = expandOSSystemRootAlias(comps)
+	}
+
+	cur, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, fmt.Errorf("open filesystem root %s: %w", rootPath, err)
+	}
+
+	for _, comp := range comps {
+		if err := validateSingleComponent(comp); err != nil {
+			_ = cur.Close()
+			return nil, err
+		}
+		linfo, lerr := cur.Lstat(comp)
+		if errors.Is(lerr, os.ErrNotExist) {
+			if !createMissing {
+				_ = cur.Close()
+				return nil, nil
+			}
+			if mkerr := cur.Mkdir(comp, 0700); mkerr != nil && !errors.Is(mkerr, os.ErrExist) {
+				_ = cur.Close()
+				return nil, fmt.Errorf("create directory %s: %w", filepath.Join(cur.Name(), comp), mkerr)
+			}
+			linfo, lerr = cur.Lstat(comp)
+		}
+		if lerr != nil {
+			_ = cur.Close()
+			return nil, fmt.Errorf("stat path component %s: %w", filepath.Join(cur.Name(), comp), lerr)
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			full := filepath.Join(cur.Name(), comp)
+			_ = cur.Close()
+			return nil, fmt.Errorf("symlinks are forbidden in directory path: %s", full)
+		}
+		if !linfo.IsDir() {
+			full := filepath.Join(cur.Name(), comp)
+			_ = cur.Close()
+			return nil, fmt.Errorf("path component is not a directory: %s", full)
+		}
+		next, oerr := cur.OpenRoot(comp)
+		if oerr != nil {
+			_ = cur.Close()
+			return nil, fmt.Errorf("open directory %s: %w", filepath.Join(cur.Name(), comp), oerr)
+		}
+		ninfo, serr := next.Stat(".")
+		if serr != nil || !ninfo.IsDir() || !os.SameFile(linfo, ninfo) {
+			full := filepath.Join(cur.Name(), comp)
+			_ = next.Close()
+			_ = cur.Close()
+			return nil, fmt.Errorf("directory identity changed during open (possible symlink swap rejected): %s", full)
+		}
+		_ = cur.Close()
+		cur = next
+	}
+	return cur, nil
+}
+
+// openVerifiedSourceRoot opens an existing legacy source directory as a
+// kernel-confined *os.Root verified from the filesystem root down (rejecting
+// symlinks at ANY ancestor or leaf component). Returns (nil, nil) if absent.
+func openVerifiedSourceRoot(dir string) (*os.Root, error) {
+	return OpenVerifiedDirFromRoot(dir, false)
 }
 
 // openOrCreateVerifiedDestRoot creates missing trailing components of dir
-// safely (rejecting any symlink at the target or any non-system ancestor)
-// and returns a kernel-confined *os.Root verified against Lstat via os.SameFile.
+// safely from the filesystem root down (rejecting symlinks at ANY ancestor or
+// target component) and returns a verified kernel-confined *os.Root.
 func openOrCreateVerifiedDestRoot(dir string) (*os.Root, error) {
-	clean := filepath.Clean(dir)
-
-	// Walk upward until we locate the deepest existing ancestor.
-	var missing []string
-	cur := clean
-	for {
-		linfo, err := os.Lstat(cur)
-		if err == nil {
-			if linfo.Mode()&os.ModeSymlink != 0 {
-				if len(missing) > 0 && isSystemRootAlias(cur) {
-					resolved, rerr := filepath.EvalSymlinks(cur)
-					if rerr != nil {
-						return nil, fmt.Errorf("resolve system dir %s: %w", cur, rerr)
-					}
-					cur = resolved
-					break
-				}
-				return nil, fmt.Errorf("symlinks are forbidden in destination directory path: %s", cur)
-			}
-			if !linfo.IsDir() {
-				return nil, fmt.Errorf("destination path component is not a directory: %s", cur)
-			}
-			break
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("stat destination path %s: %w", cur, err)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return nil, fmt.Errorf("cannot locate existing ancestor for destination directory: %s", clean)
-		}
-		missing = append(missing, filepath.Base(cur))
-		cur = parent
-	}
-
-	// Open the deepest existing ancestor as a verified *os.Root and step down
-	// creating each missing component via kernel-confined Mkdir + OpenRoot.
-	baseInfo, err := os.Lstat(cur)
-	if err != nil {
-		return nil, fmt.Errorf("stat destination ancestor %s: %w", cur, err)
-	}
-	if baseInfo.Mode()&os.ModeSymlink != 0 || !baseInfo.IsDir() {
-		return nil, fmt.Errorf("destination ancestor is not a real directory: %s", cur)
-	}
-	root, err := os.OpenRoot(cur)
-	if err != nil {
-		return nil, fmt.Errorf("open destination ancestor %s: %w", cur, err)
-	}
-	rinfo, serr := root.Stat(".")
-	if serr != nil || !rinfo.IsDir() || !os.SameFile(baseInfo, rinfo) {
-		_ = root.Close()
-		return nil, fmt.Errorf("destination ancestor identity changed during open: %s", cur)
-	}
-
-	for i := len(missing) - 1; i >= 0; i-- {
-		comp := missing[i]
-		next, nerr := openOrCreateVerifiedDestSubRoot(root, comp)
-		_ = root.Close()
-		if nerr != nil {
-			return nil, nerr
-		}
-		root = next
-	}
-	return root, nil
+	return OpenVerifiedDirFromRoot(dir, true)
 }
 
 func validateSingleComponent(name string) error {

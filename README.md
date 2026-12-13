@@ -119,7 +119,7 @@ hexmoss dlc list                       # Manage installed themed expansion packs
 
 ```bash
 # Local unsigned Universal2 dry-run (verifies arm64 + x86_64 fat binaries + DMG)
-./scripts/release_macos.sh --version v0.8.0 --skip-sign --skip-notarize
+./scripts/release_macos.sh --version v0.8.1 --skip-sign --skip-notarize
 
 # Signed & Apple-notarized release (requires Apple Developer ID & Notary credentials)
 DEVELOPER_ID="Developer ID Application: ..." \

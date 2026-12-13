@@ -7,18 +7,18 @@ set -euo pipefail
 #   3. dist/SHA256SUMS.txt
 #
 # Local unsigned dry-run:
-#   ./scripts/release_macos.sh --version v0.8.0 --skip-sign --skip-notarize
+#   ./scripts/release_macos.sh --version v0.8.1 --skip-sign --skip-notarize
 #
 # Full Developer ID signed & Apple notarized build:
 #   DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 #   NOTARY_PROFILE="hexmoss-notary" \
-#   ./scripts/release_macos.sh --version v0.8.0
+#   ./scripts/release_macos.sh --version v0.8.1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 
-VERSION="${VERSION:-v0.8.0}"
+VERSION="${VERSION:-v0.8.1}"
 SKIP_SIGN=0
 SKIP_NOTARIZE=0
 REQUIRE_CLEAN_VCS="${REQUIRE_CLEAN_VCS:-0}"
@@ -46,8 +46,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-  echo "ERROR: invalid version tag format: $VERSION (expected vX.Y.Z)" >&2
+if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+  echo "ERROR: invalid version tag format: $VERSION (expected SemVer vX.Y.Z or vX.Y.Z-prerelease)" >&2
   exit 2
 fi
 

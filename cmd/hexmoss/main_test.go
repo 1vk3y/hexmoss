@@ -586,4 +586,28 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 	if code := run([]string{"trade", "offer", "astra", "--profile-file", filepath.Join(tmp, "p.json"), "--trades-dir", filepath.Join(tmp, "tr")}, nil, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "--species astra") {
 		t.Fatalf("expected `trade offer astra` exit 2 with --species hint, got code=%d stderr=%q", code, errBuf.String())
 	}
+
+	// R-01 & R-04 CLI regressions: slash-only "///" MUST fail with exit 2 (never clear to official),
+	// and embedded passwords or query API keys MUST fail without echoing secrets!
+	for _, tc := range []struct {
+		flag   string
+		val    string
+		secret string
+	}{
+		{"--base-url", "///", ""},
+		{"--image-base-url", "///", ""},
+		{"--base-url", "https://user:TOP_SECRET_PASS@gw.example.com/v1", "TOP_SECRET_PASS"},
+		{"--base-url", "https://gw.example.com/v1?api_key=QUERY_KEY_SECRET", "QUERY_KEY_SECRET"},
+		{"--image-base-url", "https://gw.example.com/v1beta?key=IMG_QUERY_SECRET", "IMG_QUERY_SECRET"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		code := run([]string{"forge", "config", "--config", cfgPath, "--key", keyPath, tc.flag, tc.val}, nil, &out, &errBuf)
+		if code != 2 {
+			t.Fatalf("expected exit 2 for %s %q, got code=%d stdout=%q stderr=%q", tc.flag, tc.val, code, out.String(), errBuf.String())
+		}
+		if tc.secret != "" && (strings.Contains(errBuf.String(), tc.secret) || strings.Contains(out.String(), tc.secret)) {
+			t.Fatalf("secret %q leaked into CLI output for %s: stdout=%q stderr=%q", tc.secret, tc.flag, out.String(), errBuf.String())
+		}
+	}
 }
