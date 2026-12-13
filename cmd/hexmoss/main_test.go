@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -651,5 +652,100 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 	errBuf.Reset()
 	if code := run([]string{"forge", "config", "--config", legacyDirtyCfg, "--key", keyPath, "--save-keychain"}, strings.NewReader("ignored\n"), &out, &errBuf); code != 2 {
 		t.Fatalf("expected --save-keychain on dirty legacy config to exit 2 before touching Keychain, got code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// G-01 CLI regressions: all 5 mismatched-target / unknown-provider cases MUST exit 2
+	// on BOTH --save-keychain AND --migrate-keychain, leaving config untouched!
+	g01Cases := [][]string{
+		{"--base-url", "https://api.openai.com/v1"},
+		{"--provider", "openai", "--base-url", "https://api.anthropic.com/v1"},
+		{"--image-provider", "openai", "--image-base-url", "https://openrouter.ai/api/v1"},
+		{"--provider", "openaii"},
+		{"--image-provider", "openaii"},
+	}
+	for _, extra := range g01Cases {
+		for _, action := range []string{"--save-keychain", "--migrate-keychain"} {
+			freshCfg := filepath.Join(tmp, "g01-empty.json")
+			_ = os.Remove(freshCfg)
+			argv := append([]string{"forge", "config", "--config", freshCfg, "--key", keyPath}, extra...)
+			argv = append(argv, action)
+			out.Reset()
+			errBuf.Reset()
+			if code := run(argv, strings.NewReader("sk-test-placeholder\n"), &out, &errBuf); code != 2 {
+				t.Fatalf("G-01 case %v %s expected exit 2, got code=%d stdout=%q stderr=%q", extra, action, code, out.String(), errBuf.String())
+			}
+			if _, serr := os.Stat(freshCfg); !os.IsNotExist(serr) {
+				t.Fatalf("G-01 rejected case %v %s should not have created config file", extra, action)
+			}
+		}
+	}
+
+	// G-02 CLI regression: broken base_url + explicit image_provider=openai -> `--json` reports
+	// config_error with api_key_ready=false & image_api_key_ready=false and skips credential resolution!
+	g02Cfg := filepath.Join(tmp, "g02-broken-text.json")
+	if err := os.WriteFile(g02Cfg, []byte(`{"version":1,"provider":"openai","base_url":"///broken","base_url_provider":"openai","image_provider":"openai","use_keychain":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", g02Cfg, "--key", keyPath, "--json"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("G-02 --json failed: code=%d stderr=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"config_error"`) ||
+		!strings.Contains(out.String(), `"api_key_ready": false`) ||
+		!strings.Contains(out.String(), `"image_api_key_ready": false`) {
+		t.Fatalf("G-02 --json should surface config_error and skip credential resolution:\n%s", out.String())
+	}
+
+	// G-03 CLI regression: migrate-legacy MUST NOT block on destination FIFO forge.json
+	// or follow destination symlink forge.json when source forge.json is absent!
+	migRoot := filepath.Join(tmp, "g03-mig")
+	xdgCfg := filepath.Join(migRoot, "cfg")
+	xdgCache := filepath.Join(migRoot, "cache")
+	_ = os.MkdirAll(filepath.Join(xdgCfg, "nyxo"), 0700)
+	_ = os.MkdirAll(filepath.Join(xdgCfg, "hexmoss"), 0700)
+	_ = os.MkdirAll(filepath.Join(xdgCache, "nyxo"), 0700)
+	_ = os.WriteFile(filepath.Join(xdgCfg, "nyxo", "config.json"), []byte(`{"active_species":"astra"}`), 0600)
+	fifoDst := filepath.Join(xdgCfg, "hexmoss", "forge.json")
+	if err := syscall.Mkfifo(fifoDst, 0600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("XDG_CACHE_HOME", xdgCache)
+	migDone := make(chan int, 1)
+	go func() {
+		var mOut, mErr bytes.Buffer
+		migDone <- run([]string{"migrate-legacy"}, nil, &mOut, &mErr)
+	}()
+	select {
+	case code := <-migDone:
+		if code != 0 {
+			t.Fatalf("migrate-legacy with absent source forge.json and FIFO dest returned %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("migrate-legacy blocked on pre-existing destination FIFO forge.json!")
+	}
+
+	// G-03 positive control: source forge.json with sensitive query parameter migrated under /var/folders
+	// MUST emit a redacted warning (host visible, query token redacted) and preserve 0600 file!
+	migSens := filepath.Join(tmp, "g03-sens")
+	sensCfg := filepath.Join(migSens, "cfg")
+	sensCache := filepath.Join(migSens, "cache")
+	_ = os.MkdirAll(filepath.Join(sensCfg, "nyxo"), 0700)
+	_ = os.MkdirAll(filepath.Join(sensCache, "nyxo"), 0700)
+	_ = os.WriteFile(filepath.Join(sensCfg, "nyxo", "forge.json"),
+		[]byte(`{"provider":"openai","base_url":"https://marker.example.invalid/v1?code=OFFLINE_TEST_MARKER"}`), 0600)
+	t.Setenv("XDG_CONFIG_HOME", sensCfg)
+	t.Setenv("XDG_CACHE_HOME", sensCache)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"migrate-legacy"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("migrate-legacy source-sensitive failed: code=%d stderr=%q", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "warning:") || !strings.Contains(errBuf.String(), "marker.example.invalid") {
+		t.Fatalf("migrate-legacy source-sensitive should emit redacted warning with host, got stderr=%q", errBuf.String())
+	}
+	if strings.Contains(errBuf.String()+out.String(), "OFFLINE_TEST_MARKER") {
+		t.Fatalf("migrate-legacy leaked query secret into output: stdout=%q stderr=%q", out.String(), errBuf.String())
 	}
 }

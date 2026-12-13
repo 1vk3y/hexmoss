@@ -1,9 +1,11 @@
 package forge
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -68,25 +70,51 @@ func SaveThemePack(targetPath string, t *sprite.Theme) error {
 		return fmt.Errorf("serialized pack is %d bytes (exceeds sandbox limit %d)", len(data), sprite.MaxThemeFileBytes)
 	}
 	dir := filepath.Dir(targetPath)
+	baseName := filepath.Base(targetPath)
+	if baseName == "" || baseName == "." || baseName == ".." || strings.ContainsAny(baseName, `/\`) {
+		return fmt.Errorf("invalid pack target filename: %q", targetPath)
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	// Coordinate with UpgradeMigratedLegacyPacks and concurrent pack writers via
-	// the shared kernel flock (.packs.lock) inside dir.
-	if root, rerr := os.OpenRoot(dir); rerr == nil {
-		defer root.Close()
-		unlock, lerr := acquirePackUpgradeLock(root)
-		if lerr != nil {
-			return lerr
+	// Fail closed: MUST open dir as *os.Root and acquire kernel flock (.packs.lock)
+	// before creating or replacing any target pack file (never bypass lock on EACCES!).
+	root, rerr := os.OpenRoot(dir)
+	if rerr != nil {
+		return fmt.Errorf("open pack directory %s for locking: %w", dir, rerr)
+	}
+	defer root.Close()
+	unlock, lerr := acquirePackUpgradeLock(root)
+	if lerr != nil {
+		return lerr
+	}
+	defer unlock()
+
+	var (
+		tmp     *os.File
+		tmpName string
+	)
+	var rnd [8]byte
+	for attempt := 0; attempt < 16; attempt++ {
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return err
 		}
-		defer unlock()
+		cand := ".pack-" + hex.EncodeToString(rnd[:]) + ".tmp"
+		tf, terr := root.OpenFile(cand, os.O_RDWR|os.O_CREATE|os.O_EXCL|noFollowFlag, 0644)
+		if terr == nil {
+			tmp = tf
+			tmpName = cand
+			break
+		}
+		if errors.Is(terr, os.ErrExist) {
+			continue
+		}
+		return terr
 	}
-	tmp, err := os.CreateTemp(dir, ".pack-*.tmp")
-	if err != nil {
-		return err
+	if tmp == nil {
+		return fmt.Errorf("failed to create temporary pack file in %s", dir)
 	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
+	cleanup := func() { _ = root.Remove(tmpName) }
 	if err := tmp.Chmod(0644); err != nil {
 		_ = tmp.Close()
 		cleanup()
@@ -101,7 +129,7 @@ func SaveThemePack(targetPath string, t *sprite.Theme) error {
 		cleanup()
 		return err
 	}
-	if err := os.Rename(tmpName, targetPath); err != nil {
+	if err := root.Rename(tmpName, baseName); err != nil {
 		cleanup()
 		return err
 	}

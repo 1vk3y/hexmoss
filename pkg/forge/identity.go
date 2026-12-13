@@ -482,16 +482,49 @@ type LegacyPackUpgradeReport struct {
 // time-based stale lockfile deletion, the lock NEVER expires while held by a
 // live process, is never unlinked (eliminating unlink-new-lock races), and is
 // automatically released by the kernel if the holder exits or crashes.
+//
+// Uses explicit O_CREATE|O_EXCL -> O_RDWR fallback with bounded retry to avoid
+// transient ENOENT races on concurrent first-time O_CREAT|O_NOFOLLOW openat()
+// calls under macOS APFS.
 func acquirePackUpgradeLock(root *os.Root) (func(), error) {
 	const lockName = ".packs.lock"
-	f, err := root.OpenFile(lockName, os.O_CREATE|os.O_RDWR|noFollowFlag, 0600)
-	if err != nil {
-		return nil, fmt.Errorf("open pack dir lock: %w", err)
+	var (
+		f       *os.File
+		lastErr error
+	)
+	for attempt := 0; attempt < 16; attempt++ {
+		cf, cerr := root.OpenFile(lockName, os.O_CREATE|os.O_EXCL|os.O_RDWR|noFollowFlag, 0600)
+		if cerr == nil {
+			f = cf
+			break
+		}
+		if errors.Is(cerr, os.ErrExist) {
+			of, oerr := root.OpenFile(lockName, os.O_RDWR|noFollowFlag, 0)
+			if oerr == nil {
+				f = of
+				break
+			}
+			lastErr = oerr
+			if errors.Is(oerr, os.ErrNotExist) {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
+			return nil, fmt.Errorf("open existing pack dir lock %s/%s: %w", root.Name(), lockName, oerr)
+		}
+		lastErr = cerr
+		if errors.Is(cerr, os.ErrNotExist) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		return nil, fmt.Errorf("create pack dir lock %s/%s: %w", root.Name(), lockName, cerr)
+	}
+	if f == nil {
+		return nil, fmt.Errorf("open pack dir lock %s/%s after retries: %w", root.Name(), lockName, lastErr)
 	}
 	info, serr := f.Stat()
 	if serr != nil || !info.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, fmt.Errorf("pack dir lock is not a regular file")
+		return nil, fmt.Errorf("pack dir lock %s/%s is not a regular file", root.Name(), lockName)
 	}
 	if err := lockFileExclusive(f); err != nil {
 		_ = f.Close()

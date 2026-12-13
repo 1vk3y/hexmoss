@@ -35,23 +35,29 @@ func runMigrateLegacyCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	partialUpgradeErr := false
 	upRep, uerr := forge.UpgradeMigratedLegacyPacks(
 		filepath.Join(dstCfg, "packs"),
 		filepath.Join(dstCfg, "creator_ed25519.key"),
 	)
 	if uerr != nil {
-		fmt.Fprintf(stderr, "warning: legacy pack signature upgrade skipped: %v\n", uerr)
+		partialUpgradeErr = true
+		fmt.Fprintf(stderr, "error: legacy pack signature upgrade incomplete (re-run `hexmoss migrate-legacy` to retry): %v\n", uerr)
 	}
 
-	// Check if migrated forge.json carries any legacy malformed/sensitive endpoint URLs
-	// (e.g. embedded userinfo, query parameters, or fragments) and warn cleanly without echoing secrets.
-	if migratedCfg, lerr := forge.LoadForgeConfig(filepath.Join(dstCfg, "forge.json")); lerr == nil {
-		if verr := migratedCfg.Validate(); verr != nil {
+	// Only inspect forge.json when it was actually copied during this run, and do
+	// so via an ancestor-verified *os.Root + O_NOFOLLOW|O_NONBLOCK bounded read so
+	// symlinks and FIFOs are never followed or waited on.
+	if rep.CopiedForgeConfig {
+		if verr := forge.ValidateMigratedForgeConfigInDir(dstCfg); verr != nil {
 			fmt.Fprintf(stderr, "warning: 迁移后的 forge.json 包含不合法或含敏感查询/凭据的端点地址 (%v)；请运行 `hexmoss forge config --base-url default --image-base-url default` 重置并通过环境变量或 macOS Keychain 保存密钥。\n", verr)
 		}
 	}
 
 	if len(rep.Copied) == 0 && len(rep.ArchivedTrades) == 0 && len(upRep.ResignedOwned) == 0 && len(upRep.ThirdPartyLegacy) == 0 {
+		if partialUpgradeErr {
+			return 1
+		}
 		fmt.Fprintf(stdout, "未发现需要迁移的新文件（如已有 Hexmoss 文件则保持原样未覆盖）。\n")
 		if len(rep.Skipped) > 0 {
 			fmt.Fprintf(stdout, "已跳过 %d 项（已存在或非普通文件）。\n", len(rep.Skipped))
@@ -87,5 +93,8 @@ func runMigrateLegacyCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  （另跳过 %d 项已存在或非普通文件）\n", len(rep.Skipped))
 	}
 	fmt.Fprintf(stdout, "  提示：如使用 macOS Keychain 保存过 API Key，Hexmoss 会在下次读取或运行 `hexmoss forge config --migrate-keychain` 时安全迁移。\n")
+	if partialUpgradeErr {
+		return 1
+	}
 	return 0
 }

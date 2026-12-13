@@ -132,11 +132,10 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 
 	mutated := false
 	if seenFlags["provider"] {
-		if strings.TrimSpace(provider) == "" {
-			fmt.Fprintf(stderr, "error: --provider must not be empty\n")
+		if err := cfg.SetProvider(provider); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 2
 		}
-		cfg.SetProvider(provider)
 		mutated = true
 	}
 	if seenFlags["model"] {
@@ -159,11 +158,10 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if seenFlags["image-provider"] {
-		if strings.TrimSpace(imageProvider) == "" {
-			fmt.Fprintf(stderr, "error: --image-provider must not be empty\n")
+		if err := cfg.SetImageProvider(imageProvider); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 2
 		}
-		cfg.SetImageProvider(imageProvider)
 		mutated = true
 	}
 	if seenFlags["image-model"] {
@@ -203,6 +201,22 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	cfg.Normalize()
+
+	// Belt-and-suspenders check: if the user explicitly passed a non-reset
+	// --base-url or --image-base-url, verify it actually became the effective
+	// endpoint origin (never silently ignored in favor of an unrelated account).
+	if seenFlags["base-url"] && cfg.BaseURL != "" {
+		if forge.EndpointOriginKey(cfg.EffectiveBaseURL()) != forge.EndpointOriginKey(cfg.BaseURL) {
+			fmt.Fprintf(stderr, "error: explicit --base-url %q does not match effective endpoint for provider %q\n", forge.RedactEndpointURL(cfg.BaseURL), cfg.Provider)
+			return 2
+		}
+	}
+	if seenFlags["image-base-url"] && cfg.ImageBaseURL != "" {
+		if forge.EndpointOriginKey(cfg.EffectiveImageBaseURL()) != forge.EndpointOriginKey(cfg.ImageBaseURL) {
+			fmt.Fprintf(stderr, "error: explicit --image-base-url %q does not match effective endpoint for image provider %q\n", forge.RedactEndpointURL(cfg.ImageBaseURL), cfg.EffectiveImageProvider())
+			return 2
+		}
+	}
 
 	// Validate raw config endpoints BEFORE any Keychain read/write/migration or
 	// config persistence so a malformed legacy endpoint can never cause a partial
@@ -338,9 +352,22 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	cfgValidErr := cfg.Validate()
+
 	if asJSON {
-		_, keySrc, kerr := cfg.ResolveAPIKey()
-		_, imgKeySrc, ikerr := cfg.ResolveImageAPIKey()
+		var (
+			keySrc    string
+			imgKeySrc string
+			kerr      error
+			ikerr     error
+		)
+		if cfgValidErr != nil {
+			kerr = cfgValidErr
+			ikerr = cfgValidErr
+		} else {
+			_, keySrc, kerr = cfg.ResolveAPIKey()
+			_, imgKeySrc, ikerr = cfg.ResolveImageAPIKey()
+		}
 		_, proxySrc := forge.ResolveEffectiveProxyURL(cfg)
 		outObj := map[string]interface{}{
 			"config_path":         cfgPath,
@@ -364,6 +391,9 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 			"creator_tag":         cfg.CreatorTag,
 			"pubkey_short":        id.PubKeyShort,
 		}
+		if cfgValidErr != nil {
+			outObj["config_error"] = cfgValidErr.Error()
+		}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(outObj)
@@ -374,13 +404,19 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, renderBrandHeader(r, "创意工坊配置 / Forge BYOK & Creator ID"))
 	fmt.Fprintln(stdout)
 
-	keyStatus := "未检测到 (请设置环境变量 " + cfg.EffectiveAPIKeyEnv() + " 或 --save-keychain)"
-	if _, src, kerr := cfg.ResolveAPIKey(); kerr == nil {
-		keyStatus = "✓ 已就绪 (" + src + ")"
-	}
-	imgKeyStatus := "未检测到 (请设置环境变量 " + cfg.EffectiveImageAPIKeyEnv() + " 或 --image-provider ... --save-keychain)"
-	if _, src, ikerr := cfg.ResolveImageAPIKey(); ikerr == nil {
-		imgKeyStatus = "✓ 已就绪 (" + src + ")"
+	var keyStatus, imgKeyStatus string
+	if cfgValidErr != nil {
+		keyStatus = "⚠ 配置异常（已跳过密钥解析）：" + cfgValidErr.Error()
+		imgKeyStatus = "⚠ 配置异常（已跳过密钥解析）：" + cfgValidErr.Error()
+	} else {
+		keyStatus = "未检测到 (请设置环境变量 " + cfg.EffectiveAPIKeyEnv() + " 或 --save-keychain)"
+		if _, src, kerr := cfg.ResolveAPIKey(); kerr == nil {
+			keyStatus = "✓ 已就绪 (" + src + ")"
+		}
+		imgKeyStatus = "未检测到 (请设置环境变量 " + cfg.EffectiveImageAPIKeyEnv() + " 或 --image-provider ... --save-keychain)"
+		if _, src, ikerr := cfg.ResolveImageAPIKey(); ikerr == nil {
+			imgKeyStatus = "✓ 已就绪 (" + src + ")"
+		}
 	}
 	handleShow := cfg.CreatorHandle
 	if handleShow == "" {
@@ -567,11 +603,10 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if seenCreateFlags["image-provider"] {
-			if strings.TrimSpace(imageProvider) == "" {
-				fmt.Fprintf(stderr, "error: --image-provider must not be empty\n")
+			if err := cfg.SetImageProvider(imageProvider); err != nil {
+				fmt.Fprintf(stderr, "error: %v\n", err)
 				return 2
 			}
-			cfg.SetImageProvider(imageProvider)
 		}
 		if seenCreateFlags["image-model"] {
 			cfg.ImageModel = imageModel

@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 var safeKeychainAccountRe = regexp.MustCompile(`^[a-z0-9._:@-]{1,128}$`)
@@ -135,6 +136,72 @@ func LoadForgeConfig(path string) (ForgeConfig, error) {
 	}
 	cfg.Normalize()
 	return cfg, nil
+}
+
+// ValidateMigratedForgeConfigInDir inspects a newly migrated forge.json inside
+// dstCfgDir using an ancestor-verified *os.Root, O_NOFOLLOW|O_NONBLOCK, fstat
+// identity check, and bounded read so it can NEVER follow symlinks or block on
+// FIFOs/devices. Returns nil if forge.json is absent or valid; returns an error
+// if forge.json has malformed/sensitive endpoint URLs or fails validation.
+func ValidateMigratedForgeConfigInDir(dstCfgDir string) error {
+	if strings.TrimSpace(dstCfgDir) == "" {
+		return nil
+	}
+	root, err := openVerifiedDirFromRoot(dstCfgDir)
+	if err != nil {
+		return err
+	}
+	if root == nil {
+		return nil
+	}
+	defer root.Close()
+
+	linfo, err := root.Lstat("forge.json")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to inspect symlinked forge.json")
+	}
+	if !linfo.Mode().IsRegular() {
+		return fmt.Errorf("refusing to inspect non-regular forge.json")
+	}
+	if linfo.Size() > MaxForgeConfigBytes {
+		return fmt.Errorf("forge config exceeds %d bytes", MaxForgeConfigBytes)
+	}
+
+	f, err := root.OpenFile("forge.json", os.O_RDONLY|noFollowNonBlockFlags, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return fmt.Errorf("refusing to inspect symlinked forge.json")
+		}
+		return err
+	}
+	defer f.Close()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) || finfo.Size() > MaxForgeConfigBytes {
+		return fmt.Errorf("forge.json identity or type changed during open")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxForgeConfigBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxForgeConfigBytes {
+		return fmt.Errorf("forge config exceeds %d bytes", MaxForgeConfigBytes)
+	}
+	cfg := DefaultForgeConfig()
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return fmt.Errorf("parse forge config: %w", err)
+	}
+	cfg.Normalize()
+	return cfg.Validate()
 }
 
 // Normalize clamps and cleans fields in ForgeConfig.
@@ -378,13 +445,20 @@ func knownProviderForHost(host string) string {
 	}
 }
 
-func isMismatchedKnownProviderHost(provider, rawBaseURL string) bool {
+func mismatchedKnownProviderHostName(provider, rawBaseURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawBaseURL))
 	if err != nil || u.Hostname() == "" {
-		return false
+		return ""
 	}
 	hostProv := knownProviderForHost(u.Hostname())
-	return hostProv != "" && hostProv != provider
+	if hostProv != "" && hostProv != provider {
+		return hostProv
+	}
+	return ""
+}
+
+func isMismatchedKnownProviderHost(provider, rawBaseURL string) bool {
+	return mismatchedKnownProviderHostName(provider, rawBaseURL) != ""
 }
 
 func sameEndpointOrigin(rawA, rawB string) bool {
@@ -578,16 +652,15 @@ func originMatchesBinding(boundOrigin, curOrigin string, isCustom bool) bool {
 
 // SetProvider switches the text BYOK provider and clears stale provider-bound
 // overrides (BaseURL, Model, APIKeyEnv) when the provider changes so credentials
-// for the new provider are never dispatched to an old endpoint. If the effective
-// image provider or effective image endpoint origin also changed, stale image
-// endpoint/model/credential overrides are cleared as well.
-func (c *ForgeConfig) SetProvider(provider string) {
+// for the new provider are never dispatched to an old endpoint. Unknown or
+// mistyped provider names return an explicit error without mutating c.
+func (c *ForgeConfig) SetProvider(provider string) error {
 	c.Normalize()
 	prevEffImg := c.EffectiveImageProvider()
 	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	next := normalizeKnownProvider(provider)
 	if next == "" {
-		next = ProviderOpenAI
+		return fmt.Errorf("unknown provider %q (supported: openai, anthropic, gemini, openrouter, deepseek, ollama, custom)", strings.TrimSpace(provider))
 	}
 	if next != c.Provider {
 		c.Provider = next
@@ -610,6 +683,7 @@ func (c *ForgeConfig) SetProvider(provider string) {
 			c.ImageAPIKeyEnvOrigin = ""
 		}
 	}
+	return nil
 }
 
 // SetAPIKeyEnv binds or clears a custom text API key env var for the active
@@ -648,6 +722,9 @@ func (c *ForgeConfig) SetBaseURL(raw string) error {
 		if _, _, err := ValidateEndpointURL(rawTrim); err != nil {
 			return fmt.Errorf("invalid base_url %q: %w", RedactEndpointURL(rawTrim), err)
 		}
+		if hostProv := mismatchedKnownProviderHostName(c.Provider, rawTrim); hostProv != "" {
+			return fmt.Errorf("base_url %q points to official provider %q, which conflicts with active provider %q (pass --provider %s or use a custom gateway)", RedactEndpointURL(rawTrim), hostProv, c.Provider, hostProv)
+		}
 		c.BaseURL = strings.TrimRight(rawTrim, "/")
 		c.BaseURLProvider = c.Provider
 	}
@@ -666,12 +743,13 @@ func (c *ForgeConfig) SetBaseURL(raw string) error {
 
 // SetImageProvider switches the image BYOK provider and clears stale
 // image-provider-bound overrides (ImageBaseURL, ImageModel, ImageAPIKeyEnv).
-func (c *ForgeConfig) SetImageProvider(provider string) {
+// Unknown or mistyped image provider names return an explicit error without mutating c.
+func (c *ForgeConfig) SetImageProvider(provider string) error {
 	c.Normalize()
 	prev := c.EffectiveImageProvider()
 	next := normalizeKnownImageProvider(provider)
 	if next == "" {
-		return
+		return fmt.Errorf("unknown image provider %q (supported: gemini, openai, openrouter, custom)", strings.TrimSpace(provider))
 	}
 	if next != prev || (c.ImageProvider != "" && next != c.ImageProvider) {
 		c.ImageBaseURL = ""
@@ -682,6 +760,7 @@ func (c *ForgeConfig) SetImageProvider(provider string) {
 		c.ImageAPIKeyEnvOrigin = ""
 	}
 	c.ImageProvider = next
+	return nil
 }
 
 // SetImageAPIKeyEnv binds or clears a custom image API key env var for the
@@ -719,8 +798,12 @@ func (c *ForgeConfig) SetImageBaseURL(raw string) error {
 		if _, _, err := ValidateEndpointURL(rawTrim); err != nil {
 			return fmt.Errorf("invalid image_base_url %q: %w", RedactEndpointURL(rawTrim), err)
 		}
+		effImgProv := c.EffectiveImageProvider()
+		if hostProv := mismatchedKnownProviderHostName(effImgProv, rawTrim); hostProv != "" {
+			return fmt.Errorf("image_base_url %q points to official provider %q, which conflicts with active image provider %q (pass --image-provider %s or use a custom gateway)", RedactEndpointURL(rawTrim), hostProv, effImgProv, hostProv)
+		}
 		c.ImageBaseURL = strings.TrimRight(rawTrim, "/")
-		c.ImageBaseURLProvider = c.EffectiveImageProvider()
+		c.ImageBaseURLProvider = effImgProv
 	}
 	if nextOrigin := EndpointOriginKey(c.EffectiveImageBaseURL()); nextOrigin != prevOrigin {
 		c.ImageAPIKeyEnv = ""
@@ -1079,12 +1162,14 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 		if kerr != nil && !errors.Is(kerr, errKeychainItemNotFound) {
 			return "", "", kerr
 		}
-		v, pkerr := ReadKeychainSecret(prov)
-		if pkerr == nil && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v), "keychain:" + prov, nil
-		}
-		if pkerr != nil && !errors.Is(pkerr, errKeychainItemNotFound) {
-			return "", "", pkerr
+		if prov != c.Provider || c.ValidateRawTextEndpoint() == nil {
+			v, pkerr := ReadKeychainSecret(prov)
+			if pkerr == nil && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), "keychain:" + prov, nil
+			}
+			if pkerr != nil && !errors.Is(pkerr, errKeychainItemNotFound) {
+				return "", "", pkerr
+			}
 		}
 	}
 	return "", "", fmt.Errorf("未检测到 %s 生图 API Key：请设置环境变量 %s，或运行 `hexmoss forge config --image-provider %s --save-keychain`", prov, c.EffectiveImageAPIKeyEnv(), prov)

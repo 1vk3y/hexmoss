@@ -21,9 +21,10 @@ const (
 // LegacyMigrationReport summarizes a non-destructive copy from legacy Nyxo
 // directories (~/.cache/nyxo & ~/.config/nyxo) to Hexmoss directories.
 type LegacyMigrationReport struct {
-	Copied         []string
-	ArchivedTrades []string
-	Skipped        []string
+	Copied            []string
+	ArchivedTrades    []string
+	Skipped           []string
+	CopiedForgeConfig bool
 }
 
 // MigrateLegacyNyxoDirs safely copies regular files from legacyConfigDir/legacyCacheDir
@@ -74,8 +75,12 @@ func migrateConfigPair(legacyConfigDir, dstConfigDir string, rep *LegacyMigratio
 	defer dstRoot.Close()
 
 	for _, name := range []string{"config.json", "forge.json", "creator_ed25519.key"} {
+		before := len(rep.Copied)
 		if err := copyRegularExclusiveInRoots(srcRoot, dstRoot, name, name, 0600, false, rep, remaining); err != nil {
 			return err
+		}
+		if name == "forge.json" && len(rep.Copied) > before {
+			rep.CopiedForgeConfig = true
 		}
 	}
 	for _, sub := range []string{"packs", "dlc"} {

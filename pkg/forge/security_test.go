@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1125,6 +1126,244 @@ func TestF01F02F03F05F07Regressions(t *testing.T) {
 			// Acquired cleanly once released!
 		case <-time.After(2 * time.Second):
 			t.Fatalf("second holder failed to acquire flock after first holder released")
+		}
+	})
+}
+
+func TestG01G02G03G04G05Regressions(t *testing.T) {
+	// G-01: Unknown/mistyped providers and cross-provider official URLs MUST fail
+	// cleanly with zero Keychain operations and zero config mutation, while
+	// matching official URLs, valid custom gateways, and reset tokens succeed.
+	t.Run("G01_explicit_provider_and_host_validation", func(t *testing.T) {
+		mem := withMemKeychain(t)
+		mem.setRaw(KeychainNativeServiceName, "gemini", "orig-gemini")
+		mem.setRaw(KeychainNativeServiceName, "openai", "orig-openai")
+		mem.setRaw(KeychainNativeServiceName, "image:openai", "orig-img-openai")
+		mem.setRaw(KeychainNativeServiceName, "image:gemini", "orig-img-gemini")
+
+		// Case 1: --base-url https://api.openai.com/v1 on default gemini provider
+		c1 := DefaultForgeConfig()
+		if err := c1.SetBaseURL("https://api.openai.com/v1"); err == nil {
+			t.Fatalf("expected mismatch error setting OpenAI URL on default gemini provider")
+		}
+		if c1.BaseURL != "" {
+			t.Fatalf("c1.BaseURL mutated on error: %q", c1.BaseURL)
+		}
+
+		// Case 2: --provider openai --base-url https://api.anthropic.com/v1
+		c2 := DefaultForgeConfig()
+		if err := c2.SetProvider("openai"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c2.SetBaseURL("https://api.anthropic.com/v1"); err == nil {
+			t.Fatalf("expected mismatch error setting Anthropic URL on openai provider")
+		}
+
+		// Case 3: --image-provider openai --image-base-url https://openrouter.ai/api/v1
+		c3 := DefaultForgeConfig()
+		if err := c3.SetImageProvider("openai"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c3.SetImageBaseURL("https://openrouter.ai/api/v1"); err == nil {
+			t.Fatalf("expected mismatch error setting OpenRouter URL on image:openai")
+		}
+
+		// Case 4: --provider openaii
+		c4 := DefaultForgeConfig()
+		if err := c4.SetProvider("openaii"); err == nil {
+			t.Fatalf("expected error for unknown provider openaii")
+		}
+		if c4.Provider != ProviderGemini {
+			t.Fatalf("unknown provider mutated c4.Provider to %q", c4.Provider)
+		}
+
+		// Case 5: --image-provider openaii
+		c5 := DefaultForgeConfig()
+		if err := c5.SetImageProvider("openaii"); err == nil {
+			t.Fatalf("expected error for unknown image provider openaii")
+		}
+		if c5.ImageProvider != "" {
+			t.Fatalf("unknown image provider mutated c5.ImageProvider to %q", c5.ImageProvider)
+		}
+
+		// Zero Keychain operations occurred across all 5 rejected cases!
+		if len(mem.reads) != 0 || len(mem.writes) != 0 {
+			t.Fatalf("rejected G-01 inputs touched Keychain: reads=%v writes=%v", mem.reads, mem.writes)
+		}
+
+		// Positive controls: matching official URL, valid custom gateway, and reset tokens!
+		pos := DefaultForgeConfig()
+		if err := pos.SetProvider("openai"); err != nil {
+			t.Fatal(err)
+		}
+		if err := pos.SetBaseURL("https://api.openai.com/v1"); err != nil {
+			t.Fatalf("matching official URL should succeed: %v", err)
+		}
+		if acct, err := pos.KeychainAccountForText(); err != nil || acct != "openai" {
+			t.Fatalf("expected official openai account, got %q err=%v", acct, err)
+		}
+		if err := pos.SetBaseURL("https://my-gw.example.com/v1"); err != nil {
+			t.Fatalf("valid custom gateway should succeed: %v", err)
+		}
+		if acct, err := pos.KeychainAccountForText(); err != nil || !strings.HasPrefix(acct, "openai@o:") {
+			t.Fatalf("expected custom origin hash account, got %q err=%v", acct, err)
+		}
+		for _, tok := range []string{"none", "default", "reset"} {
+			if err := pos.SetBaseURL("https://my-gw.example.com/v1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := pos.SetBaseURL(tok); err != nil || pos.BaseURL != "" {
+				t.Fatalf("reset token %q failed: err=%v url=%q", tok, err, pos.BaseURL)
+			}
+		}
+	})
+
+	// G-02: Invalid text base_url + explicit image_provider=openai + legacy text "openai" entry
+	// MUST NOT auto-migrate legacy "openai" entry during ResolveImageAPIKey!
+	t.Run("G02_invalid_text_endpoint_blocks_image_fallback_to_text_keychain", func(t *testing.T) {
+		mem := withMemKeychain(t)
+		mem.setRaw("dev.nyxo.forge.apikey", "openai", "legacy-text-secret")
+
+		cfg := ForgeConfig{
+			Version:         1,
+			Provider:        ProviderOpenAI,
+			BaseURL:         "///broken-text",
+			BaseURLProvider: ProviderOpenAI,
+			ImageProvider:   ProviderOpenAI,
+			UseKeychain:     true,
+		}
+		cfg.Normalize()
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("expected Validate() failure on broken BaseURL")
+		}
+		if _, _, err := cfg.ResolveImageAPIKey(); err == nil {
+			t.Fatalf("ResolveImageAPIKey must not resolve legacy text openai secret when text BaseURL is invalid")
+		}
+		if len(mem.writes) != 0 {
+			t.Fatalf("ResolveImageAPIKey mutated Keychain on invalid text endpoint! writes=%v", mem.writes)
+		}
+		if mem.items["dev.nyxo.forge.apikey"]["openai"] != "legacy-text-secret" {
+			t.Fatalf("legacy text openai secret was deleted or altered!")
+		}
+	})
+
+	// G-03: ValidateMigratedForgeConfigInDir MUST NOT follow symlinks and MUST NOT block on FIFOs!
+	t.Run("G03_validate_migrated_forge_rejects_symlink_and_fifo_nonblocking", func(t *testing.T) {
+		tmp := t.TempDir()
+		// Symlink case
+		dirSym := filepath.Join(tmp, "sym-dir")
+		_ = os.MkdirAll(dirSym, 0700)
+		outside := filepath.Join(tmp, "outside.json")
+		_ = os.WriteFile(outside, []byte(`{"provider":"openai"}`), 0600)
+		if err := os.Symlink(outside, filepath.Join(dirSym, "forge.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateMigratedForgeConfigInDir(dirSym); err == nil {
+			t.Fatalf("expected symlinked forge.json to be rejected")
+		}
+
+		// FIFO case (must return immediately without blocking!)
+		dirFifo := filepath.Join(tmp, "fifo-dir")
+		_ = os.MkdirAll(dirFifo, 0700)
+		fifoPath := filepath.Join(dirFifo, "forge.json")
+		if err := syscall.Mkfifo(fifoPath, 0600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- ValidateMigratedForgeConfigInDir(dirFifo)
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("expected FIFO forge.json to be rejected")
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatalf("ValidateMigratedForgeConfigInDir blocked on FIFO!")
+		}
+	})
+
+	// G-04: SaveThemePack on a write-only 0300 dir where os.OpenRoot fails MUST fail closed
+	// and MUST NOT write a file while another holder holds .packs.lock!
+	t.Run("G04_save_theme_pack_fails_closed_on_unreadable_dir", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses 0300 permission checks")
+		}
+		packsDir := filepath.Join(t.TempDir(), "packs")
+		if err := os.MkdirAll(packsDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(packsDir, 0700) })
+
+		root, err := os.OpenRoot(packsDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		unlock, err := acquirePackUpgradeLock(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+
+		if err := os.Chmod(packsDir, 0300); err != nil {
+			t.Fatal(err)
+		}
+		th := &sprite.Theme{
+			Name:        "locked_test",
+			DisplayName: "Locked Test",
+			Element:     "cyber",
+			Locomotion:  "walker",
+			RenderMode:  sprite.RenderModePixel,
+			Width:       4,
+			Height:      2,
+			Palette:     map[string]string{".": "transparent", "G": "#4CE0C5"},
+			States: map[sprite.BuddyState]sprite.StateAnimation{
+				sprite.StateIdle: {FPS: 2, Frames: []sprite.Frame{{Pixels: []string{"....", ".GG.", ".GG.", "...."}}}},
+			},
+		}
+		target := filepath.Join(packsDir, "locked_test.json")
+		if err := SaveThemePack(target, th); err == nil {
+			t.Fatalf("SaveThemePack must fail closed when directory cannot be opened for locking (0300)")
+		}
+		_ = os.Chmod(packsDir, 0700)
+		if _, statErr := os.Lstat(target); !os.IsNotExist(statErr) {
+			t.Fatalf("SaveThemePack created target file despite failing to acquire lock!")
+		}
+	})
+
+	// G-05: Repeated high-concurrency first-time .packs.lock creation MUST succeed 100% with zero ENOENT!
+	t.Run("G05_concurrent_first_time_packs_lock_zero_enoent", func(t *testing.T) {
+		for trial := 0; trial < 20; trial++ {
+			packsDir := filepath.Join(t.TempDir(), "packs")
+			if err := os.MkdirAll(packsDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			var wg sync.WaitGroup
+			errCh := make(chan error, 8)
+			for w := 0; w < 8; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					root, rerr := openVerifiedDirFromRoot(packsDir)
+					if rerr != nil {
+						errCh <- rerr
+						return
+					}
+					defer root.Close()
+					unlock, lerr := acquirePackUpgradeLock(root)
+					if lerr != nil {
+						errCh <- lerr
+						return
+					}
+					unlock()
+				}()
+			}
+			wg.Wait()
+			close(errCh)
+			for err := range errCh {
+				t.Fatalf("trial %d concurrent acquirePackUpgradeLock failed: %v", trial, err)
+			}
 		}
 	})
 }
