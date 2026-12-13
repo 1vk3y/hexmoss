@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1446,5 +1447,198 @@ func TestSettlingTradePersistsAcceptCodeAndResumesWithoutPeerCode(t *testing.T) 
 	resB, updatedB, err := FinishTradeToProfile(finCode, bobProfPath, reg, pb, tb, now)
 	if err != nil || resB.ReceivedSpecies != "astra" || updatedB.TotalTrades != 1 {
 		t.Fatalf("Bob FinishTradeToProfile after host resume failed: err=%v res=%+v trades=%v", err, resB, updatedB)
+	}
+}
+
+func TestRejectsLegacyNyxoFinalCodeExportAndResume(t *testing.T) {
+	tmp := t.TempDir()
+	tradesDir := filepath.Join(tmp, "trades")
+	idAlice, err := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &TradeSession{
+		TradeID:   "LEGACY01",
+		Role:      "initiator",
+		Status:    "completed",
+		MyPubKey:  idAlice.PubKeyB64,
+		FinalCode: "NXF1.legacy-payload",
+		SettledResult: &TradeResult{
+			TradeID: "LEGACY01",
+		},
+	}
+	if err := saveTradeSession(tradesDir, sess); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := GetFinalizeCode(tradesDir, "LEGACY01"); err == nil {
+		t.Fatalf("GetFinalizeCode MUST reject legacy NXF1. code")
+	}
+	profPath := filepath.Join(tmp, "prof.json")
+	_ = growth.SaveProfileAtomic(profPath, growth.NewProfile())
+	if _, _, _, err := ResumeSettlingTradeToProfile("LEGACY01", profPath, sprite.NewRegistry(), filepath.Join(tmp, "p"), idAlice, tradesDir, time.Now().UTC()); err == nil {
+		t.Fatalf("ResumeSettlingTradeToProfile MUST reject legacy NXF1. code")
+	}
+}
+
+func TestLANSettlingOverflowCloseRoomAndResume(t *testing.T) {
+	// Reproduces real >128 KiB profile overflow during LAN settlement, room close,
+	// profile cleanup, and HostLANTrade --resume recovery without needing peer's
+	// original accept code again (Codex v0.8.1 §4.1 recommended regression).
+	tmp := t.TempDir()
+	regA := sprite.NewRegistry()
+	regB := sprite.NewRegistry()
+	idAlice, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "alice.key"))
+	idBob, _ := forge.EnsureCreatorIdentity(filepath.Join(tmp, "bob.key"))
+	ta, tb := filepath.Join(tmp, "ta"), filepath.Join(tmp, "tb")
+	pa, pb := filepath.Join(tmp, "pa"), filepath.Join(tmp, "pb")
+
+	// Build a valid Alice profile right near the 128 KiB limit so adding a traded
+	// species entry triggers a genuine MaxProfileFileBytes persistence failure!
+	profAlicePath := filepath.Join(tmp, "alice.json")
+	profAlice := growth.NewProfile()
+	profAlice.ActiveSpecies = "astra"
+	padIdx := 0
+	for {
+		key := fmt.Sprintf("pad_%05d_%s", padIdx, strings.Repeat("x", 160))
+		profAlice.Achievements[key] = time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+		raw, _ := json.MarshalIndent(profAlice, "", "  ")
+		if len(raw)+1 > 128*1024-120 {
+			delete(profAlice.Achievements, key)
+			break
+		}
+		padIdx++
+	}
+	if err := growth.SaveProfileAtomic(profAlicePath, profAlice); err != nil {
+		t.Fatalf("save near-limit Alice profile: %v", err)
+	}
+	origAliceBytes, err := os.ReadFile(profAlicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profBobPath := filepath.Join(tmp, "bob.json")
+	profBob := growth.NewProfile()
+	profBob.ActiveSpecies = "sylva"
+	if err := growth.SaveProfileAtomic(profBobPath, profBob); err != nil {
+		t.Fatal(err)
+	}
+
+	type readyInfo struct{ addr, token, tradeID string }
+	readyCh := make(chan readyInfo, 1)
+	hostErrCh := make(chan error, 1)
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel1()
+
+	go func() {
+		_, err := HostLANTrade(ctx1, LANHostOptions{
+			ListenAddr:  "127.0.0.1:0",
+			Profile:     profAlice,
+			ProfilePath: profAlicePath,
+			Registry:    regA,
+			Species:     "astra",
+			Identity:    idAlice,
+			Handle:      "@alice",
+			PacksDir:    pa,
+			TradesDir:   ta,
+			Timeout:     8 * time.Second,
+			OnReady: func(connectAddr, roomToken, tradeID string) {
+				readyCh <- readyInfo{addr: connectAddr, token: roomToken, tradeID: tradeID}
+			},
+		})
+		hostErrCh <- err
+	}()
+
+	info := <-readyCh
+	// Bob joins; Alice's profile overflows >128 KiB -> settling saved, room fails & closes!
+	_, joinErr := JoinLANTrade(ctx1, LANJoinOptions{
+		PeerAddr:    info.addr,
+		RoomToken:   info.token,
+		ProfilePath: profBobPath,
+		Registry:    regB,
+		Species:     "sylva",
+		Identity:    idBob,
+		Handle:      "@bob",
+		PacksDir:    pb,
+		TradesDir:   tb,
+	})
+	if joinErr == nil {
+		t.Fatalf("expected initial LAN join to fail when host profile overflows 128 KiB")
+	}
+	cancel1()
+	if err := <-hostErrCh; err == nil {
+		t.Fatalf("expected initial HostLANTrade to fail when profile overflows 128 KiB")
+	}
+
+	// Original near-limit profile must be untouched, and GetFinalizeCode must still block!
+	afterFailBytes, _ := os.ReadFile(profAlicePath)
+	if string(afterFailBytes) != string(origAliceBytes) {
+		t.Fatalf("Alice profile was mutated despite overflow failure")
+	}
+	if _, _, err := GetFinalizeCode(ta, info.tradeID); err == nil {
+		t.Fatalf("GetFinalizeCode must refuse while in settling status")
+	}
+
+	// Now free space in Alice's profile and resume the LAN room by tradeID ONLY!
+	cleanAlice := growth.NewProfile()
+	cleanAlice.ActiveSpecies = "astra"
+	if err := growth.SaveProfileAtomic(profAlicePath, cleanAlice); err != nil {
+		t.Fatal(err)
+	}
+
+	readyCh2 := make(chan readyInfo, 1)
+	hostResCh := make(chan *TradeResult, 1)
+	hostErrCh2 := make(chan error, 1)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
+
+	go func() {
+		res, err := HostLANTrade(ctx2, LANHostOptions{
+			ListenAddr:    "127.0.0.1:0",
+			ResumeTradeID: info.tradeID,
+			ProfilePath:   profAlicePath,
+			Registry:      regA,
+			Identity:      idAlice,
+			Handle:        "@alice",
+			PacksDir:      pa,
+			TradesDir:     ta,
+			Timeout:       8 * time.Second,
+			OnReady: func(connectAddr, roomToken, tradeID string) {
+				readyCh2 <- readyInfo{addr: connectAddr, token: roomToken, tradeID: tradeID}
+			},
+		})
+		hostResCh <- res
+		hostErrCh2 <- err
+	}()
+
+	info2 := <-readyCh2
+	bobRes, err := JoinLANTrade(ctx2, LANJoinOptions{
+		PeerAddr:    info2.addr,
+		RoomToken:   info2.token,
+		ProfilePath: profBobPath,
+		Registry:    regB,
+		Species:     "sylva",
+		Identity:    idBob,
+		Handle:      "@bob",
+		PacksDir:    pb,
+		TradesDir:   tb,
+	})
+	if err != nil {
+		t.Fatalf("Bob JoinLANTrade on resumed room failed: %v", err)
+	}
+	if err := <-hostErrCh2; err != nil {
+		t.Fatalf("HostLANTrade resume failed: %v", err)
+	}
+	hostRes := <-hostResCh
+	if hostRes == nil || bobRes == nil {
+		t.Fatalf("expected confirmed resumed LAN trade: host=%+v bob=%+v", hostRes, bobRes)
+	}
+
+	finalAlice, err := growth.LoadProfile(profAlicePath)
+	if err != nil || finalAlice.TotalTrades != 1 || !finalAlice.HasAppliedTrade(info.tradeID) {
+		t.Fatalf("unexpected Alice profile after LAN resume: trades=%d err=%v", finalAlice.TotalTrades, err)
+	}
+	finalBob, err := growth.LoadProfile(profBobPath)
+	if err != nil || finalBob.TotalTrades != 1 || !finalBob.HasAppliedTrade(info.tradeID) {
+		t.Fatalf("unexpected Bob profile after LAN resume: trades=%d err=%v", finalBob.TotalTrades, err)
 	}
 }

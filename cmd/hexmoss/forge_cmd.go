@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -134,7 +135,10 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if strings.TrimSpace(baseURL) != "" {
-		cfg.SetBaseURL(baseURL)
+		if err := cfg.SetBaseURL(baseURL); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 2
+		}
 		mutated = true
 	}
 	if strings.TrimSpace(apiKeyEnv) != "" {
@@ -154,7 +158,10 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		mutated = true
 	}
 	if strings.TrimSpace(imageBaseURL) != "" {
-		cfg.SetImageBaseURL(imageBaseURL)
+		if err := cfg.SetImageBaseURL(imageBaseURL); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 2
+		}
 		mutated = true
 	}
 	if strings.TrimSpace(imageAPIKeyEnv) != "" {
@@ -184,32 +191,68 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 
 	cfg.Normalize()
 
+	var partialCleanupErr *forge.KeychainPartialCleanupError
+
 	if migrateKeychain {
 		var oldAcct, newAcct string
+		var aerr error
 		if strings.TrimSpace(imageProvider) != "" || strings.TrimSpace(imageBaseURL) != "" {
-			oldAcct = cfg.LegacyKeychainAccountForImage()
-			newAcct = cfg.KeychainAccountForImage()
+			newAcct, aerr = cfg.KeychainAccountForImage()
+			if aerr != nil {
+				fmt.Fprintf(stderr, "error: %v\n", aerr)
+				return 2
+			}
+			oldAcct, aerr = cfg.LegacyKeychainAccountForImage()
+			if aerr != nil {
+				fmt.Fprintf(stderr, "error: %v\n", aerr)
+				return 2
+			}
 		} else {
-			oldAcct = cfg.LegacyKeychainAccountForText()
-			newAcct = cfg.KeychainAccountForText()
+			newAcct, aerr = cfg.KeychainAccountForText()
+			if aerr != nil {
+				fmt.Fprintf(stderr, "error: %v\n", aerr)
+				return 2
+			}
+			oldAcct, aerr = cfg.LegacyKeychainAccountForText()
+			if aerr != nil {
+				fmt.Fprintf(stderr, "error: %v\n", aerr)
+				return 2
+			}
 		}
 		if oldAcct == "" {
-			fmt.Fprintf(stderr, "error: --migrate-keychain requires an active custom --base-url or --image-base-url to confirm the origin\n")
-			return 2
+			// Official provider account: retry legacy-service migration/cleanup for the same account.
+			oldAcct = newAcct
 		}
 		if err := forge.MigrateKeychainSecret(oldAcct, newAcct); err != nil {
-			fmt.Fprintf(stderr, "error migrating keychain secret: %v\n", err)
-			return 1
+			var cerr *forge.KeychainPartialCleanupError
+			if errors.As(err, &cerr) {
+				partialCleanupErr = cerr
+				cfg.UseKeychain = true
+				mutated = true
+				fmt.Fprintf(stdout, "✓ 新凭据已安全迁移至 macOS Keychain (%s / %s)\n", forge.ActiveKeychainServiceName(), newAcct)
+				fmt.Fprintf(stderr, "warning: 旧版钥匙串条目清理失败（可再次运行 `--migrate-keychain` 重试清理）: %v\n", cerr)
+			} else {
+				fmt.Fprintf(stderr, "error migrating keychain secret: %v\n", err)
+				return 1
+			}
+		} else {
+			cfg.UseKeychain = true
+			mutated = true
+			fmt.Fprintf(stdout, "✓ 已安全迁移钥匙串凭据 (%s -> %s / %s)\n", oldAcct, forge.ActiveKeychainServiceName(), newAcct)
 		}
-		cfg.UseKeychain = true
-		mutated = true
-		fmt.Fprintf(stdout, "✓ 已安全迁移自定义端点钥匙串凭据 (%s -> %s)\n", oldAcct, newAcct)
 	}
 
 	if saveKeychain {
-		kcTarget := cfg.KeychainAccountForText()
+		var kcTarget string
+		var aerr error
 		if strings.TrimSpace(imageProvider) != "" || strings.TrimSpace(imageBaseURL) != "" {
-			kcTarget = cfg.KeychainAccountForImage()
+			kcTarget, aerr = cfg.KeychainAccountForImage()
+		} else {
+			kcTarget, aerr = cfg.KeychainAccountForText()
+		}
+		if aerr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", aerr)
+			return 2
 		}
 		fmt.Fprintf(stdout, "请输入 %s API Key（无回显输入，安全存入 macOS 钥匙串，不写入任何明文文件）：", kcTarget)
 		var secret string
@@ -236,12 +279,22 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if err := forge.SaveKeychainSecret(kcTarget, secret); err != nil {
-			fmt.Fprintf(stderr, "error: %v\n", err)
-			return 1
+			var cerr *forge.KeychainPartialCleanupError
+			if errors.As(err, &cerr) {
+				partialCleanupErr = cerr
+				cfg.UseKeychain = true
+				mutated = true
+				fmt.Fprintf(stdout, "✓ 新凭据已安全写入 macOS Keychain (%s / %s)\n", forge.ActiveKeychainServiceName(), kcTarget)
+				fmt.Fprintf(stderr, "warning: 旧版钥匙串条目清理失败（可再次运行 `--migrate-keychain` 或 `--save-keychain` 重试清理）: %v\n", cerr)
+			} else {
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
+		} else {
+			cfg.UseKeychain = true
+			mutated = true
+			fmt.Fprintf(stdout, "✓ 已写入 macOS Keychain (%s / %s)\n", forge.ActiveKeychainServiceName(), kcTarget)
 		}
-		cfg.UseKeychain = true
-		mutated = true
-		fmt.Fprintf(stdout, "✓ 已写入 macOS Keychain (%s / %s)\n", forge.KeychainServiceName, kcTarget)
 	}
 
 	id, err := forge.EnsureCreatorIdentity(keyPath)
@@ -255,6 +308,10 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error saving forge config: %v\n", err)
 			return 1
 		}
+	}
+
+	if partialCleanupErr != nil {
+		return 1
 	}
 
 	if asJSON {
@@ -488,7 +545,10 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 			cfg.ImageModel = imageModel
 		}
 		if strings.TrimSpace(imageBaseURL) != "" {
-			cfg.SetImageBaseURL(imageBaseURL)
+			if err := cfg.SetImageBaseURL(imageBaseURL); err != nil {
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 2
+			}
 		}
 		cfg.Normalize()
 

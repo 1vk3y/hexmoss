@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Dry-run version label (e.g. v0.8.0); workflow_dispatch runs unsigned read-only dry-run ONLY"
+        description: "Dry-run version label (e.g. v0.8.1); workflow_dispatch runs unsigned read-only dry-run ONLY"
         required: true
 
 permissions:
@@ -110,6 +110,9 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     environment: release
+    concurrency:
+      group: hexmoss-release-tap
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -303,17 +306,80 @@ jobs:
           DMG_SHA: ${{ steps.sums.outputs.dmg_sha }}
         run: |
           set -euo pipefail
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/1vk3y/homebrew-hexmoss.git" "$RUNNER_TEMP/homebrew-hexmoss"
-          mkdir -p "$RUNNER_TEMP/homebrew-hexmoss/Formula" "$RUNNER_TEMP/homebrew-hexmoss/Casks"
-          cp dist/homebrew/Formula/hexmoss.rb "$RUNNER_TEMP/homebrew-hexmoss/Formula/hexmoss.rb"
-          cp dist/homebrew/Casks/hexmoss-app.rb "$RUNNER_TEMP/homebrew-hexmoss/Casks/hexmoss-app.rb"
-          cd "$RUNNER_TEMP/homebrew-hexmoss"
+          TAP_DIR="$RUNNER_TEMP/homebrew-hexmoss"
+          rm -rf "$TAP_DIR"
+          TAP_AUTH_B64="$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 | tr -d '\n')"
+          # Pass auth via ephemeral -c extraheader so TAP_TOKEN is never written into .git/config.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${TAP_AUTH_B64}" \
+            clone --branch main --single-branch "https://github.com/1vk3y/homebrew-hexmoss.git" "$TAP_DIR"
+
+          # Monotonic version & immutability guard: refuse downgrading the Homebrew tap
+          # or mutating SHA-256 of an already-published version on a stale tag rerun.
+          python3 - "$TAP_DIR" "$CLEAN_VER" "$CLI_SHA" "$DMG_SHA" <<'PY'
+          import os, re, sys
+
+          tap_dir, target_ver, target_cli_sha, target_dmg_sha = sys.argv[1:5]
+
+          def parse_semver(v):
+              m = re.match(r'^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$', v.strip())
+              if not m:
+                  raise ValueError(f"invalid semver: {v!r}")
+              core = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+              pre = m.group(4)
+              if pre is None:
+                  return (core, 1, ())
+              parts = []
+              for tok in pre.split('.'):
+                  if tok.isdigit():
+                      parts.append((0, int(tok), ""))
+                  else:
+                      parts.append((1, 0, tok))
+              return (core, 0, tuple(parts))
+
+          def check_file(rel_path, target_sha):
+              full = os.path.join(tap_dir, rel_path)
+              if not os.path.exists(full):
+                  return
+              text = open(full, "r", encoding="utf-8").read()
+              vm = re.search(r'^\s*version\s+"([^"]+)"', text, re.M)
+              sm = re.search(r'^\s*sha256\s+"([^"]+)"', text, re.M)
+              if not vm:
+                  return
+              cur_ver = vm.group(1).strip()
+              if cur_ver == "__VERSION__" or not cur_ver:
+                  return
+              t_key = parse_semver(target_ver)
+              c_key = parse_semver(cur_ver)
+              if t_key < c_key:
+                  sys.exit(f"ERROR: refusing to downgrade {rel_path} from {cur_ver} to {target_ver}")
+              if t_key == c_key and sm:
+                  cur_sha = sm.group(1).strip()
+                  if cur_sha != "__SHA256__" and cur_sha != target_sha:
+                      sys.exit(f"ERROR: refusing to mutate sha256 for already-published {rel_path} {cur_ver} ({cur_sha} != {target_sha})")
+              print(f"Tap monotonicity check OK for {rel_path}: {cur_ver} -> {target_ver}")
+
+          check_file("Formula/hexmoss.rb", target_cli_sha)
+          check_file("Casks/hexmoss-app.rb", target_dmg_sha)
+          PY
+
+          mkdir -p "$TAP_DIR/Formula" "$TAP_DIR/Casks"
+          cp dist/homebrew/Formula/hexmoss.rb "$TAP_DIR/Formula/hexmoss.rb"
+          cp dist/homebrew/Casks/hexmoss-app.rb "$TAP_DIR/Casks/hexmoss-app.rb"
+          cd "$TAP_DIR"
           git config user.name "hexmoss-release-bot"
           git config user.email "release@hexmoss.dev"
           git add Formula/hexmoss.rb Casks/hexmoss-app.rb
-          git diff --cached --quiet || (git commit -m "chore: release hexmoss ${RELEASE_TAG}" && git push origin main)
-          grep -Fq "version \"${CLEAN_VER}\"" Formula/hexmoss.rb
-          grep -Fq "sha256 \"${CLI_SHA}\"" Formula/hexmoss.rb
-          grep -Fq "version \"${CLEAN_VER}\"" Casks/hexmoss-app.rb
-          grep -Fq "sha256 \"${DMG_SHA}\"" Casks/hexmoss-app.rb
-          echo "Verified 1vk3y/homebrew-hexmoss points to ${RELEASE_TAG} (CLI=${CLI_SHA}, DMG=${DMG_SHA})."
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: release hexmoss ${RELEASE_TAG}"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${TAP_AUTH_B64}" push origin main
+          fi
+
+          # Independently re-fetch origin/main and verify remote contents (not just local files).
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${TAP_AUTH_B64}" fetch origin main
+          REMOTE_FORMULA="$(git show origin/main:Formula/hexmoss.rb)"
+          REMOTE_CASK="$(git show origin/main:Casks/hexmoss-app.rb)"
+          printf '%s\n' "$REMOTE_FORMULA" | grep -Fq "version \"${CLEAN_VER}\""
+          printf '%s\n' "$REMOTE_FORMULA" | grep -Fq "sha256 \"${CLI_SHA}\""
+          printf '%s\n' "$REMOTE_CASK" | grep -Fq "version \"${CLEAN_VER}\""
+          printf '%s\n' "$REMOTE_CASK" | grep -Fq "sha256 \"${DMG_SHA}\""
+          echo "Verified remote 1vk3y/homebrew-hexmoss (origin/main) points to ${RELEASE_TAG} (CLI=${CLI_SHA}, DMG=${DMG_SHA})."

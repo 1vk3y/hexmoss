@@ -303,6 +303,9 @@ func BuildCreatureSnapshot(prof *growth.Profile, species string, theme *sprite.T
 		if theme.Source == sprite.SourceCustom {
 			verified, verr := forge.VerifyThemeSignature(theme)
 			if verr != nil || !verified {
+				if legOK, _ := forge.VerifyLegacyNyxoThemeSignature(theme); legOK {
+					return CreatureSnapshot{}, fmt.Errorf("物种 %q 仍使用旧版 Nyxo 签名域（nyxo:creator:v2），暂不支持 Hexmoss 交易：若为您本人创作，请运行 `hexmoss migrate-legacy` 自动升级签名；若为第三方或旧版示例物种，请保留原作者归属或获取 Hexmoss 签名版本", theme.Name)
+				}
 				return CreatureSnapshot{}, fmt.Errorf("物种 %q 缺少已验证的 Ed25519 创作者签名，暂不支持交易（仅官方内置物种或带合法 Ed25519 签名的工坊/DLC 物种可交换）", theme.Name)
 			}
 			// Never leak a local conflict-disambiguation alias into outbound trade payloads.
@@ -1051,6 +1054,9 @@ func GetFinalizeCode(tradesDir, tradeID string) (string, *TradeSession, error) {
 	if strings.TrimSpace(sess.FinalCode) == "" || sess.SettledResult == nil {
 		return "", nil, fmt.Errorf("trade %q is missing finalized settlement metadata (status=%s)", id, sess.Status)
 	}
+	if !strings.HasPrefix(strings.TrimSpace(sess.FinalCode), PrefixFinalize) {
+		return "", nil, fmt.Errorf("trade %q uses a legacy/incompatible finalize code prefix and cannot be exported under Hexmoss %s protocol", id, PrefixFinalize)
+	}
 	return sess.FinalCode, sess, nil
 }
 
@@ -1096,6 +1102,10 @@ func ResumeSettlingTradeToProfile(tradeID, profilePath string, reg *sprite.Regis
 			unlock()
 			return "", nil, nil, fmt.Errorf("trade %q is missing finalized settlement metadata", tid)
 		}
+		if !strings.HasPrefix(strings.TrimSpace(sess.FinalCode), PrefixFinalize) {
+			unlock()
+			return "", nil, nil, fmt.Errorf("trade %q uses a legacy/incompatible finalize code prefix and cannot be resumed under Hexmoss %s protocol", tid, PrefixFinalize)
+		}
 		finCode := sess.FinalCode
 		cp := *sess.SettledResult
 		unlock()
@@ -1114,6 +1124,9 @@ func ResumeSettlingTradeToProfile(tradeID, profilePath string, reg *sprite.Regis
 	unlock()
 	if savedAccept == "" {
 		return "", nil, nil, fmt.Errorf("trade %q is in settling status without a saved accept code; re-run `hexmoss trade complete <HMA1_CODE>` with the peer's original accept code", tid)
+	}
+	if !strings.HasPrefix(savedAccept, PrefixAccept) {
+		return "", nil, nil, fmt.Errorf("trade %q uses a legacy/incompatible accept code prefix and cannot be resumed under Hexmoss %s protocol", tid, PrefixAccept)
 	}
 	return CompleteTradeToProfile(savedAccept, profilePath, reg, packsDir, id, tradesDir, now)
 }

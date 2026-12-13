@@ -1,11 +1,17 @@
 package forge
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,7 +133,9 @@ func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
 	//    key is never sent to the old endpoint.
 	cfg := DefaultForgeConfig()
 	cfg.SetProvider(ProviderOpenAI)
-	cfg.SetBaseURL("https://old-openai-gateway.example.com/v1")
+	if err := cfg.SetBaseURL("https://old-openai-gateway.example.com/v1"); err != nil {
+		t.Fatalf("SetBaseURL: %v", err)
+	}
 	cfg.Model = "gpt-4o-mini"
 	cfg.SetAPIKeyEnv("CUSTOM_OLD_KEY")
 	// Also set an image env var while ImageProvider is empty (following text provider = openai).
@@ -136,8 +144,8 @@ func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
 		t.Fatalf("unexpected custom text base_url: %q", cfg.EffectiveBaseURL())
 	}
 	wantTextAcct := "openai@" + EndpointOriginKey("https://old-openai-gateway.example.com/v1")
-	if acct := cfg.KeychainAccountForText(); acct != wantTextAcct {
-		t.Fatalf("expected origin-scoped text keychain account %q, got %q", wantTextAcct, acct)
+	if acct, err := cfg.KeychainAccountForText(); err != nil || acct != wantTextAcct {
+		t.Fatalf("expected origin-scoped text keychain account %q, got %q err=%v", wantTextAcct, acct, err)
 	}
 
 	// Switching text provider from openai -> anthropic causes EffectiveImageProvider
@@ -152,8 +160,8 @@ func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
 	if got := cfg.EffectiveImageAPIKeyEnv(); got != "GEMINI_API_KEY" {
 		t.Fatalf("expected followed image env to reset to GEMINI_API_KEY, got %q", got)
 	}
-	if acct := cfg.KeychainAccountForText(); acct != "anthropic" {
-		t.Fatalf("expected official anthropic keychain account, got %q", acct)
+	if acct, err := cfg.KeychainAccountForText(); err != nil || acct != "anthropic" {
+		t.Fatalf("expected official anthropic keychain account, got %q err=%v", acct, err)
 	}
 
 	// RFC 6454 origin distinction: scheme, effective port, and >80-char hostnames must NEVER collide!
@@ -190,12 +198,14 @@ func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
 	// 2. Image provider switch MUST clear stale custom image_base_url too.
 	imgCfg := DefaultForgeConfig()
 	imgCfg.SetImageProvider(ProviderGemini)
-	imgCfg.SetImageBaseURL("https://old-img-proxy.example.com/v1beta")
+	if err := imgCfg.SetImageBaseURL("https://old-img-proxy.example.com/v1beta"); err != nil {
+		t.Fatalf("SetImageBaseURL: %v", err)
+	}
 	imgCfg.ImageModel = "gemini-nano-banana-3"
 	imgCfg.SetImageAPIKeyEnv("OLD_IMG_KEY")
 	wantImgAcct := "image:gemini@" + EndpointOriginKey("https://old-img-proxy.example.com/v1beta")
-	if acct := imgCfg.KeychainAccountForImage(); acct != wantImgAcct {
-		t.Fatalf("expected origin-scoped image keychain account %q, got %q", wantImgAcct, acct)
+	if acct, err := imgCfg.KeychainAccountForImage(); err != nil || acct != wantImgAcct {
+		t.Fatalf("expected origin-scoped image keychain account %q, got %q err=%v", wantImgAcct, acct, err)
 	}
 
 	imgCfg.SetImageProvider(ProviderOpenAI)
@@ -205,8 +215,8 @@ func TestProviderSwitchClearsStaleEndpointAndScopesKeychain(t *testing.T) {
 	if got := imgCfg.EffectiveImageBaseURL(); got != "https://api.openai.com/v1" {
 		t.Fatalf("expected OpenAI default image URL after switch, got %q", got)
 	}
-	if acct := imgCfg.KeychainAccountForImage(); acct != "image:openai" {
-		t.Fatalf("expected official image:openai keychain account, got %q", acct)
+	if acct, err := imgCfg.KeychainAccountForImage(); err != nil || acct != "image:openai" {
+		t.Fatalf("expected official image:openai keychain account, got %q err=%v", acct, err)
 	}
 }
 
@@ -295,21 +305,25 @@ func TestCustomGatewayNeverReadsOfficialProviderEnvVars(t *testing.T) {
 	// 1. Custom text gateway WITHOUT explicit origin-bound env MUST NOT read OPENAI_API_KEY or HEXMOSS_FORGE_API_KEY!
 	cfg := DefaultForgeConfig()
 	cfg.SetProvider(ProviderOpenAI)
-	cfg.SetBaseURL("https://my-gateway.example.com/v1")
+	if err := cfg.SetBaseURL("https://my-gateway.example.com/v1"); err != nil {
+		t.Fatalf("SetBaseURL: %v", err)
+	}
 	if env := cfg.EffectiveAPIKeyEnv(); env != "" {
 		t.Fatalf("custom text gateway leaked default env var %q", env)
 	}
 	if key, src, err := cfg.ResolveAPIKey(); err == nil || key != "" {
 		t.Fatalf("custom text gateway must not resolve official/generic env var: key=%q src=%q err=%v", key, src, err)
 	}
-	if leg := cfg.LegacyKeychainAccountForText(); leg != "openai@my-gateway.example.com" {
-		t.Fatalf("unexpected legacy keychain account: %q", leg)
+	if leg, err := cfg.LegacyKeychainAccountForText(); err != nil || leg != "openai@my-gateway.example.com" {
+		t.Fatalf("unexpected legacy keychain account: %q err=%v", leg, err)
 	}
 
 	// 2. Custom image gateway WITHOUT explicit origin-bound env MUST NOT read GEMINI_API_KEY or HEXMOSS_FORGE_IMAGE_API_KEY!
 	imgCfg := DefaultForgeConfig()
 	imgCfg.SetImageProvider(ProviderGemini)
-	imgCfg.SetImageBaseURL("https://my-img-gateway.example.com/v1beta")
+	if err := imgCfg.SetImageBaseURL("https://my-img-gateway.example.com/v1beta"); err != nil {
+		t.Fatalf("SetImageBaseURL: %v", err)
+	}
 	if env := imgCfg.EffectiveImageAPIKeyEnv(); env != "" {
 		t.Fatalf("custom image gateway leaked default env var %q", env)
 	}
@@ -322,7 +336,9 @@ func TestCustomGatewayNeverReadsOfficialProviderEnvVars(t *testing.T) {
 	if key, src, err := cfg.ResolveAPIKey(); err != nil || key != "gw-bound-secret" || src != "env:MY_GATEWAY_KEY" {
 		t.Fatalf("expected explicit origin-bound env var to resolve: key=%q src=%q err=%v", key, src, err)
 	}
-	cfg.SetBaseURL("https://other-gateway.example.com/v1")
+	if err := cfg.SetBaseURL("https://other-gateway.example.com/v1"); err != nil {
+		t.Fatalf("SetBaseURL other: %v", err)
+	}
 	if key, src, err := cfg.ResolveAPIKey(); err == nil || key != "" {
 		t.Fatalf("changing custom gateway origin must invalidate previous APIKeyEnv: key=%q src=%q err=%v", key, src, err)
 	}
@@ -353,7 +369,9 @@ func TestLegacyConfigUpgradeCustomGatewayBlocksOfficialEnvVars(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadForgeConfig(legacy): %v", err)
 	}
-	cfg.SetBaseURL("https://thirdparty-gateway.example.com/v1")
+	if err := cfg.SetBaseURL("https://thirdparty-gateway.example.com/v1"); err != nil {
+		t.Fatalf("SetBaseURL: %v", err)
+	}
 
 	if env := cfg.EffectiveAPIKeyEnv(); env != "" {
 		t.Fatalf("legacy config switch leaked text env var %q", env)
@@ -404,8 +422,363 @@ func TestLegacyConfigUpgradeCustomGatewayBlocksOfficialEnvVars(t *testing.T) {
 	if key, src, err := cfg2.ResolveImageAPIKey(); err != nil || key != "gw-bound-secret" || src != "env:MY_GATEWAY_KEY" {
 		t.Fatalf("explicit image origin binding failed: key=%q src=%q err=%v", key, src, err)
 	}
-	cfg2.SetBaseURL("https://another-gateway.example.com/v1")
+	if err := cfg2.SetBaseURL("https://another-gateway.example.com/v1"); err != nil {
+		t.Fatalf("SetBaseURL another: %v", err)
+	}
 	if env := cfg2.EffectiveImageAPIKeyEnv(); env != "" {
 		t.Fatalf("SetBaseURL change must invalidate inherited ImageAPIKeyEnv, got %q", env)
+	}
+}
+
+type memKeychainBackend struct {
+	mu         sync.Mutex
+	items      map[string]map[string]string // service -> account -> secret
+	reads      []string
+	writes     []string
+	failDelete map[string]error // service -> injected delete error
+	failVerify bool
+}
+
+func newMemKeychainBackend() *memKeychainBackend {
+	return &memKeychainBackend{
+		items:      make(map[string]map[string]string),
+		failDelete: make(map[string]error),
+	}
+}
+
+func (m *memKeychainBackend) activeService() string    { return KeychainNativeServiceName }
+func (m *memKeychainBackend) legacyServices() []string { return LegacyKeychainServiceNames }
+
+func (m *memKeychainBackend) setRaw(service, account, secret string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.items[service] == nil {
+		m.items[service] = make(map[string]string)
+	}
+	m.items[service][account] = secret
+}
+
+func (m *memKeychainBackend) get(service, account string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reads = append(m.reads, service+"/"+account)
+	if m.items[service] == nil {
+		return "", errKeychainItemNotFound
+	}
+	v, ok := m.items[service][account]
+	if !ok {
+		return "", errKeychainItemNotFound
+	}
+	if m.failVerify && service == KeychainNativeServiceName {
+		return "corrupted-readback", nil
+	}
+	return v, nil
+}
+
+func (m *memKeychainBackend) upsert(service, account, secret string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writes = append(m.writes, service+"/"+account)
+	if m.items[service] == nil {
+		m.items[service] = make(map[string]string)
+	}
+	m.items[service][account] = secret
+	return nil
+}
+
+func (m *memKeychainBackend) addExclusive(service, account, secret string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writes = append(m.writes, service+"/"+account)
+	if m.items[service] != nil {
+		if _, exists := m.items[service][account]; exists {
+			return errKeychainDuplicateItem
+		}
+	} else {
+		m.items[service] = make(map[string]string)
+	}
+	m.items[service][account] = secret
+	return nil
+}
+
+func (m *memKeychainBackend) delete(service, account string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.failDelete[service]; err != nil {
+		return err
+	}
+	if m.items[service] == nil {
+		return errKeychainItemNotFound
+	}
+	if _, ok := m.items[service][account]; !ok {
+		return errKeychainItemNotFound
+	}
+	delete(m.items[service], account)
+	return nil
+}
+
+func withMemKeychain(t *testing.T) *memKeychainBackend {
+	t.Helper()
+	prev := getKeychainBackend()
+	mem := newMemKeychainBackend()
+	setKeychainBackend(mem)
+	t.Cleanup(func() { setKeychainBackend(prev) })
+	return mem
+}
+
+func TestMalformedCustomGatewayNeverTouchesOfficialKeychain(t *testing.T) {
+	mem := withMemKeychain(t)
+	mem.setRaw(KeychainNativeServiceName, "openai", "sk-official-openai-secret")
+	mem.setRaw(KeychainNativeServiceName, "image:gemini", "AIza-official-gemini-secret")
+	mem.setRaw(KeychainNativeServiceName, "gemini", "AIza-official-gemini-text")
+
+	malformedURLs := []string{
+		"gw.example.com/v1",               // missing scheme
+		"ftp://gw.example.com/v1",         // unsupported scheme
+		"https://gw.example.com:99999/v1", // invalid port
+		"https://user:pass@gw.example.com/v1",
+		"https:///missing-host/v1",
+	}
+
+	for _, bad := range malformedURLs {
+		cfg := DefaultForgeConfig()
+		cfg.SetProvider(ProviderOpenAI)
+		cfg.UseKeychain = true
+		if err := cfg.SetBaseURL(bad); err == nil {
+			t.Fatalf("SetBaseURL(%q) should reject malformed URL", bad)
+		}
+		if cfg.BaseURL != "" {
+			t.Fatalf("SetBaseURL(%q) mutated config on error: %q", bad, cfg.BaseURL)
+		}
+
+		// Simulate manually hand-edited forge.json containing a malformed base_url!
+		handEdited := ForgeConfig{
+			Version:         1,
+			Provider:        ProviderOpenAI,
+			BaseURL:         bad,
+			BaseURLProvider: ProviderOpenAI,
+			UseKeychain:     true,
+		}
+		if err := SaveForgeConfigAtomic(filepath.Join(t.TempDir(), "forge.json"), handEdited); err == nil {
+			t.Fatalf("SaveForgeConfigAtomic should reject malformed base_url %q", bad)
+		}
+		if acct, err := handEdited.KeychainAccountForText(); err == nil || acct != "" {
+			t.Fatalf("KeychainAccountForText(%q) MUST fail, got acct=%q err=%v", bad, acct, err)
+		}
+		if acct, err := handEdited.LegacyKeychainAccountForText(); err == nil || acct != "" {
+			t.Fatalf("LegacyKeychainAccountForText(%q) MUST fail, got acct=%q err=%v", bad, acct, err)
+		}
+		if key, src, err := handEdited.ResolveAPIKey(); err == nil || key != "" || src != "" {
+			t.Fatalf("ResolveAPIKey(%q) MUST fail, got key=%q src=%q err=%v", bad, key, src, err)
+		}
+
+		// Same for image endpoint (both explicit image_base_url and inherited base_url).
+		imgCfg := DefaultForgeConfig()
+		imgCfg.SetImageProvider(ProviderGemini)
+		imgCfg.UseKeychain = true
+		if err := imgCfg.SetImageBaseURL(bad); err == nil {
+			t.Fatalf("SetImageBaseURL(%q) should reject malformed URL", bad)
+		}
+		handImg := ForgeConfig{
+			Version:              1,
+			Provider:             ProviderGemini,
+			ImageProvider:        ProviderGemini,
+			ImageBaseURL:         bad,
+			ImageBaseURLProvider: ProviderGemini,
+			UseKeychain:          true,
+		}
+		if acct, err := handImg.KeychainAccountForImage(); err == nil || acct != "" {
+			t.Fatalf("KeychainAccountForImage(%q) MUST fail, got acct=%q err=%v", bad, acct, err)
+		}
+		if acct, err := handImg.LegacyKeychainAccountForImage(); err == nil || acct != "" {
+			t.Fatalf("LegacyKeychainAccountForImage(%q) MUST fail, got acct=%q err=%v", bad, acct, err)
+		}
+		if key, src, err := handImg.ResolveImageAPIKey(); err == nil || key != "" || src != "" {
+			t.Fatalf("ResolveImageAPIKey(%q) MUST fail, got key=%q src=%q err=%v", bad, key, src, err)
+		}
+	}
+
+	// Assert ZERO Keychain reads or writes occurred on ANY official account!
+	if len(mem.reads) != 0 || len(mem.writes) != 0 {
+		t.Fatalf("malformed custom URL touched Keychain! reads=%v writes=%v", mem.reads, mem.writes)
+	}
+}
+
+func TestKeychainMigrationAndPartialCleanupRetry(t *testing.T) {
+	mem := withMemKeychain(t)
+
+	// 1. All 3 legacy services migrate cleanly to v2 native service on read.
+	for i, legacySvc := range LegacyKeychainServiceNames {
+		acct := fmt.Sprintf("prov%d", i)
+		secret := fmt.Sprintf("secret-%d", i)
+		mem.setRaw(legacySvc, acct, secret)
+		got, err := ReadKeychainSecret(acct)
+		if err != nil || got != secret {
+			t.Fatalf("ReadKeychainSecret(%s from %s): got=%q err=%v", acct, legacySvc, got, err)
+		}
+		if v2 := mem.items[KeychainNativeServiceName][acct]; v2 != secret {
+			t.Fatalf("expected secret in v2 native service for %s, got %q", acct, v2)
+		}
+		if _, leftover := mem.items[legacySvc][acct]; leftover {
+			t.Fatalf("expected legacy entry in %s/%s to be deleted after migration", legacySvc, acct)
+		}
+	}
+
+	// 2. Post-write verification failure preserves legacy entry untouched.
+	mem.setRaw("dev.nyxo.forge.apikey", "verifytest", "keep-me")
+	mem.failVerify = true
+	if _, err := ReadKeychainSecret("verifytest"); err == nil {
+		t.Fatalf("expected read-back verification failure")
+	}
+	mem.failVerify = false
+	if mem.items["dev.nyxo.forge.apikey"]["verifytest"] != "keep-me" {
+		t.Fatalf("legacy secret was deleted despite verification failure!")
+	}
+
+	// 3. SaveKeychainSecret MUST NOT silently swallow legacy delete failures;
+	// it saves + verifies the new v2 secret AND returns *KeychainPartialCleanupError,
+	// and retrying cleanup succeeds cleanly!
+	mem.setRaw("dev.nyxo.forge.apikey", "openai", "old-nyxo-key")
+	mem.failDelete["dev.nyxo.forge.apikey"] = errors.New("injected delete failure")
+	err := SaveKeychainSecret("openai", "new-hexmoss-key")
+	var cleanupErr *KeychainPartialCleanupError
+	if !errors.As(err, &cleanupErr) {
+		t.Fatalf("expected *KeychainPartialCleanupError on legacy delete failure, got %v", err)
+	}
+	if mem.items[KeychainNativeServiceName]["openai"] != "new-hexmoss-key" {
+		t.Fatalf("new secret must be persisted in v2 even when legacy cleanup fails")
+	}
+	if mem.items["dev.nyxo.forge.apikey"]["openai"] != "old-nyxo-key" {
+		t.Fatalf("expected failed legacy entry to still exist before retry")
+	}
+
+	// Clear injected delete error and retry via MigrateKeychainSecret("openai", "openai")!
+	delete(mem.failDelete, "dev.nyxo.forge.apikey")
+	if err := MigrateKeychainSecret("openai", "openai"); err != nil {
+		t.Fatalf("retry cleanup via MigrateKeychainSecret failed: %v", err)
+	}
+	if _, leftover := mem.items["dev.nyxo.forge.apikey"]["openai"]; leftover {
+		t.Fatalf("expected retry cleanup to remove leftover legacy entry")
+	}
+
+	// 4. Custom-origin migration partial cleanup retry succeeds when target holds
+	// the identical secret, yet refuses to overwrite when target holds a DIFFERENT secret!
+	oldAcct := "openai@gw.example.com"
+	newAcct := "openai@" + EndpointOriginKey("https://gw.example.com/v1")
+	mem.setRaw("dev.nyxo.forge.apikey.v2", oldAcct, "gw-secret-1")
+	mem.failDelete["dev.nyxo.forge.apikey.v2"] = errors.New("temp lock")
+	err = MigrateKeychainSecret(oldAcct, newAcct)
+	if !errors.As(err, &cleanupErr) {
+		t.Fatalf("expected *KeychainPartialCleanupError on cross-account migration cleanup failure, got %v", err)
+	}
+	delete(mem.failDelete, "dev.nyxo.forge.apikey.v2")
+	if err := MigrateKeychainSecret(oldAcct, newAcct); err != nil {
+		t.Fatalf("retrying cross-account migration with identical target secret should complete cleanup: %v", err)
+	}
+	if _, leftover := mem.items["dev.nyxo.forge.apikey.v2"][oldAcct]; leftover {
+		t.Fatalf("expected old custom gateway account to be removed on retry")
+	}
+
+	// Distinct secret in target must NOT be overwritten!
+	mem.setRaw("dev.nyxo.forge.apikey.v2", oldAcct, "different-old-secret")
+	if err := MigrateKeychainSecret(oldAcct, newAcct); err == nil {
+		t.Fatalf("expected migration to refuse overwriting target with distinct secret")
+	}
+	if mem.items[KeychainNativeServiceName][newAcct] != "gw-secret-1" {
+		t.Fatalf("existing distinct target secret was overwritten!")
+	}
+}
+
+func TestUpgradeMigratedLegacyPacksResignsOwnedAndPreservesThirdParty(t *testing.T) {
+	tmp := t.TempDir()
+	packsDir := filepath.Join(tmp, "packs")
+	if err := os.MkdirAll(packsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ownerKeyPath := filepath.Join(tmp, "creator_ed25519.key")
+	otherKeyPath := filepath.Join(tmp, "other_ed25519.key")
+	ownerID, err := EnsureCreatorIdentity(ownerKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := EnsureCreatorIdentity(otherKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeLegacySignedPack := func(name, handle, tag string, id *CreatorIdentity) []byte {
+		th := &sprite.Theme{
+			Name:        name,
+			DisplayName: name,
+			Author:      handle,
+			Element:     "cyber",
+			Locomotion:  "walker",
+			RenderMode:  sprite.RenderModePixel,
+			Width:       4,
+			Height:      2,
+			Palette:     map[string]string{".": "transparent", "G": "#4CE0C5"},
+			States: map[sprite.BuddyState]sprite.StateAnimation{
+				sprite.StateIdle: {FPS: 2, Frames: []sprite.Frame{{Pixels: []string{"....", ".GG.", ".GG.", "...."}}}},
+			},
+		}
+		gh, err := ComputeGenomeHash(th)
+		if err != nil {
+			t.Fatal(err)
+		}
+		th.GenomeHash = gh
+		sig := ed25519.Sign(id.PrivateKey, legacyNyxoCreatorSignaturePayload(gh, handle, tag))
+		th.Creator = &sprite.CreatorMeta{
+			Handle:      handle,
+			Tag:         tag,
+			PubKeyShort: id.PubKeyShort,
+			PubKey:      id.PubKeyB64,
+			Signature:   base64.StdEncoding.EncodeToString(sig),
+		}
+		raw, err := json.MarshalIndent(th, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	ownedPath := filepath.Join(packsDir, "my_crab.json")
+	thirdPartyPath := filepath.Join(packsDir, "friend_mantis.json")
+	ownedRaw := makeLegacySignedPack("my_crab", "@owner", "Lab", ownerID)
+	thirdRaw := makeLegacySignedPack("friend_mantis", "@friend", "Guild", otherID)
+	if err := os.WriteFile(ownedPath, ownedRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(thirdPartyPath, thirdRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := UpgradeMigratedLegacyPacks(packsDir, ownerKeyPath)
+	if err != nil {
+		t.Fatalf("UpgradeMigratedLegacyPacks failed: %v", err)
+	}
+	if len(rep.ResignedOwned) != 1 || rep.ResignedOwned[0] != "my_crab.json" {
+		t.Fatalf("expected my_crab.json to be re-signed, got %+v", rep)
+	}
+	if len(rep.ThirdPartyLegacy) != 1 || !strings.Contains(rep.ThirdPartyLegacy[0], "friend_mantis.json") {
+		t.Fatalf("expected friend_mantis.json in ThirdPartyLegacy, got %+v", rep)
+	}
+
+	// Self-owned pack MUST now verify under hexmoss:creator:v2!
+	var upgraded sprite.Theme
+	gotOwned, _ := os.ReadFile(ownedPath)
+	if err := json.Unmarshal(gotOwned, &upgraded); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := VerifyThemeSignature(&upgraded); err != nil || !ok {
+		t.Fatalf("re-signed owned pack failed hexmoss:creator:v2 verification: ok=%v err=%v", ok, err)
+	}
+	if upgraded.Creator.Handle != "@owner" || upgraded.Creator.Tag != "Lab" {
+		t.Fatalf("re-signed owned pack altered creator metadata: %+v", upgraded.Creator)
+	}
+
+	// Third-party pack MUST remain 100% byte-identical and retain original creator attribution!
+	gotThird, _ := os.ReadFile(thirdPartyPath)
+	if string(gotThird) != string(thirdRaw) {
+		t.Fatalf("third-party pack was modified during legacy pack upgrade!")
 	}
 }

@@ -17,7 +17,15 @@ else
   NATIVE_GOARCH="amd64"
 fi
 
-VERSION="${VERSION:-v0.8.0}"
+VERSION="${VERSION:-v0.8.1}"
+CLEAN_VER="${VERSION#v}"
+if [ -n "${BUILD_NUMBER:-}" ]; then
+  BUNDLE_BUILD_NUM="$BUILD_NUMBER"
+elif [[ "$CLEAN_VER" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+  BUNDLE_BUILD_NUM="$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))"
+else
+  BUNDLE_BUILD_NUM="801"
+fi
 
 echo "1/4 Building bundled Go CLI & exporting bundled JSON species packs..."
 CLI_STAGE_BIN="$SCRIPT_DIR/build/hexmoss-cli"
@@ -50,6 +58,8 @@ swiftc -O \
 
 echo "3/4 Installing Info.plist, AppIcon & Licenses..."
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${CLEAN_VER}" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUNDLE_BUILD_NUM}" "$APP_DIR/Contents/Info.plist"
 if [ -f "$SCRIPT_DIR/Resources/AppIcon.icns" ]; then
   cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 fi

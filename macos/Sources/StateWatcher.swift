@@ -1,22 +1,278 @@
 import Darwin
 import Foundation
 
+private struct StateScanSnapshot: Sendable {
+    let aliveSessions: [StateEvent]
+    let fallbackEvent: StateEvent?
+    let signature: String
+    let forceEmit: Bool
+    let profile: GrowthProfile?
+    let profileDidChange: Bool
+}
+
+/// Owns all filesystem scanning, bounded POSIX reads, and JSON decoding
+/// exclusively on a dedicated background serial queue (`scanQueue`) so
+/// `@MainActor` never performs synchronous directory enumeration or disk I/O.
+private final class StateScannerEngine: @unchecked Sendable {
+    private let stateURL: URL
+    private let sessionsDirURL: URL
+    private let profileURL: URL
+    private let legacySessionsDirURL: URL
+    private let legacyStateURL: URL
+
+    let scanQueue = DispatchQueue(label: "dev.hexmoss.state-scanner", qos: .utility)
+
+    private let decoder = JSONDecoder.hexmossEventDecoder()
+    private var fileModCache: [String: Date] = [:]
+    private var parsedFiles: [String: StateEvent] = [:]
+    private var lastProfileData: Data?
+    private var lastDecodedProfile: GrowthProfile?
+
+    private var scanQueued = false
+    private var pendingForceEmit = false
+    private var pendingInvalidateProfile = false
+
+    static let maxProfileBytes = 128 * 1024
+    static let maxEventBytes = 64 * 1024
+    static let maxDirEntriesInspected = 512
+    static let maxSessionFilesPerDir = 256
+
+    init(
+        stateURL: URL,
+        sessionsDirURL: URL,
+        profileURL: URL,
+        legacySessionsDirURL: URL,
+        legacyStateURL: URL
+    ) {
+        self.stateURL = stateURL
+        self.sessionsDirURL = sessionsDirURL
+        self.profileURL = profileURL
+        self.legacySessionsDirURL = legacySessionsDirURL
+        self.legacyStateURL = legacyStateURL
+    }
+
+    /// Coalesces rapid filesystem events and timer ticks onto `scanQueue`.
+    func scheduleScan(
+        forceEmit: Bool,
+        invalidateProfileCache: Bool = false,
+        onSnapshot: @escaping @Sendable (StateScanSnapshot) -> Void
+    ) {
+        scanQueue.async { [weak self] in
+            guard let self else { return }
+            self.pendingForceEmit = self.pendingForceEmit || forceEmit
+            self.pendingInvalidateProfile = self.pendingInvalidateProfile || invalidateProfileCache
+            if self.scanQueued {
+                return
+            }
+            self.scanQueued = true
+
+            // Coalesce bursts arriving within the same scheduling turn before running.
+            self.scanQueue.async { [weak self] in
+                guard let self else { return }
+                let runForce = self.pendingForceEmit
+                let runInvalidate = self.pendingInvalidateProfile
+                self.scanQueued = false
+                self.pendingForceEmit = false
+                self.pendingInvalidateProfile = false
+
+                let snap = self.performScan(forceEmit: runForce, invalidateProfileCache: runInvalidate)
+                onSnapshot(snap)
+            }
+        }
+    }
+
+    private func readBoundedRegularFile(atPath path: String, maxBytes: Int) -> (data: Data, modDate: Date)? {
+        var lst = stat()
+        guard lstat(path, &lst) == 0 else { return nil }
+        guard (lst.st_mode & S_IFMT) == S_IFREG,
+              lst.st_size >= 0,
+              lst.st_size <= Int64(maxBytes) else {
+            return nil
+        }
+        let modDate = Date(
+            timeIntervalSince1970: TimeInterval(lst.st_mtimespec.tv_sec)
+                + TimeInterval(lst.st_mtimespec.tv_nsec) / 1_000_000_000.0
+        )
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var fst = stat()
+        guard fstat(fd, &fst) == 0,
+              (fst.st_mode & S_IFMT) == S_IFREG,
+              fst.st_ino == lst.st_ino,
+              fst.st_dev == lst.st_dev else {
+            return nil
+        }
+        let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? fh.read(upToCount: maxBytes + 1),
+              data.count <= maxBytes else {
+            return nil
+        }
+        return (data, modDate)
+    }
+
+    private func readCachedEvent(atPath path: String) -> StateEvent? {
+        var lst = stat()
+        guard lstat(path, &lst) == 0 else {
+            fileModCache.removeValue(forKey: path)
+            parsedFiles.removeValue(forKey: path)
+            return nil
+        }
+        guard (lst.st_mode & S_IFMT) == S_IFREG,
+              lst.st_size >= 0,
+              lst.st_size <= Int64(Self.maxEventBytes) else {
+            return nil
+        }
+        let modDate = Date(
+            timeIntervalSince1970: TimeInterval(lst.st_mtimespec.tv_sec)
+                + TimeInterval(lst.st_mtimespec.tv_nsec) / 1_000_000_000.0
+        )
+        if fileModCache[path] == modDate, let cached = parsedFiles[path] {
+            return cached
+        }
+        guard let result = readBoundedRegularFile(atPath: path, maxBytes: Self.maxEventBytes),
+              let ev = try? decoder.decode(StateEvent.self, from: result.data) else {
+            return nil
+        }
+        fileModCache[path] = result.modDate
+        parsedFiles[path] = ev
+        return ev
+    }
+
+    /// Enumerates up to `maxSessionFilesPerDir` non-hidden `.json` paths in `dir`,
+    /// stopping after `maxDirEntriesInspected` entries so pathological directories
+    /// can never cause unbounded CPU or memory spikes.
+    private func listJSONPathsBounded(in dir: URL) -> [String] {
+        var dst = stat()
+        guard lstat(dir.path, &dst) == 0, (dst.st_mode & S_IFMT) == S_IFDIR else {
+            return []
+        }
+        guard let dirPtr = opendir(dir.path) else { return [] }
+        defer { closedir(dirPtr) }
+
+        var results: [String] = []
+        results.reserveCapacity(32)
+        var inspected = 0
+        let base = dir.path.hasSuffix("/") ? String(dir.path.dropLast()) : dir.path
+
+        while inspected < Self.maxDirEntriesInspected && results.count < Self.maxSessionFilesPerDir {
+            guard let entPtr = readdir(dirPtr) else { break }
+            inspected += 1
+            let name: String = withUnsafePointer(to: entPtr.pointee.d_name) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { cstr in
+                    String(cString: cstr)
+                }
+            }
+            if name.isEmpty || name.hasPrefix(".") { continue }
+            if !name.lowercased().hasSuffix(".json") { continue }
+            results.append("\(base)/\(name)")
+        }
+        return results
+    }
+
+    private func scanProfileBounded(forceEmit: Bool, invalidateCache: Bool) -> (profile: GrowthProfile?, didChange: Bool) {
+        if invalidateCache {
+            lastProfileData = nil
+        }
+        guard let result = readBoundedRegularFile(atPath: profileURL.path, maxBytes: Self.maxProfileBytes),
+              !result.data.isEmpty else {
+            return (lastDecodedProfile, false)
+        }
+        if !forceEmit, lastProfileData == result.data {
+            return (lastDecodedProfile, false)
+        }
+        lastProfileData = result.data
+        guard let decoded = try? decoder.decode(GrowthProfile.self, from: result.data) else {
+            return (lastDecodedProfile, false)
+        }
+        let changed = forceEmit || decoded != lastDecodedProfile
+        lastDecodedProfile = decoded
+        return (decoded, changed)
+    }
+
+    private func performScan(forceEmit: Bool, invalidateProfileCache: Bool) -> StateScanSnapshot {
+        let (decodedProfile, profileChanged) = scanProfileBounded(forceEmit: forceEmit, invalidateCache: invalidateProfileCache)
+
+        var currentPaths = Set<String>()
+        var alive: [StateEvent] = []
+        var seenKeys = Set<String>()
+
+        func sessionIdentity(_ ev: StateEvent) -> String? {
+            if let sid = ev.terminalSessionID, !sid.isEmpty { return "sid:\(sid.lowercased())" }
+            if let pid = ev.hostPID, pid > 0 { return "pid:\(pid)" }
+            return nil
+        }
+
+        for path in listJSONPathsBounded(in: sessionsDirURL) {
+            currentPaths.insert(path)
+            if let ev = readCachedEvent(atPath: path), ev.isHostAlive {
+                alive.append(ev)
+                if let key = sessionIdentity(ev) { seenKeys.insert(key) }
+            }
+        }
+
+        // Read-only bounded fallback for pre-migration sessions still running without restart.
+        for path in listJSONPathsBounded(in: legacySessionsDirURL) {
+            currentPaths.insert(path)
+            if let ev = readCachedEvent(atPath: path), ev.isHostAlive {
+                if let key = sessionIdentity(ev), seenKeys.contains(key) { continue }
+                alive.append(ev)
+                if let key = sessionIdentity(ev) { seenKeys.insert(key) }
+            }
+        }
+
+        currentPaths.insert(stateURL.path)
+        let fb = readCachedEvent(atPath: stateURL.path)
+        var aliveFallback: StateEvent? = (fb?.isHostAlive == true) ? fb : nil
+        if aliveFallback == nil {
+            currentPaths.insert(legacyStateURL.path)
+            if let lfb = readCachedEvent(atPath: legacyStateURL.path), lfb.isHostAlive {
+                aliveFallback = lfb
+            }
+        }
+
+        for key in Array(fileModCache.keys) where !currentPaths.contains(key) {
+            fileModCache.removeValue(forKey: key)
+            parsedFiles.removeValue(forKey: key)
+        }
+
+        alive.sort { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+
+        let now = Date()
+        var sigParts: [String] = []
+        sigParts.reserveCapacity(alive.count + 1)
+        for ev in alive {
+            let (eff, stale) = ev.effectiveState(now: now)
+            sigParts.append("\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)")
+        }
+        if let af = aliveFallback {
+            let (eff, stale) = af.effectiveState(now: now)
+            sigParts.append("FB:\(af.terminalSessionID ?? "")|\(af.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(af.label ?? "")")
+        }
+        let signature = sigParts.joined(separator: ";")
+
+        return StateScanSnapshot(
+            aliveSessions: alive,
+            fallbackEvent: aliveFallback,
+            signature: signature,
+            forceEmit: forceEmit,
+            profile: decodedProfile,
+            profileDidChange: profileChanged
+        )
+    }
+}
+
 @MainActor
 final class StateWatcher {
     let stateURL: URL
     let sessionsDirURL: URL
     let profileURL: URL
-    private let legacySessionsDirURL: URL
-    private let legacyStateURL: URL
 
-    private let decoder = JSONDecoder.hexmossEventDecoder()
+    private let scanner: StateScannerEngine
     private var rootSource: DispatchSourceFileSystemObject?
     private var sessionsSource: DispatchSourceFileSystemObject?
     private var pollTimer: Timer?
-
-    private var fileModCache: [String: Date] = [:]
-    private var parsedFiles: [String: StateEvent] = [:]
-    private var lastProfileData: Data?
     private var lastSnapshotSignature: String = ""
 
     private(set) var liveSessions: [StateEvent] = []
@@ -35,8 +291,13 @@ final class StateWatcher {
         self.sessionsDirURL = baseDir.appendingPathComponent("sessions", isDirectory: true)
         self.profileURL = StateWatcher.defaultProfileURL(baseDir: baseDir)
         let legacyBase = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/nyxo", isDirectory: true)
-        self.legacySessionsDirURL = legacyBase.appendingPathComponent("sessions", isDirectory: true)
-        self.legacyStateURL = legacyBase.appendingPathComponent("state.json")
+        self.scanner = StateScannerEngine(
+            stateURL: stateURL,
+            sessionsDirURL: sessionsDirURL,
+            profileURL: profileURL,
+            legacySessionsDirURL: legacyBase.appendingPathComponent("sessions", isDirectory: true),
+            legacyStateURL: legacyBase.appendingPathComponent("state.json")
+        )
     }
 
     nonisolated static func defaultStateURL() -> URL {
@@ -65,12 +326,12 @@ final class StateWatcher {
         ensureDirectories()
         rootSource = attachDirSource(for: stateURL.deletingLastPathComponent())
         sessionsSource = attachDirSource(for: sessionsDirURL)
-        scan(forceEmit: true)
+        scheduleScan(forceEmit: true)
 
         pollTimer?.invalidate()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.scan(forceEmit: false)
+                self?.scheduleScan(forceEmit: false)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -86,8 +347,7 @@ final class StateWatcher {
         sessionsSource = nil
     }
 
-    nonisolated private static let maxProfileBytes = 128 * 1024
-    nonisolated private static let maxEventBytes = 64 * 1024
+    nonisolated private static let maxProfileBytes = StateScannerEngine.maxProfileBytes
 
     /// Acquires the same cross-process lockfile (.<profile>.lock) used by the Go CLI
     /// off the main thread so desktop preference patches and CLI hooks/trades never
@@ -147,8 +407,7 @@ final class StateWatcher {
             let finishOnMain: (Bool, String?) -> Void = { ok, errMsg in
                 Task { @MainActor [weak self] in
                     if ok {
-                        self?.lastProfileData = nil
-                        self?.scanProfile(forceEmit: true)
+                        self?.scheduleScan(forceEmit: true, invalidateProfileCache: true)
                     } else if let msg = errMsg {
                         self?.onProfilePatchError?(msg)
                     }
@@ -295,8 +554,7 @@ final class StateWatcher {
                 ok = false
             }
             Task { @MainActor in
-                self?.lastProfileData = nil
-                self?.scanProfile(forceEmit: true)
+                self?.scheduleScan(forceEmit: true, invalidateProfileCache: true)
                 onComplete?(ok)
             }
         }
@@ -314,12 +572,10 @@ final class StateWatcher {
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.write, .rename, .delete, .attrib],
-            queue: .main
+            queue: scanner.scanQueue
         )
         src.setEventHandler { [weak self] in
-            Task { @MainActor in
-                self?.scan(forceEmit: false)
-            }
+            self?.scheduleScanFromAnyQueue(forceEmit: false, invalidateProfileCache: false)
         }
         src.setCancelHandler { [fd] in
             close(fd)
@@ -328,131 +584,28 @@ final class StateWatcher {
         return src
     }
 
-    private func readCachedEvent(at url: URL) -> StateEvent? {
-        let key = url.path
-        var lst = stat()
-        guard lstat(key, &lst) == 0 else {
-            fileModCache.removeValue(forKey: key)
-            parsedFiles.removeValue(forKey: key)
-            return nil
-        }
-        guard (lst.st_mode & S_IFMT) == S_IFREG,
-              lst.st_size >= 0,
-              lst.st_size <= Int64(Self.maxEventBytes) else {
-            return nil
-        }
-        let modDate = Date(timeIntervalSince1970: TimeInterval(lst.st_mtimespec.tv_sec) + TimeInterval(lst.st_mtimespec.tv_nsec) / 1_000_000_000.0)
-        if fileModCache[key] == modDate, let cached = parsedFiles[key] {
-            return cached
-        }
-        let fd = open(key, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { return nil }
-        defer { close(fd) }
-        var fst = stat()
-        guard fstat(fd, &fst) == 0, (fst.st_mode & S_IFMT) == S_IFREG else { return nil }
-        let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        guard let data = try? fh.read(upToCount: Self.maxEventBytes + 1),
-              data.count <= Self.maxEventBytes,
-              let ev = try? decoder.decode(StateEvent.self, from: data) else {
-            return nil
-        }
-        fileModCache[key] = modDate
-        parsedFiles[key] = ev
-        return ev
+    private func scheduleScan(forceEmit: Bool, invalidateProfileCache: Bool = false) {
+        scheduleScanFromAnyQueue(forceEmit: forceEmit, invalidateProfileCache: invalidateProfileCache)
     }
 
-    private func scanProfile(forceEmit: Bool) {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: profileURL.path) else {
-            return
+    nonisolated private func scheduleScanFromAnyQueue(forceEmit: Bool, invalidateProfileCache: Bool) {
+        scanner.scheduleScan(forceEmit: forceEmit, invalidateProfileCache: invalidateProfileCache) { [weak self] snap in
+            Task { @MainActor [weak self] in
+                self?.applySnapshot(snap)
+            }
         }
-        let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
-        guard size > 0, size <= 128 * 1024 else { return }
+    }
 
-        guard let data = try? Data(contentsOf: profileURL) else { return }
-        if !forceEmit, lastProfileData == data { return }
-        lastProfileData = data
-
-        guard let decoded = try? decoder.decode(GrowthProfile.self, from: data) else {
-            return
-        }
-        if forceEmit || decoded != profile {
+    private func applySnapshot(_ snap: StateScanSnapshot) {
+        if let decoded = snap.profile, snap.profileDidChange || snap.forceEmit || decoded != profile {
             profile = decoded
             onProfileUpdate?(decoded)
         }
-    }
-
-    private func scan(forceEmit: Bool) {
-        scanProfile(forceEmit: forceEmit)
-
-        let fm = FileManager.default
-        var currentPaths = Set<String>()
-        var alive: [StateEvent] = []
-        var seenKeys = Set<String>()
-
-        func sessionIdentity(_ ev: StateEvent) -> String? {
-            if let sid = ev.terminalSessionID, !sid.isEmpty { return "sid:\(sid.lowercased())" }
-            if let pid = ev.hostPID, pid > 0 { return "pid:\(pid)" }
-            return nil
-        }
-
-        if let files = try? fm.contentsOfDirectory(at: sessionsDirURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            for file in files where file.pathExtension.lowercased() == "json" {
-                currentPaths.insert(file.path)
-                if let ev = readCachedEvent(at: file), ev.isHostAlive {
-                    alive.append(ev)
-                    if let key = sessionIdentity(ev) { seenKeys.insert(key) }
-                }
-            }
-        }
-
-        // Read-only fallback for pre-migration sessions still running without restart.
-        if let legacyFiles = try? fm.contentsOfDirectory(at: legacySessionsDirURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            for file in legacyFiles where file.pathExtension.lowercased() == "json" {
-                currentPaths.insert(file.path)
-                if let ev = readCachedEvent(at: file), ev.isHostAlive {
-                    if let key = sessionIdentity(ev), seenKeys.contains(key) { continue }
-                    alive.append(ev)
-                    if let key = sessionIdentity(ev) { seenKeys.insert(key) }
-                }
-            }
-        }
-
-        currentPaths.insert(stateURL.path)
-        let fb = readCachedEvent(at: stateURL)
-        var aliveFallback: StateEvent? = (fb?.isHostAlive == true) ? fb : nil
-        if aliveFallback == nil {
-            currentPaths.insert(legacyStateURL.path)
-            if let lfb = readCachedEvent(at: legacyStateURL), lfb.isHostAlive {
-                aliveFallback = lfb
-            }
-        }
-
-        for key in Array(fileModCache.keys) where !currentPaths.contains(key) {
-            fileModCache.removeValue(forKey: key)
-            parsedFiles.removeValue(forKey: key)
-        }
-
-        alive.sort { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-
-        let now = Date()
-        var sigParts: [String] = []
-        sigParts.reserveCapacity(alive.count + 1)
-        for ev in alive {
-            let (eff, stale) = ev.effectiveState(now: now)
-            sigParts.append("\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)")
-        }
-        if let af = aliveFallback {
-            let (eff, stale) = af.effectiveState(now: now)
-            sigParts.append("FB:\(af.terminalSessionID ?? "")|\(af.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(af.label ?? "")")
-        }
-        let signature = sigParts.joined(separator: ";")
-
-        liveSessions = alive
-        fallbackEvent = aliveFallback
-
-        if forceEmit || signature != lastSnapshotSignature {
-            lastSnapshotSignature = signature
-            onUpdate?(alive, aliveFallback)
+        liveSessions = snap.aliveSessions
+        fallbackEvent = snap.fallbackEvent
+        if snap.forceEmit || snap.signature != lastSnapshotSignature {
+            lastSnapshotSignature = snap.signature
+            onUpdate?(snap.aliveSessions, snap.fallbackEvent)
         }
     }
 }

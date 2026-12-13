@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -231,6 +232,10 @@ func creatorSignaturePayload(genome, handle, tag string) []byte {
 	return []byte("hexmoss:creator:v2\x00" + strings.TrimSpace(genome) + "\x00" + strings.TrimSpace(handle) + "\x00" + strings.TrimSpace(tag))
 }
 
+func legacyNyxoCreatorSignaturePayload(genome, handle, tag string) []byte {
+	return []byte("nyxo:creator:v2\x00" + strings.TrimSpace(genome) + "\x00" + strings.TrimSpace(handle) + "\x00" + strings.TrimSpace(tag))
+}
+
 // StampTheme computes GenomeHash and stamps an Ed25519-signed Creator Tag onto t.
 func StampTheme(t *sprite.Theme, id *CreatorIdentity, handle, tag, forgedWith string, now time.Time) error {
 	if t == nil {
@@ -301,6 +306,202 @@ func VerifyThemeSignature(t *sprite.Theme) (verified bool, err error) {
 		return false, fmt.Errorf("Ed25519 creator signature verification failed")
 	}
 	return true, nil
+}
+
+// VerifyLegacyNyxoThemeSignature checks whether t carries a valid pre-rebrand
+// Ed25519 creator signature under the historical `nyxo:creator:v2` domain.
+// Used exclusively to diagnose legacy migrated packs and allow the ORIGINAL
+// author (holding the matching Ed25519 private key) to upgrade their own packs
+// to `hexmoss:creator:v2` without ever altering third-party attribution.
+func VerifyLegacyNyxoThemeSignature(t *sprite.Theme) (verified bool, err error) {
+	if t == nil {
+		return false, fmt.Errorf("theme is nil")
+	}
+	expected, err := ComputeGenomeHash(t)
+	if err != nil {
+		return false, err
+	}
+	if t.GenomeHash == "" || t.GenomeHash != expected {
+		return false, nil
+	}
+	if t.Creator == nil || t.Creator.PubKey == "" || t.Creator.Signature == "" {
+		return false, nil
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(t.Creator.PubKey)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return false, nil
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(t.Creator.Signature)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return false, nil
+	}
+	payload := legacyNyxoCreatorSignaturePayload(expected, t.Creator.Handle, t.Creator.Tag)
+	if !ed25519.Verify(ed25519.PublicKey(pubBytes), payload, sigBytes) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// ResignOwnedLegacyNyxoTheme upgrades a pack signed under `nyxo:creator:v2` to
+// `hexmoss:creator:v2` ONLY when its existing Ed25519 signature is valid AND
+// its embedded public key cryptographically matches id.PublicKey. Third-party
+// packs are NEVER modified or re-attributed (returns resigned=false, nil).
+func ResignOwnedLegacyNyxoTheme(t *sprite.Theme, id *CreatorIdentity) (resigned bool, err error) {
+	if t == nil || id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize || len(id.PublicKey) != ed25519.PublicKeySize {
+		return false, nil
+	}
+	ok, verr := VerifyLegacyNyxoThemeSignature(t)
+	if verr != nil || !ok {
+		return false, verr
+	}
+	pubBytes, decErr := base64.StdEncoding.DecodeString(t.Creator.PubKey)
+	if decErr != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return false, nil
+	}
+	if subtle.ConstantTimeCompare(pubBytes, id.PublicKey) != 1 {
+		// Third-party pack: strictly preserve original creator attribution & signature.
+		return false, nil
+	}
+	sig := ed25519.Sign(id.PrivateKey, creatorSignaturePayload(t.GenomeHash, t.Creator.Handle, t.Creator.Tag))
+	t.Creator.Signature = base64.StdEncoding.EncodeToString(sig)
+	t.Creator.PubKeyShort = id.PubKeyShort
+	t.Creator.PubKey = id.PubKeyB64
+	return true, nil
+}
+
+// LegacyPackUpgradeReport summarizes post-migration inspection of migrated
+// custom species packs under ~/.config/hexmoss/packs.
+type LegacyPackUpgradeReport struct {
+	ResignedOwned    []string
+	ThirdPartyLegacy []string
+}
+
+// UpgradeMigratedLegacyPacks inspects regular `.json` packs inside packsDir
+// (using a symlink-safe *os.Root) after `hexmoss migrate-legacy`.
+//   - Packs signed by the local user's own Ed25519 key under `nyxo:creator:v2`
+//     are safely re-signed under `hexmoss:creator:v2` in place (atomic 0600).
+//   - Packs signed by third-party creators under `nyxo:creator:v2` are left
+//     untouched to preserve original author attribution and reported in
+//     ThirdPartyLegacy.
+func UpgradeMigratedLegacyPacks(packsDir, identityKeyPath string) (LegacyPackUpgradeReport, error) {
+	var rep LegacyPackUpgradeReport
+	if strings.TrimSpace(packsDir) == "" {
+		return rep, nil
+	}
+	linfo, err := os.Lstat(packsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return rep, nil
+		}
+		return rep, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+		return rep, fmt.Errorf("packs directory is not a regular directory: %s", packsDir)
+	}
+	root, err := os.OpenRoot(packsDir)
+	if err != nil {
+		return rep, err
+	}
+	defer root.Close()
+	rinfo, serr := root.Stat(".")
+	if serr != nil || !rinfo.IsDir() || !os.SameFile(linfo, rinfo) {
+		return rep, fmt.Errorf("packs directory identity changed during open: %s", packsDir)
+	}
+
+	var ownerID *CreatorIdentity
+	if strings.TrimSpace(identityKeyPath) != "" {
+		if id, ierr := loadExistingIdentityFile(identityKeyPath); ierr == nil {
+			ownerID = id
+		} else if !errors.Is(ierr, os.ErrNotExist) {
+			return rep, ierr
+		}
+	}
+
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return rep, err
+	}
+	entries, rerr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if rerr != nil {
+		return rep, rerr
+	}
+
+	const maxPackFileBytes = 2 * 1024 * 1024
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+			continue
+		}
+		einfo, lerr := root.Lstat(name)
+		if lerr != nil || einfo.Mode()&os.ModeSymlink != 0 || !einfo.Mode().IsRegular() || einfo.Size() > maxPackFileBytes {
+			continue
+		}
+		f, oerr := root.Open(name)
+		if oerr != nil {
+			continue
+		}
+		raw, rdErr := io.ReadAll(io.LimitReader(f, maxPackFileBytes+1))
+		_ = f.Close()
+		if rdErr != nil || len(raw) > maxPackFileBytes {
+			continue
+		}
+		var th sprite.Theme
+		if jerr := json.Unmarshal(raw, &th); jerr != nil {
+			continue
+		}
+		if ok, verr := VerifyThemeSignature(&th); verr == nil && ok {
+			continue
+		}
+		legOK, _ := VerifyLegacyNyxoThemeSignature(&th)
+		if !legOK {
+			continue
+		}
+		if ownerID != nil {
+			resigned, rserr := ResignOwnedLegacyNyxoTheme(&th, ownerID)
+			if rserr != nil {
+				return rep, rserr
+			}
+			if resigned {
+				out, merr := json.MarshalIndent(&th, "", "  ")
+				if merr != nil {
+					return rep, merr
+				}
+				out = append(out, '\n')
+				var rnd [8]byte
+				if _, err := rand.Read(rnd[:]); err != nil {
+					return rep, err
+				}
+				tmpName := ".resign-" + hex.EncodeToString(rnd[:]) + ".tmp"
+				tf, terr := root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+				if terr != nil {
+					return rep, terr
+				}
+				_ = tf.Chmod(0600)
+				if _, werr := tf.Write(out); werr != nil {
+					_ = tf.Close()
+					_ = root.Remove(tmpName)
+					return rep, werr
+				}
+				if cerr := tf.Close(); cerr != nil {
+					_ = root.Remove(tmpName)
+					return rep, cerr
+				}
+				if rerr := root.Rename(tmpName, name); rerr != nil {
+					_ = root.Remove(tmpName)
+					return rep, rerr
+				}
+				rep.ResignedOwned = append(rep.ResignedOwned, name)
+				continue
+			}
+		}
+		author := ""
+		if th.Creator != nil && th.Creator.Handle != "" {
+			author = " (" + th.Creator.Handle + ")"
+		}
+		rep.ThirdPartyLegacy = append(rep.ThirdPartyLegacy, name+author)
+	}
+	return rep, nil
 }
 
 // ContrastReport summarizes palette legibility across dark and light terminals.

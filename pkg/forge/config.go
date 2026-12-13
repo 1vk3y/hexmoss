@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -201,11 +202,23 @@ func (c *ForgeConfig) Normalize() {
 }
 
 // SaveForgeConfigAtomic writes forge.json atomically with 0600 permissions.
+// Any configured custom BaseURL or ImageBaseURL must be a valid absolute HTTP(S)
+// URL so malformed endpoints cannot be persisted.
 func SaveForgeConfigAtomic(path string, cfg ForgeConfig) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("forge config path is empty")
 	}
 	cfg.Normalize()
+	if cfg.BaseURL != "" {
+		if _, _, err := ValidateEndpointURL(cfg.BaseURL); err != nil {
+			return fmt.Errorf("invalid base_url %q: %w", cfg.BaseURL, err)
+		}
+	}
+	if cfg.ImageBaseURL != "" {
+		if _, _, err := ValidateEndpointURL(cfg.ImageBaseURL); err != nil {
+			return fmt.Errorf("invalid image_base_url %q: %w", cfg.ImageBaseURL, err)
+		}
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("create forge config dir: %w", err)
@@ -326,18 +339,41 @@ func sameEndpointOrigin(rawA, rawB string) bool {
 	return sameOrigin(ua, ub)
 }
 
-// EndpointOriginKey derives a collision-resistant token from the complete RFC 6454
-// origin tuple (scheme + lowercase host + effective port) so distinct schemes,
-// ports, or long hostnames never share a Keychain account.
-func EndpointOriginKey(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Hostname() == "" || strings.TrimSpace(u.Scheme) == "" {
-		return ""
+// ValidateEndpointURL validates that rawURL is a well-formed absolute HTTP(S)
+// endpoint URL (scheme + non-empty host + optional valid port 1..65535, no
+// embedded userinfo) and returns its canonical RFC 6454 origin string and
+// collision-resistant origin key.
+func ValidateEndpointURL(rawURL string) (canonicalOrigin string, originKey string, err error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", "", fmt.Errorf("endpoint URL is empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", fmt.Errorf("parse endpoint URL: %w", err)
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "https" && scheme != "http" {
+		return "", "", fmt.Errorf("endpoint URL must use http or https scheme (got %q)", u.Scheme)
+	}
+	if u.User != nil {
+		return "", "", fmt.Errorf("endpoint URL must not contain embedded userinfo credentials")
+	}
+	if strings.ContainsAny(u.Host, " \t\r\n") {
+		return "", "", fmt.Errorf("endpoint URL host contains whitespace")
+	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return "", "", fmt.Errorf("endpoint URL is missing host")
+	}
 	port := u.Port()
-	if port == "" {
+	if port != "" {
+		pnum, perr := strconv.Atoi(port)
+		if perr != nil || pnum < 1 || pnum > 65535 {
+			return "", "", fmt.Errorf("endpoint URL has invalid port %q", port)
+		}
+		port = strconv.Itoa(pnum)
+	} else {
 		switch scheme {
 		case "https":
 			port = "443"
@@ -347,13 +383,28 @@ func EndpointOriginKey(rawURL string) string {
 	}
 	canonical := fmt.Sprintf("%s://%s:%s", scheme, host, port)
 	sum := sha256.Sum256([]byte(canonical))
-	return "o:" + hex.EncodeToString(sum[:16])
+	return canonical, "o:" + hex.EncodeToString(sum[:16]), nil
+}
+
+// EndpointOriginKey derives a collision-resistant token from the complete RFC 6454
+// origin tuple (scheme + lowercase host + effective port) so distinct schemes,
+// ports, or long hostnames never share a Keychain account. Returns "" if rawURL
+// is not a valid absolute HTTP(S) endpoint URL.
+func EndpointOriginKey(rawURL string) string {
+	_, key, err := ValidateEndpointURL(rawURL)
+	if err != nil {
+		return ""
+	}
+	return key
 }
 
 // LegacyEndpointOriginKey reproduces the pre-hash host[:port] origin key used
 // by earlier builds (e.g. commit 14590f2) exclusively for explicit user-confirmed
 // Keychain migration (`hexmoss forge config --migrate-keychain`).
 func LegacyEndpointOriginKey(rawURL string) string {
+	if _, _, err := ValidateEndpointURL(rawURL); err != nil {
+		return ""
+	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Hostname() == "" {
 		return ""
@@ -379,25 +430,33 @@ func LegacyEndpointOriginKey(rawURL string) string {
 
 // LegacyKeychainAccountForText returns the legacy hostname-based Keychain
 // account name for a custom text endpoint (used only during explicit migration).
-func (c ForgeConfig) LegacyKeychainAccountForText() string {
-	if c.HasCustomBaseURL() {
-		if leg := LegacyEndpointOriginKey(c.EffectiveBaseURL()); leg != "" {
-			return c.Provider + "@" + leg
-		}
+func (c ForgeConfig) LegacyKeychainAccountForText() (string, error) {
+	if !c.HasCustomBaseURL() {
+		return "", nil
 	}
-	return ""
+	if _, _, err := ValidateEndpointURL(c.EffectiveBaseURL()); err != nil {
+		return "", fmt.Errorf("invalid custom text base_url %q: %w", c.EffectiveBaseURL(), err)
+	}
+	if leg := LegacyEndpointOriginKey(c.EffectiveBaseURL()); leg != "" {
+		return c.Provider + "@" + leg, nil
+	}
+	return "", fmt.Errorf("cannot derive legacy keychain account for %q", c.EffectiveBaseURL())
 }
 
 // LegacyKeychainAccountForImage returns the legacy hostname-based Keychain
 // account name for a custom image endpoint (used only during explicit migration).
-func (c ForgeConfig) LegacyKeychainAccountForImage() string {
+func (c ForgeConfig) LegacyKeychainAccountForImage() (string, error) {
 	prov := c.EffectiveImageProvider()
-	if c.HasCustomImageBaseURL() {
-		if leg := LegacyEndpointOriginKey(c.EffectiveImageBaseURL()); leg != "" {
-			return "image:" + prov + "@" + leg
-		}
+	if !c.HasCustomImageBaseURL() {
+		return "", nil
 	}
-	return ""
+	if _, _, err := ValidateEndpointURL(c.EffectiveImageBaseURL()); err != nil {
+		return "", fmt.Errorf("invalid custom image_base_url %q: %w", c.EffectiveImageBaseURL(), err)
+	}
+	if leg := LegacyEndpointOriginKey(c.EffectiveImageBaseURL()); leg != "" {
+		return "image:" + prov + "@" + leg, nil
+	}
+	return "", fmt.Errorf("cannot derive legacy image keychain account for %q", c.EffectiveImageBaseURL())
 }
 
 func originMatchesBinding(boundOrigin, curOrigin string, isCustom bool) bool {
@@ -461,10 +520,11 @@ func (c *ForgeConfig) SetAPIKeyEnv(envName string) {
 	c.APIKeyEnvOrigin = EndpointOriginKey(c.EffectiveBaseURL())
 }
 
-// SetBaseURL sets or clears the custom text endpoint override, binding it to
-// the currently active text provider and clearing any text or inherited image
+// SetBaseURL sets or clears the custom text endpoint override, validating that
+// any non-empty custom URL is a well-formed absolute HTTP(S) URL, binding it to
+// the currently active text provider, and clearing any text or inherited image
 // APIKeyEnv bound to a different origin.
-func (c *ForgeConfig) SetBaseURL(raw string) {
+func (c *ForgeConfig) SetBaseURL(raw string) error {
 	c.Normalize()
 	prevOrigin := EndpointOriginKey(c.EffectiveBaseURL())
 	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
@@ -473,6 +533,9 @@ func (c *ForgeConfig) SetBaseURL(raw string) {
 		c.BaseURL = ""
 		c.BaseURLProvider = ""
 	} else {
+		if _, _, err := ValidateEndpointURL(trimmed); err != nil {
+			return fmt.Errorf("invalid base_url %q: %w", trimmed, err)
+		}
 		c.BaseURL = trimmed
 		c.BaseURLProvider = c.Provider
 	}
@@ -486,6 +549,7 @@ func (c *ForgeConfig) SetBaseURL(raw string) {
 		c.ImageAPIKeyEnvProvider = ""
 		c.ImageAPIKeyEnvOrigin = ""
 	}
+	return nil
 }
 
 // SetImageProvider switches the image BYOK provider and clears stale
@@ -524,10 +588,11 @@ func (c *ForgeConfig) SetImageAPIKeyEnv(envName string) {
 	c.ImageAPIKeyEnvOrigin = EndpointOriginKey(c.EffectiveImageBaseURL())
 }
 
-// SetImageBaseURL sets or clears the custom image endpoint override, binding it
-// to the active image provider and clearing any ImageAPIKeyEnv bound to a
+// SetImageBaseURL sets or clears the custom image endpoint override, validating
+// that any non-empty custom URL is a well-formed absolute HTTP(S) URL, binding
+// it to the active image provider, and clearing any ImageAPIKeyEnv bound to a
 // different origin.
-func (c *ForgeConfig) SetImageBaseURL(raw string) {
+func (c *ForgeConfig) SetImageBaseURL(raw string) error {
 	c.Normalize()
 	prevOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
@@ -535,6 +600,9 @@ func (c *ForgeConfig) SetImageBaseURL(raw string) {
 		c.ImageBaseURL = ""
 		c.ImageBaseURLProvider = ""
 	} else {
+		if _, _, err := ValidateEndpointURL(trimmed); err != nil {
+			return fmt.Errorf("invalid image_base_url %q: %w", trimmed, err)
+		}
 		c.ImageBaseURL = trimmed
 		c.ImageBaseURLProvider = c.EffectiveImageProvider()
 	}
@@ -543,6 +611,7 @@ func (c *ForgeConfig) SetImageBaseURL(raw string) {
 		c.ImageAPIKeyEnvProvider = ""
 		c.ImageAPIKeyEnvOrigin = ""
 	}
+	return nil
 }
 
 // EffectiveBaseURL returns the configured or default API endpoint for c.Provider.
@@ -565,13 +634,21 @@ func (c ForgeConfig) HasCustomBaseURL() bool {
 
 // KeychainAccountForText returns the macOS Keychain account identifier scoped
 // to c.Provider (and custom endpoint origin when a non-default base_url is active).
-func (c ForgeConfig) KeychainAccountForText() string {
-	if c.HasCustomBaseURL() {
-		if origin := EndpointOriginKey(c.EffectiveBaseURL()); origin != "" {
-			return c.Provider + "@" + origin
-		}
+// Returns an explicit error if the effective endpoint URL is malformed, NEVER
+// falling back to the official provider account when a custom URL is invalid.
+func (c ForgeConfig) KeychainAccountForText() (string, error) {
+	eff := c.EffectiveBaseURL()
+	_, origin, err := ValidateEndpointURL(eff)
+	if err != nil {
+		return "", fmt.Errorf("invalid text base_url %q: %w", eff, err)
 	}
-	return c.Provider
+	if c.HasCustomBaseURL() {
+		if origin == "" {
+			return "", fmt.Errorf("invalid custom text base_url %q: unable to derive RFC 6454 origin", eff)
+		}
+		return c.Provider + "@" + origin, nil
+	}
+	return c.Provider, nil
 }
 
 // EffectiveModel returns the configured or recommended default model for c.Provider.
@@ -636,6 +713,9 @@ func (c ForgeConfig) EffectiveAPIKeyEnv() string {
 // or an env var explicitly bound to that origin are accepted (never default
 // official provider env vars like OPENAI_API_KEY / ANTHROPIC_API_KEY).
 func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
+	if _, _, verr := ValidateEndpointURL(c.EffectiveBaseURL()); verr != nil {
+		return "", "", fmt.Errorf("自定义或当前文本端点地址无效 (%s): %w", c.EffectiveBaseURL(), verr)
+	}
 	if c.Provider == ProviderOllama {
 		if envName := c.EffectiveAPIKeyEnv(); envName != "" {
 			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
@@ -645,13 +725,16 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 		return "ollama", "local", nil
 	}
 	if c.HasCustomBaseURL() {
+		acct, aerr := c.KeychainAccountForText()
+		if aerr != nil {
+			return "", "", aerr
+		}
 		if envName := c.EffectiveAPIKeyEnv(); envName != "" {
 			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 				return v, "env:" + envName, nil
 			}
 		}
 		if c.UseKeychain && runtime.GOOS == "darwin" {
-			acct := c.KeychainAccountForText()
 			v, kerr := ReadKeychainSecret(acct)
 			if kerr == nil && strings.TrimSpace(v) != "" {
 				return strings.TrimSpace(v), "keychain:" + acct, nil
@@ -668,7 +751,10 @@ func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
 		return v, "env:HEXMOSS_FORGE_API_KEY", nil
 	}
 	if c.UseKeychain && runtime.GOOS == "darwin" {
-		acct := c.KeychainAccountForText()
+		acct, aerr := c.KeychainAccountForText()
+		if aerr != nil {
+			return "", "", aerr
+		}
 		v, kerr := ReadKeychainSecret(acct)
 		if kerr == nil && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v), "keychain:" + acct, nil
@@ -718,14 +804,22 @@ func (c ForgeConfig) HasCustomImageBaseURL() bool {
 
 // KeychainAccountForImage returns the macOS Keychain account identifier scoped
 // to the active image provider (and custom origin when a non-default URL is active).
-func (c ForgeConfig) KeychainAccountForImage() string {
+// Returns an explicit error if the effective image endpoint URL is malformed,
+// NEVER falling back to the official provider account when a custom URL is invalid.
+func (c ForgeConfig) KeychainAccountForImage() (string, error) {
 	prov := c.EffectiveImageProvider()
-	if c.HasCustomImageBaseURL() {
-		if origin := EndpointOriginKey(c.EffectiveImageBaseURL()); origin != "" {
-			return "image:" + prov + "@" + origin
-		}
+	eff := c.EffectiveImageBaseURL()
+	_, origin, err := ValidateEndpointURL(eff)
+	if err != nil {
+		return "", fmt.Errorf("invalid image_base_url %q: %w", eff, err)
 	}
-	return "image:" + prov
+	if c.HasCustomImageBaseURL() {
+		if origin == "" {
+			return "", fmt.Errorf("invalid custom image_base_url %q: unable to derive RFC 6454 origin", eff)
+		}
+		return "image:" + prov + "@" + origin, nil
+	}
+	return "image:" + prov, nil
 }
 
 // EffectiveImageModel returns the configured or default image generation model.
@@ -793,21 +887,28 @@ func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
 // entries or an env var explicitly bound to that origin are accepted.
 func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error) {
 	prov := c.EffectiveImageProvider()
+	if _, _, verr := ValidateEndpointURL(c.EffectiveImageBaseURL()); verr != nil {
+		return "", "", fmt.Errorf("自定义或当前生图端点地址无效 (%s): %w", c.EffectiveImageBaseURL(), verr)
+	}
 	if c.HasCustomImageBaseURL() {
+		imgAcct, aerr := c.KeychainAccountForImage()
+		if aerr != nil {
+			return "", "", aerr
+		}
 		if envName := c.EffectiveImageAPIKeyEnv(); envName != "" {
 			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 				return v, "env:" + envName, nil
 			}
 		}
 		if c.UseKeychain && runtime.GOOS == "darwin" {
-			imgAcct := c.KeychainAccountForImage()
 			if v, kerr := ReadKeychainSecret(imgAcct); kerr == nil && strings.TrimSpace(v) != "" {
 				return strings.TrimSpace(v), "keychain:" + imgAcct, nil
 			}
 			if prov == c.Provider && sameEndpointOrigin(c.EffectiveImageBaseURL(), c.EffectiveBaseURL()) {
-				textAcct := c.KeychainAccountForText()
-				if v, kerr := ReadKeychainSecret(textAcct); kerr == nil && strings.TrimSpace(v) != "" {
-					return strings.TrimSpace(v), "keychain:" + textAcct, nil
+				if textAcct, terr := c.KeychainAccountForText(); terr == nil {
+					if v, kerr := ReadKeychainSecret(textAcct); kerr == nil && strings.TrimSpace(v) != "" {
+						return strings.TrimSpace(v), "keychain:" + textAcct, nil
+					}
 				}
 			}
 		}
@@ -825,7 +926,10 @@ func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error)
 		return v, "env:HEXMOSS_FORGE_API_KEY", nil
 	}
 	if c.UseKeychain && runtime.GOOS == "darwin" {
-		imgAcct := c.KeychainAccountForImage()
+		imgAcct, aerr := c.KeychainAccountForImage()
+		if aerr != nil {
+			return "", "", aerr
+		}
 		if v, kerr := ReadKeychainSecret(imgAcct); kerr == nil && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v), "keychain:" + imgAcct, nil
 		}

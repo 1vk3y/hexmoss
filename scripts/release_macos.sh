@@ -162,8 +162,17 @@ lipo -create -output "$MACOS_DIR/Hexmoss" "$STAGE_DIR/Hexmoss-arm64" "$STAGE_DIR
 chmod +x "$MACOS_DIR/Hexmoss"
 lipo -info "$MACOS_DIR/Hexmoss"
 
+if [ -n "${BUILD_NUMBER:-}" ]; then
+  BUNDLE_BUILD_NUM="$BUILD_NUMBER"
+elif [[ "$CLEAN_VER" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+  BUNDLE_BUILD_NUM="$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))"
+else
+  BUNDLE_BUILD_NUM="801"
+fi
+
 cp "$REPO_ROOT/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${CLEAN_VER}" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUNDLE_BUILD_NUM}" "$APP_DIR/Contents/Info.plist"
 if [ -f "$REPO_ROOT/macos/Resources/AppIcon.icns" ]; then
   cp "$REPO_ROOT/macos/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 fi

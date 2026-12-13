@@ -21,8 +21,8 @@ import (
 	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
-// Version is overridden at build time via -ldflags "-X main.Version=v0.8.0".
-var Version = "v0.8.0"
+// Version is overridden at build time via -ldflags "-X main.Version=v0.8.1".
+var Version = "v0.8.1"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))

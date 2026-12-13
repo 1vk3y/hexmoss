@@ -9,66 +9,69 @@ import (
 	"strings"
 )
 
-// SaveKeychainSecret stores an API key in the macOS login Keychain via
-// `/usr/bin/security -i` stdin when built without CGo. Production macOS
-// releases are built with CGo enabled to bind ACLs directly via Security.framework.
-func SaveKeychainSecret(provider, secret string) error {
-	account, err := normalizeKeychainAccount(provider)
+type darwinNoCgoKeychainBackend struct{}
+
+func init() {
+	setKeychainBackend(darwinNoCgoKeychainBackend{})
+}
+
+func (darwinNoCgoKeychainBackend) activeService() string {
+	return KeychainServiceName
+}
+
+func (darwinNoCgoKeychainBackend) legacyServices() []string {
+	return []string{"dev.nyxo.forge.apikey.v2", "dev.nyxo.forge.apikey"}
+}
+
+func (darwinNoCgoKeychainBackend) get(service, account string) (string, error) {
+	cmd := exec.Command("/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w")
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return err
+		msg := string(out)
+		if strings.Contains(msg, "could not be found") || strings.Contains(msg, "SecKeychainSearchCopyNext") {
+			return "", errKeychainItemNotFound
+		}
+		return "", fmt.Errorf("keychain read failed (service=%s): %w (%s)", service, err, strings.TrimSpace(msg))
 	}
-	cleanSecret := strings.TrimSpace(secret)
-	if cleanSecret == "" {
-		return fmt.Errorf("secret must not be empty")
+	v := strings.TrimSpace(string(out))
+	if v == "" {
+		return "", errKeychainItemNotFound
 	}
+	return v, nil
+}
+
+func (darwinNoCgoKeychainBackend) upsert(service, account, cleanSecret string) error {
 	hexSecret := hex.EncodeToString([]byte(cleanSecret))
 	cmd := exec.Command("/usr/bin/security", "-i")
-	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", KeychainServiceName, account, hexSecret))
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", service, account, hexSecret))
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("keychain save failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("keychain save failed (service=%s): %w (%s)", service, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// ReadKeychainSecret retrieves an API key from the macOS login Keychain when
-// built without CGo.
-func ReadKeychainSecret(provider string) (string, error) {
-	account, err := normalizeKeychainAccount(provider)
-	if err != nil {
-		return "", err
+func (b darwinNoCgoKeychainBackend) addExclusive(service, account, cleanSecret string) error {
+	hexSecret := hex.EncodeToString([]byte(cleanSecret))
+	cmd := exec.Command("/usr/bin/security", "-i")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -s %s -a %s -X %s\n", service, account, hexSecret))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := string(out)
+		if strings.Contains(msg, "already exists") {
+			return errKeychainDuplicateItem
+		}
+		return fmt.Errorf("keychain exclusive add failed (service=%s): %w (%s)", service, err, strings.TrimSpace(msg))
 	}
-	cmd := exec.Command("/usr/bin/security", "find-generic-password", "-s", KeychainServiceName, "-a", account, "-w")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return nil
 }
 
-// MigrateKeychainSecret migrates a legacy Keychain account to a new origin-bound
-// account when built without CGo.
-func MigrateKeychainSecret(oldAccount, newAccount string) error {
-	oldAcct, err := normalizeKeychainAccount(oldAccount)
-	if err != nil {
-		return err
+func (darwinNoCgoKeychainBackend) delete(service, account string) error {
+	cmd := exec.Command("/usr/bin/security", "delete-generic-password", "-s", service, "-a", account)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := string(out)
+		if strings.Contains(msg, "could not be found") {
+			return errKeychainItemNotFound
+		}
+		return fmt.Errorf("keychain delete failed (service=%s): %w (%s)", service, err, strings.TrimSpace(msg))
 	}
-	newAcct, err := normalizeKeychainAccount(newAccount)
-	if err != nil {
-		return err
-	}
-	if _, rerr := ReadKeychainSecret(newAcct); rerr == nil {
-		return fmt.Errorf("target keychain entry %q already exists (refusing to overwrite; use --save-keychain to replace)", newAcct)
-	}
-	secret, err := ReadKeychainSecret(oldAcct)
-	if err != nil {
-		return fmt.Errorf("legacy keychain entry %q not found: %w", oldAcct, err)
-	}
-	if err := SaveKeychainSecret(newAcct, secret); err != nil {
-		return err
-	}
-	if got, verr := ReadKeychainSecret(newAcct); verr != nil || got != secret {
-		return fmt.Errorf("post-migration verification failed (old entry preserved)")
-	}
-	_ = exec.Command("/usr/bin/security", "delete-generic-password", "-s", KeychainServiceName, "-a", oldAcct).Run()
 	return nil
 }

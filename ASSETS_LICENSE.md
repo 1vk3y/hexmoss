@@ -27,3 +27,7 @@ Without prior written commercial permission from the copyright holder (see [COMM
 - Use the **Hexmoss** trademarks or official `AppIcon` to imply official endorsement of an unofficial fork or commercial repackaging.
 
 If you fork the AGPL-3.0 engine code to build your own derivative product, please replace `pkg/sprite/packs/*.json`, `assets/brand/`, `macos/Resources/AppIcon.icns`, and branding with your own original artwork and project name.
+
+## Typography Provenance
+
+The static outlined IPA phonetic glyph paths (`/ˈhɛks.mɔs/`) embedded in `assets/brand/wordmark-lockup.svg` and `assets/brand/wordmark-lockup-light.svg` were converted to vector outlines from **DejaVu Sans** (distributed under the Bitstream Vera / Arev / DejaVu Fonts permissive license). Full copyright and license notices are included in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,74 +1,155 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 const (
 	maxLegacyMigrateFileBytes = 16 * 1024 * 1024 // 16 MiB per file cap
 	maxLegacyMigrateFiles     = 512
+	maxLegacyMigrateDepth     = 16
 )
 
 // LegacyMigrationReport summarizes a non-destructive copy from legacy Nyxo
 // directories (~/.cache/nyxo & ~/.config/nyxo) to Hexmoss directories.
 type LegacyMigrationReport struct {
-	Copied  []string
-	Skipped []string
+	Copied         []string
+	ArchivedTrades []string
+	Skipped        []string
 }
 
 // MigrateLegacyNyxoDirs safely copies regular files from legacyConfigDir/legacyCacheDir
 // into dstConfigDir/dstCacheDir without overwriting any existing Hexmoss file,
-// without following symlinks, and without deleting the original Nyxo data.
+// without following symlinks at the root, intermediate directories, or leaf files,
+// and without deleting the original Nyxo data.
+//
+// Legacy Nyxo trade sessions (NXO1/NXA1/NXF1) are isolated into
+// `<dstCacheDir>/trades/legacy_nyxo/` so they are preserved for reference
+// without polluting active Hexmoss (HMO1/HMA1/HMF1) trade sessions.
 func MigrateLegacyNyxoDirs(legacyConfigDir, dstConfigDir, legacyCacheDir, dstCacheDir string) (LegacyMigrationReport, error) {
 	var rep LegacyMigrationReport
 	remaining := maxLegacyMigrateFiles
 
 	// 1. Config files & subdirectories (config.json, forge.json, creator_ed25519.key, packs/, dlc/)
 	if legacyConfigDir != "" && dstConfigDir != "" && filepath.Clean(legacyConfigDir) != filepath.Clean(dstConfigDir) {
-		for _, name := range []string{"config.json", "forge.json", "creator_ed25519.key"} {
-			if err := copyRegularExclusive(
-				filepath.Join(legacyConfigDir, name),
-				filepath.Join(dstConfigDir, name),
-				0600, &rep, &remaining,
-			); err != nil {
-				return rep, err
-			}
-		}
-		for _, sub := range []string{"packs", "dlc"} {
-			if err := copyTreeRegularExclusive(
-				filepath.Join(legacyConfigDir, sub),
-				filepath.Join(dstConfigDir, sub),
-				&rep, &remaining,
-			); err != nil {
-				return rep, err
-			}
+		if err := migrateConfigPair(legacyConfigDir, dstConfigDir, &rep, &remaining); err != nil {
+			return rep, err
 		}
 	}
 
-	// 2. Cache files (profile.json, trades/)
+	// 2. Cache files (profile.json, plus legacy trades archived under trades/legacy_nyxo/)
 	if legacyCacheDir != "" && dstCacheDir != "" && filepath.Clean(legacyCacheDir) != filepath.Clean(dstCacheDir) {
-		if err := copyRegularExclusive(
-			filepath.Join(legacyCacheDir, "profile.json"),
-			filepath.Join(dstCacheDir, "profile.json"),
-			0600, &rep, &remaining,
-		); err != nil {
-			return rep, err
-		}
-		if err := copyTreeRegularExclusive(
-			filepath.Join(legacyCacheDir, "trades"),
-			filepath.Join(dstCacheDir, "trades"),
-			&rep, &remaining,
-		); err != nil {
+		if err := migrateCachePair(legacyCacheDir, dstCacheDir, &rep, &remaining); err != nil {
 			return rep, err
 		}
 	}
 
 	return rep, nil
+}
+
+func migrateConfigPair(legacyConfigDir, dstConfigDir string, rep *LegacyMigrationReport, remaining *int) error {
+	srcRoot, err := openVerifiedSourceRoot(legacyConfigDir)
+	if err != nil {
+		return err
+	}
+	if srcRoot == nil {
+		// Still validate destination root if it already exists as a symlink so
+		// callers immediately discover an unsafe destination boundary.
+		return verifyExistingDestNotSymlink(dstConfigDir)
+	}
+	defer srcRoot.Close()
+
+	dstRoot, err := openOrCreateVerifiedDestRoot(dstConfigDir)
+	if err != nil {
+		return err
+	}
+	defer dstRoot.Close()
+
+	for _, name := range []string{"config.json", "forge.json", "creator_ed25519.key"} {
+		if err := copyRegularExclusiveInRoots(srcRoot, dstRoot, name, name, 0600, false, rep, remaining); err != nil {
+			return err
+		}
+	}
+	for _, sub := range []string{"packs", "dlc"} {
+		srcSub, serr := openVerifiedSourceSubRoot(srcRoot, sub, rep)
+		if serr != nil {
+			return serr
+		}
+		if srcSub == nil {
+			// Still verify that a pre-existing destination subdir is not a symlink!
+			if err := verifyExistingChildNotSymlink(dstRoot, sub); err != nil {
+				return err
+			}
+			continue
+		}
+		err := func() error {
+			defer srcSub.Close()
+			dstSub, derr := openOrCreateVerifiedDestSubRoot(dstRoot, sub)
+			if derr != nil {
+				return derr
+			}
+			defer dstSub.Close()
+			return copyTreeInRoots(srcSub, dstSub, 0, false, rep, remaining)
+		}()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateCachePair(legacyCacheDir, dstCacheDir string, rep *LegacyMigrationReport, remaining *int) error {
+	srcRoot, err := openVerifiedSourceRoot(legacyCacheDir)
+	if err != nil {
+		return err
+	}
+	if srcRoot == nil {
+		return verifyExistingDestNotSymlink(dstCacheDir)
+	}
+	defer srcRoot.Close()
+
+	dstRoot, err := openOrCreateVerifiedDestRoot(dstCacheDir)
+	if err != nil {
+		return err
+	}
+	defer dstRoot.Close()
+
+	if err := copyRegularExclusiveInRoots(srcRoot, dstRoot, "profile.json", "profile.json", 0600, false, rep, remaining); err != nil {
+		return err
+	}
+
+	// Isolate legacy Nyxo trade sessions under trades/legacy_nyxo/ so old NXO1/NXA1/NXF1
+	// sessions are never exported or resumed as active Hexmoss trades.
+	srcTrades, serr := openVerifiedSourceSubRoot(srcRoot, "trades", rep)
+	if serr != nil {
+		return serr
+	}
+	if srcTrades == nil {
+		return verifyExistingChildNotSymlink(dstRoot, "trades")
+	}
+	defer srcTrades.Close()
+
+	dstTrades, derr := openOrCreateVerifiedDestSubRoot(dstRoot, "trades")
+	if derr != nil {
+		return derr
+	}
+	defer dstTrades.Close()
+
+	dstArchive, aerr := openOrCreateVerifiedDestSubRoot(dstTrades, "legacy_nyxo")
+	if aerr != nil {
+		return aerr
+	}
+	defer dstArchive.Close()
+
+	return copyTreeInRoots(srcTrades, dstArchive, 0, true, rep, remaining)
 }
 
 // DefaultLegacyNyxoDirs returns the standard legacy (~/.config/nyxo, ~/.cache/nyxo)
@@ -93,29 +174,250 @@ func DefaultLegacyNyxoDirs() (legacyCfg, dstCfg, legacyCache, dstCache string, e
 		nil
 }
 
-func copyTreeRegularExclusive(srcRoot, dstRoot string, rep *LegacyMigrationReport, remaining *int) error {
-	info, err := os.Lstat(srcRoot)
+func verifyExistingDestNotSymlink(dir string) error {
+	clean := filepath.Clean(dir)
+	linfo, err := os.Lstat(clean)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return err
+		return fmt.Errorf("stat destination dir %s: %w", clean, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("symlinks are forbidden as destination directory: %s", clean)
 	}
-	entries, err := os.ReadDir(srcRoot)
+	if !linfo.IsDir() {
+		return fmt.Errorf("destination path is not a directory: %s", clean)
+	}
+	return nil
+}
+
+func verifyExistingChildNotSymlink(parent *os.Root, name string) error {
+	linfo, err := parent.Lstat(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat destination subdir %s/%s: %w", parent.Name(), name, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("symlinks are forbidden as destination subdirectory: %s", filepath.Join(parent.Name(), name))
+	}
+	if !linfo.IsDir() {
+		return fmt.Errorf("destination subdirectory path is not a directory: %s", filepath.Join(parent.Name(), name))
+	}
+	return nil
+}
+
+// openVerifiedSourceRoot opens an existing legacy source directory as a
+// kernel-confined *os.Root, rejecting symlinks and closing the Lstat->OpenRoot
+// TOCTOU swap window via os.SameFile. Returns (nil, nil) if dir does not exist.
+func openVerifiedSourceRoot(dir string) (*os.Root, error) {
+	clean := filepath.Clean(dir)
+	linfo, err := os.Lstat(clean)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat legacy source dir %s: %w", clean, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("symlinks are forbidden as legacy source directory: %s", clean)
+	}
+	if !linfo.IsDir() {
+		return nil, fmt.Errorf("legacy source path is not a directory: %s", clean)
+	}
+	root, err := os.OpenRoot(clean)
+	if err != nil {
+		return nil, fmt.Errorf("open legacy source root %s: %w", clean, err)
+	}
+	rinfo, serr := root.Stat(".")
+	if serr != nil || !rinfo.IsDir() || !os.SameFile(linfo, rinfo) {
+		_ = root.Close()
+		return nil, fmt.Errorf("legacy source directory identity changed during open (possible symlink swap rejected): %s", clean)
+	}
+	return root, nil
+}
+
+// isSystemRootAlias reports whether p is a standard OS top-level directory
+// alias (such as macOS /tmp -> private/tmp, /var -> private/var, /etc -> private/etc)
+// so creating a brand-new directory directly under /tmp still succeeds while
+// rejecting any user-controlled symlinked parent or target directory.
+func isSystemRootAlias(p string) bool {
+	switch filepath.Clean(p) {
+	case "/tmp", "/var", "/etc":
+		return true
+	default:
+		return false
+	}
+}
+
+// openOrCreateVerifiedDestRoot creates missing trailing components of dir
+// safely (rejecting any symlink at the target or any non-system ancestor)
+// and returns a kernel-confined *os.Root verified against Lstat via os.SameFile.
+func openOrCreateVerifiedDestRoot(dir string) (*os.Root, error) {
+	clean := filepath.Clean(dir)
+
+	// Walk upward until we locate the deepest existing ancestor.
+	var missing []string
+	cur := clean
+	for {
+		linfo, err := os.Lstat(cur)
+		if err == nil {
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				if len(missing) > 0 && isSystemRootAlias(cur) {
+					resolved, rerr := filepath.EvalSymlinks(cur)
+					if rerr != nil {
+						return nil, fmt.Errorf("resolve system dir %s: %w", cur, rerr)
+					}
+					cur = resolved
+					break
+				}
+				return nil, fmt.Errorf("symlinks are forbidden in destination directory path: %s", cur)
+			}
+			if !linfo.IsDir() {
+				return nil, fmt.Errorf("destination path component is not a directory: %s", cur)
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat destination path %s: %w", cur, err)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return nil, fmt.Errorf("cannot locate existing ancestor for destination directory: %s", clean)
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+	}
+
+	// Open the deepest existing ancestor as a verified *os.Root and step down
+	// creating each missing component via kernel-confined Mkdir + OpenRoot.
+	baseInfo, err := os.Lstat(cur)
+	if err != nil {
+		return nil, fmt.Errorf("stat destination ancestor %s: %w", cur, err)
+	}
+	if baseInfo.Mode()&os.ModeSymlink != 0 || !baseInfo.IsDir() {
+		return nil, fmt.Errorf("destination ancestor is not a real directory: %s", cur)
+	}
+	root, err := os.OpenRoot(cur)
+	if err != nil {
+		return nil, fmt.Errorf("open destination ancestor %s: %w", cur, err)
+	}
+	rinfo, serr := root.Stat(".")
+	if serr != nil || !rinfo.IsDir() || !os.SameFile(baseInfo, rinfo) {
+		_ = root.Close()
+		return nil, fmt.Errorf("destination ancestor identity changed during open: %s", cur)
+	}
+
+	for i := len(missing) - 1; i >= 0; i-- {
+		comp := missing[i]
+		next, nerr := openOrCreateVerifiedDestSubRoot(root, comp)
+		_ = root.Close()
+		if nerr != nil {
+			return nil, nerr
+		}
+		root = next
+	}
+	return root, nil
+}
+
+func validateSingleComponent(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("invalid path component %q", name)
+	}
+	return nil
+}
+
+func openVerifiedSourceSubRoot(parent *os.Root, name string, rep *LegacyMigrationReport) (*os.Root, error) {
+	if err := validateSingleComponent(name); err != nil {
+		return nil, err
+	}
+	fullPath := filepath.Join(parent.Name(), name)
+	linfo, err := parent.Lstat(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		rep.Skipped = append(rep.Skipped, fullPath+" (symlink)")
+		return nil, nil
+	}
+	if !linfo.IsDir() {
+		rep.Skipped = append(rep.Skipped, fullPath+" (non-directory)")
+		return nil, nil
+	}
+	child, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	cinfo, serr := child.Stat(".")
+	if serr != nil || !cinfo.IsDir() || !os.SameFile(linfo, cinfo) {
+		_ = child.Close()
+		return nil, fmt.Errorf("legacy source subdirectory identity changed during open (possible symlink swap rejected): %s", fullPath)
+	}
+	return child, nil
+}
+
+func openOrCreateVerifiedDestSubRoot(parent *os.Root, name string) (*os.Root, error) {
+	if err := validateSingleComponent(name); err != nil {
+		return nil, err
+	}
+	fullPath := filepath.Join(parent.Name(), name)
+	linfo, err := parent.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkerr := parent.Mkdir(name, 0700); mkerr != nil && !errors.Is(mkerr, os.ErrExist) {
+			return nil, fmt.Errorf("create destination subdir %s: %w", fullPath, mkerr)
+		}
+		linfo, err = parent.Lstat(name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("stat destination subdir %s: %w", fullPath, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("symlinks are forbidden as destination subdirectory: %s", fullPath)
+	}
+	if !linfo.IsDir() {
+		return nil, fmt.Errorf("destination subdirectory path is not a directory: %s", fullPath)
+	}
+	child, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, fmt.Errorf("open destination subdir %s: %w", fullPath, err)
+	}
+	cinfo, serr := child.Stat(".")
+	if serr != nil || !cinfo.IsDir() || !os.SameFile(linfo, cinfo) {
+		_ = child.Close()
+		return nil, fmt.Errorf("destination subdirectory identity changed during open (possible symlink swap rejected): %s", fullPath)
+	}
+	return child, nil
+}
+
+func copyTreeInRoots(srcRoot, dstRoot *os.Root, depth int, isArchiveTrade bool, rep *LegacyMigrationReport, remaining *int) error {
+	if depth > maxLegacyMigrateDepth {
+		return fmt.Errorf("legacy migration directory depth (%d) exceeded at %s", maxLegacyMigrateDepth, srcRoot.Name())
+	}
+	dirFile, err := srcRoot.Open(".")
 	if err != nil {
 		return err
 	}
+	entries, rerr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if rerr != nil {
+		return rerr
+	}
+
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == "" || strings.HasPrefix(name, ".") {
 			continue
 		}
-		srcPath := filepath.Join(srcRoot, name)
-		dstPath := filepath.Join(dstRoot, name)
-		einfo, err := os.Lstat(srcPath)
+		if err := validateSingleComponent(name); err != nil {
+			continue
+		}
+		srcPath := filepath.Join(srcRoot.Name(), name)
+		einfo, err := srcRoot.Lstat(name)
 		if err != nil {
 			continue
 		}
@@ -124,7 +426,23 @@ func copyTreeRegularExclusive(srcRoot, dstRoot string, rep *LegacyMigrationRepor
 			continue
 		}
 		if einfo.IsDir() {
-			if err := copyTreeRegularExclusive(srcPath, dstPath, rep, remaining); err != nil {
+			srcSub, serr := openVerifiedSourceSubRoot(srcRoot, name, rep)
+			if serr != nil {
+				return serr
+			}
+			if srcSub == nil {
+				continue
+			}
+			err := func() error {
+				defer srcSub.Close()
+				dstSub, derr := openOrCreateVerifiedDestSubRoot(dstRoot, name)
+				if derr != nil {
+					return derr
+				}
+				defer dstSub.Close()
+				return copyTreeInRoots(srcSub, dstSub, depth+1, isArchiveTrade, rep, remaining)
+			}()
+			if err != nil {
 				return err
 			}
 			continue
@@ -133,67 +451,110 @@ func copyTreeRegularExclusive(srcRoot, dstRoot string, rep *LegacyMigrationRepor
 			rep.Skipped = append(rep.Skipped, srcPath+" (non-regular)")
 			continue
 		}
-		if err := copyRegularExclusive(srcPath, dstPath, 0600, rep, remaining); err != nil {
+		if err := copyRegularExclusiveInRoots(srcRoot, dstRoot, name, name, 0600, isArchiveTrade, rep, remaining); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copyRegularExclusive(srcPath, dstPath string, perm os.FileMode, rep *LegacyMigrationReport, remaining *int) error {
-	info, err := os.Lstat(srcPath)
+func createExclusiveTempInRoot(dstRoot *os.Root, perm os.FileMode) (*os.File, string, error) {
+	var rnd [8]byte
+	for attempt := 0; attempt < 16; attempt++ {
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return nil, "", err
+		}
+		tmpName := ".migrate-" + hex.EncodeToString(rnd[:]) + ".tmp"
+		f, err := dstRoot.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL|noFollowFlag, perm)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return nil, "", err
+		}
+		if cerr := f.Chmod(perm); cerr != nil {
+			_ = f.Close()
+			_ = dstRoot.Remove(tmpName)
+			return nil, "", cerr
+		}
+		return f, tmpName, nil
+	}
+	return nil, "", fmt.Errorf("failed to allocate unique temporary file in %s", dstRoot.Name())
+}
+
+func copyRegularExclusiveInRoots(srcRoot, dstRoot *os.Root, srcName, dstName string, perm os.FileMode, isArchiveTrade bool, rep *LegacyMigrationReport, remaining *int) error {
+	if err := validateSingleComponent(srcName); err != nil {
+		return err
+	}
+	if err := validateSingleComponent(dstName); err != nil {
+		return err
+	}
+	srcDisplay := filepath.Join(srcRoot.Name(), srcName)
+	dstDisplay := filepath.Join(dstRoot.Name(), dstName)
+
+	linfo, err := srcRoot.Lstat(srcName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		rep.Skipped = append(rep.Skipped, srcPath+" (symlink)")
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		rep.Skipped = append(rep.Skipped, srcDisplay+" (symlink)")
 		return nil
 	}
-	if !info.Mode().IsRegular() {
-		rep.Skipped = append(rep.Skipped, srcPath+" (non-regular)")
+	if !linfo.Mode().IsRegular() {
+		rep.Skipped = append(rep.Skipped, srcDisplay+" (non-regular)")
 		return nil
 	}
-	if info.Size() > maxLegacyMigrateFileBytes {
-		rep.Skipped = append(rep.Skipped, srcPath+" (too large)")
+	if linfo.Size() > maxLegacyMigrateFileBytes {
+		rep.Skipped = append(rep.Skipped, srcDisplay+" (too large)")
 		return nil
 	}
-	if _, err := os.Lstat(dstPath); err == nil {
-		rep.Skipped = append(rep.Skipped, dstPath+" (already exists)")
+
+	if dinfo, derr := dstRoot.Lstat(dstName); derr == nil {
+		if dinfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through destination symlink: %s", dstDisplay)
+		}
+		rep.Skipped = append(rep.Skipped, dstDisplay+" (already exists)")
 		return nil
+	} else if !errors.Is(derr, os.ErrNotExist) {
+		return derr
 	}
+
 	if *remaining <= 0 {
 		return fmt.Errorf("legacy migration file limit (%d) exceeded", maxLegacyMigrateFiles)
 	}
 	*remaining--
 
-	in, err := os.Open(srcPath)
+	in, err := srcRoot.OpenFile(srcName, os.O_RDONLY|noFollowNonBlockFlags, 0)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			rep.Skipped = append(rep.Skipped, srcDisplay+" (symlink)")
+			return nil
+		}
 		return err
 	}
 	defer in.Close()
-	finfo, err := in.Stat()
-	if err != nil || !finfo.Mode().IsRegular() {
-		return nil
-	}
 
-	dstDir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dstDir, 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dstDir, ".migrate-*.tmp")
+	finfo, err := in.Stat()
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		cleanup()
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return fmt.Errorf("legacy source file identity or type changed during open: %s", srcDisplay)
+	}
+	if finfo.Size() > maxLegacyMigrateFileBytes {
+		rep.Skipped = append(rep.Skipped, srcDisplay+" (too large)")
+		return nil
+	}
+
+	tmp, tmpName, err := createExclusiveTempInRoot(dstRoot, perm)
+	if err != nil {
 		return err
 	}
+	cleanup := func() { _ = dstRoot.Remove(tmpName) }
+
 	n, err := io.Copy(tmp, io.LimitReader(in, maxLegacyMigrateFileBytes+1))
 	if err != nil {
 		_ = tmp.Close()
@@ -203,23 +564,33 @@ func copyRegularExclusive(srcPath, dstPath string, perm os.FileMode, rep *Legacy
 	if n > maxLegacyMigrateFileBytes {
 		_ = tmp.Close()
 		cleanup()
-		rep.Skipped = append(rep.Skipped, srcPath+" (too large)")
+		rep.Skipped = append(rep.Skipped, srcDisplay+" (too large)")
 		return nil
 	}
 	if err := tmp.Close(); err != nil {
 		cleanup()
 		return err
 	}
-	// Atomic exclusive commit: never overwrites an existing or concurrently created Hexmoss file.
-	if err := os.Link(tmpName, dstPath); err != nil {
+
+	// Atomic exclusive commit inside kernel-confined dstRoot: never overwrites
+	// an existing or concurrently created Hexmoss file and never follows symlinks.
+	if err := dstRoot.Link(tmpName, dstName); err != nil {
 		cleanup()
 		if errors.Is(err, os.ErrExist) {
-			rep.Skipped = append(rep.Skipped, dstPath+" (already exists)")
+			if dinfo, lerr := dstRoot.Lstat(dstName); lerr == nil && dinfo.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to write through destination symlink: %s", dstDisplay)
+			}
+			rep.Skipped = append(rep.Skipped, dstDisplay+" (already exists)")
 			return nil
 		}
 		return err
 	}
-	_ = os.Remove(tmpName)
-	rep.Copied = append(rep.Copied, dstPath)
+	_ = dstRoot.Remove(tmpName)
+
+	if isArchiveTrade {
+		rep.ArchivedTrades = append(rep.ArchivedTrades, dstDisplay)
+	} else {
+		rep.Copied = append(rep.Copied, dstDisplay)
+	}
 	return nil
 }
