@@ -43,6 +43,14 @@ func runMigrateLegacyCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "warning: legacy pack signature upgrade skipped: %v\n", uerr)
 	}
 
+	// Check if migrated forge.json carries any legacy malformed/sensitive endpoint URLs
+	// (e.g. embedded userinfo, query parameters, or fragments) and warn cleanly without echoing secrets.
+	if migratedCfg, lerr := forge.LoadForgeConfig(filepath.Join(dstCfg, "forge.json")); lerr == nil {
+		if verr := migratedCfg.Validate(); verr != nil {
+			fmt.Fprintf(stderr, "warning: 迁移后的 forge.json 包含不合法或含敏感查询/凭据的端点地址 (%v)；请运行 `hexmoss forge config --base-url default --image-base-url default` 重置并通过环境变量或 macOS Keychain 保存密钥。\n", verr)
+		}
+	}
+
 	if len(rep.Copied) == 0 && len(rep.ArchivedTrades) == 0 && len(upRep.ResignedOwned) == 0 && len(upRep.ThirdPartyLegacy) == 0 {
 		fmt.Fprintf(stdout, "未发现需要迁移的新文件（如已有 Hexmoss 文件则保持原样未覆盖）。\n")
 		if len(rep.Skipped) > 0 {

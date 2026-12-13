@@ -46,8 +46,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-  echo "ERROR: invalid version tag format: $VERSION (expected SemVer vX.Y.Z or vX.Y.Z-prerelease)" >&2
+if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.((0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
+  echo "ERROR: invalid version tag format: $VERSION (expected strict SemVer 2.0.0 vX.Y.Z without leading zeros)" >&2
   exit 2
 fi
 

@@ -35,8 +35,8 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           set -euo pipefail
-          if [[ ! "$INPUT_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "ERROR: invalid version format: $INPUT_VERSION (expected SemVer vX.Y.Z or vX.Y.Z-prerelease)" >&2
+          if [[ ! "$INPUT_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.((0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
+            echo "ERROR: invalid version format: $INPUT_VERSION (expected strict SemVer 2.0.0 vX.Y.Z without leading zeros)" >&2
             exit 1
           fi
           echo "tag=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
@@ -143,8 +143,8 @@ jobs:
             echo "ERROR: formal release job only runs on pushed version tags (got ${FULL_REF})" >&2
             exit 1
           fi
-          if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "ERROR: invalid version tag format: ${REF_NAME} (expected SemVer vX.Y.Z or vX.Y.Z-prerelease)" >&2
+          if [[ ! "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.((0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
+            echo "ERROR: invalid version tag format: ${REF_NAME} (expected strict SemVer 2.0.0 vX.Y.Z without leading zeros)" >&2
             exit 1
           fi
           for req in P12_B64 P12_PASS DEV_ID NOTARY_P8_B64 NOTARY_KEY_ID NOTARY_ISSUER TAP_TOKEN; do
@@ -263,6 +263,79 @@ jobs:
           echo "cli_sha=${CLI_SHA}" >> "$GITHUB_OUTPUT"
           echo "dmg_sha=${DMG_SHA}" >> "$GITHUB_OUTPUT"
 
+      - name: Preflight Homebrew Tap monotonicity & field uniqueness (before publishing Release)
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          CLEAN_VER: ${{ steps.ver.outputs.clean }}
+          CLI_SHA: ${{ steps.sums.outputs.cli_sha }}
+          DMG_SHA: ${{ steps.sums.outputs.dmg_sha }}
+        run: |
+          set -euo pipefail
+          TAP_PREFLIGHT_DIR="$RUNNER_TEMP/homebrew-hexmoss-preflight"
+          rm -rf "$TAP_PREFLIGHT_DIR"
+          TAP_AUTH_B64="$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${TAP_AUTH_B64}" \
+            clone --depth 1 --branch main --single-branch "https://github.com/1vk3y/homebrew-hexmoss.git" "$TAP_PREFLIGHT_DIR"
+          python3 - "$TAP_PREFLIGHT_DIR" "dist/homebrew" "$CLEAN_VER" "$CLI_SHA" "$DMG_SHA" <<'PY'
+          import os, re, sys
+
+          tap_dir, rendered_dir, target_ver, target_cli_sha, target_dmg_sha = sys.argv[1:6]
+          SEMVER_RE = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?$')
+
+          def parse_semver(v):
+              m = SEMVER_RE.match(v.strip())
+              if not m:
+                  raise ValueError(f"invalid strict SemVer 2.0.0: {v!r}")
+              core = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+              pre = m.group(4)
+              if pre is None:
+                  return (core, 1, ())
+              parts = []
+              for tok in pre.split('.'):
+                  parts.append((0, int(tok), "") if tok.isdigit() else (1, 0, tok))
+              return (core, 0, tuple(parts))
+
+          def extract_unique(text, field, label):
+              all_decl = re.findall(rf'^\s*{field}\b.*$', text, re.M)
+              quoted = re.findall(rf'^\s*{field}\s+"([^"]+)"\s*$', text, re.M)
+              if len(all_decl) != 1 or len(quoted) != 1:
+                  sys.exit(f"ERROR: fail-closed: {label} must contain exactly 1 unambiguous {field} declaration (found {len(all_decl)} lines, {len(quoted)} valid)")
+              return quoted[0].strip()
+
+          def verify_pair(rel_path, target_sha):
+              # Also verify our newly rendered output has unique exact fields!
+              rfull = os.path.join(rendered_dir, rel_path)
+              rtext = open(rfull, "r", encoding="utf-8").read()
+              rver = extract_unique(rtext, "version", f"rendered {rel_path}")
+              rsha = extract_unique(rtext, "sha256", f"rendered {rel_path}")
+              if rver != target_ver or rsha != target_sha:
+                  sys.exit(f"ERROR: rendered {rel_path} mismatch ({rver}/{rsha} != {target_ver}/{target_sha})")
+
+              full = os.path.join(tap_dir, rel_path)
+              if not os.path.exists(full):
+                  return
+              text = open(full, "r", encoding="utf-8").read()
+              cur_ver = extract_unique(text, "version", f"tap {rel_path}")
+              cur_sha = extract_unique(text, "sha256", f"tap {rel_path}")
+              if cur_ver == "__VERSION__" and cur_sha == "__SHA256__":
+                  return
+              if cur_ver == "__VERSION__" or cur_sha == "__SHA256__":
+                  sys.exit(f"ERROR: fail-closed: {rel_path} has partial placeholder state")
+              if not re.match(r'^[0-9a-f]{64}$', cur_sha):
+                  sys.exit(f"ERROR: fail-closed: existing {rel_path} has malformed sha256 {cur_sha!r}")
+              t_key = parse_semver(target_ver)
+              c_key = parse_semver(cur_ver)
+              if t_key < c_key:
+                  sys.exit(f"ERROR: preflight refusing to downgrade {rel_path} from {cur_ver} to {target_ver}")
+              if t_key == c_key and cur_sha != target_sha:
+                  sys.exit(f"ERROR: preflight refusing to mutate sha256 for already-published {rel_path} {cur_ver}")
+              print(f"Preflight OK for {rel_path}: {cur_ver} -> {target_ver}")
+
+          verify_pair("Formula/hexmoss.rb", target_cli_sha)
+          verify_pair("Casks/hexmoss-app.rb", target_dmg_sha)
+          PY
+          rm -rf "$TAP_PREFLIGHT_DIR"
+
       - name: Publish GitHub Release (first publish for tag only)
         if: steps.ver.outputs.reuse_existing != 'true'
         env:
@@ -320,10 +393,12 @@ jobs:
 
           tap_dir, target_ver, target_cli_sha, target_dmg_sha = sys.argv[1:5]
 
+          SEMVER_RE = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?$')
+
           def parse_semver(v):
-              m = re.match(r'^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$', v.strip())
+              m = SEMVER_RE.match(v.strip())
               if not m:
-                  raise ValueError(f"invalid semver: {v!r}")
+                  raise ValueError(f"invalid strict SemVer 2.0.0: {v!r}")
               core = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
               pre = m.group(4)
               if pre is None:
@@ -336,17 +411,20 @@ jobs:
                       parts.append((1, 0, tok))
               return (core, 0, tuple(parts))
 
+          def extract_unique(text, field, label):
+              all_decl = re.findall(rf'^\s*{field}\b.*$', text, re.M)
+              quoted = re.findall(rf'^\s*{field}\s+"([^"]+)"\s*$', text, re.M)
+              if len(all_decl) != 1 or len(quoted) != 1:
+                  sys.exit(f"ERROR: fail-closed: {label} must contain exactly 1 unambiguous {field} declaration (found {len(all_decl)} lines, {len(quoted)} valid)")
+              return quoted[0].strip()
+
           def check_file(rel_path, target_sha):
               full = os.path.join(tap_dir, rel_path)
               if not os.path.exists(full):
                   return
               text = open(full, "r", encoding="utf-8").read()
-              vm = re.search(r'^\s*version\s+"([^"]+)"', text, re.M)
-              sm = re.search(r'^\s*sha256\s+"([^"]+)"', text, re.M)
-              if not vm or not sm:
-                  sys.exit(f"ERROR: fail-closed: existing {rel_path} is missing parseable version or sha256 field")
-              cur_ver = vm.group(1).strip()
-              cur_sha = sm.group(1).strip()
+              cur_ver = extract_unique(text, "version", f"tap {rel_path}")
+              cur_sha = extract_unique(text, "sha256", f"tap {rel_path}")
               if cur_ver == "__VERSION__" and cur_sha == "__SHA256__":
                   print(f"Tap bootstrap placeholder detected in {rel_path}; allowing initial publish {target_ver}")
                   return

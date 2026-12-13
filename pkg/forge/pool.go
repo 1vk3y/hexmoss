@@ -67,10 +67,21 @@ func SaveThemePack(targetPath string, t *sprite.Theme) error {
 	if len(data) > sprite.MaxThemeFileBytes {
 		return fmt.Errorf("serialized pack is %d bytes (exceeds sandbox limit %d)", len(data), sprite.MaxThemeFileBytes)
 	}
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(targetPath), ".pack-*.tmp")
+	// Coordinate with UpgradeMigratedLegacyPacks and concurrent pack writers via
+	// the shared kernel flock (.packs.lock) inside dir.
+	if root, rerr := os.OpenRoot(dir); rerr == nil {
+		defer root.Close()
+		unlock, lerr := acquirePackUpgradeLock(root)
+		if lerr != nil {
+			return lerr
+		}
+		defer unlock()
+	}
+	tmp, err := os.CreateTemp(dir, ".pack-*.tmp")
 	if err != nil {
 		return err
 	}

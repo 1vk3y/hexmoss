@@ -200,24 +200,15 @@ func cleanupLegacyServicesForce(b keychainBackend, services []string, account st
 	return nil
 }
 
-// cleanupMatchingEntries deletes ONLY entries whose secret matches verifiedSecret
-// (in constant time). Any entry with a distinct secret is preserved untouched and
-// reported via *KeychainConflictError; any delete error on a matching entry is
-// reported via *KeychainPartialCleanupError.
+// cleanupMatchingEntries verifies ALL entries match verifiedSecret BEFORE
+// deleting any entry. If ANY entry holds a distinct secret, ZERO entries are
+// deleted and *KeychainConflictError is returned; if deleting any matching
+// entry fails, *KeychainPartialCleanupError is returned.
 func cleanupMatchingEntries(b keychainBackend, targetAccount, verifiedSecret string, entries []keychainEntry) error {
 	var conflicting []string
-	var failed []string
-	var firstErr error
 	for _, e := range entries {
 		if subtle.ConstantTimeCompare([]byte(e.secret), []byte(verifiedSecret)) != 1 {
-			conflicting = append(conflicting, e.service)
-			continue
-		}
-		if err := b.delete(e.service, e.account); err != nil && !errors.Is(err, errKeychainItemNotFound) {
-			failed = append(failed, e.service)
-			if firstErr == nil {
-				firstErr = err
-			}
+			conflicting = append(conflicting, e.service+"/"+e.account)
 		}
 	}
 	if len(conflicting) > 0 {
@@ -225,6 +216,16 @@ func cleanupMatchingEntries(b keychainBackend, targetAccount, verifiedSecret str
 			Account:  targetAccount,
 			Services: conflicting,
 			Reason:   "legacy keychain entries contain a different secret from the active target entry",
+		}
+	}
+	var failed []string
+	var firstErr error
+	for _, e := range entries {
+		if err := b.delete(e.service, e.account); err != nil && !errors.Is(err, errKeychainItemNotFound) {
+			failed = append(failed, e.service)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	if len(failed) > 0 {
@@ -367,13 +368,16 @@ func migrateSameAccountLegacy(b keychainBackend, acct string) error {
 // account (e.g. old hostname-based custom gateway key or same-account legacy
 // service cleanup) to newAccount under ActiveKeychainServiceName().
 //
-// Safety guarantees:
-//   - If multiple legacy services hold DISTINCT secrets, NEVER picks one and
-//     deletes the other: preserves all entries untouched and returns *KeychainConflictError.
-//   - NEVER deletes a legacy source whose secret differs from the verified target entry.
-//   - If oldAccount is absent on a custom gateway retry (e.g. after --save-keychain
-//     partial cleanup on newAccount), automatically retries safe legacy-service
-//     cleanup for newAccount itself!
+// Atomic-on-conflict guarantees:
+//   - PHASE 1 (read-only): collects ALL relevant entries across active(newAcct),
+//     oldAcct (active + legacy services), and newAcct (legacy services). Any
+//     non-NotFound read error is returned immediately (never masked as NotFound).
+//   - If ANY two collected entries across all accounts/services hold distinct
+//     secrets, returns *KeychainConflictError IMMEDIATELY with ZERO writes and
+//     ZERO deletes (preserving the entire Keychain snapshot untouched!).
+//   - PHASE 2: writes & verifies active(newAcct) only if absent.
+//   - PHASE 3: deletes legacy entries only after all sources are confirmed
+//     identical to the verified active target.
 func MigrateKeychainSecret(oldAccount, newAccount string) error {
 	b := getKeychainBackend()
 	if b == nil {
@@ -387,62 +391,82 @@ func MigrateKeychainSecret(oldAccount, newAccount string) error {
 	if err != nil {
 		return err
 	}
-	svc := b.activeService()
-
 	if oldAcct == newAcct {
 		return migrateSameAccountLegacy(b, newAcct)
 	}
 
-	allServices := append([]string{svc}, collectLegacyServices(b)...)
+	svc := b.activeService()
+	legacyServices := collectLegacyServices(b)
+	allServices := append([]string{svc}, legacyServices...)
+
+	// PHASE 1: Read-only pre-flight across ALL related accounts & services.
+	existingActive, gerr := b.get(svc, newAcct)
+	if gerr != nil && !errors.Is(gerr, errKeychainItemNotFound) {
+		return gerr
+	}
+	hasActive := (gerr == nil)
+
 	oldEntries, oerr := collectEntries(b, allServices, oldAcct)
 	if oerr != nil {
 		return oerr
 	}
-	if len(oldEntries) == 0 {
-		// No pre-RFC-6454 hostname entry exists; if newAcct itself exists in active
-		// or legacy services (e.g. retrying --migrate-keychain after --save-keychain
-		// partial cleanup on a custom gateway), perform safe cleanup on newAcct!
-		if _, gerr := b.get(svc, newAcct); gerr == nil {
-			return migrateSameAccountLegacy(b, newAcct)
-		}
-		if legNew, lerr := collectEntries(b, collectLegacyServices(b), newAcct); lerr == nil && len(legNew) > 0 {
-			return migrateSameAccountLegacy(b, newAcct)
-		}
+	newLegacyEntries, nlerr := collectEntries(b, legacyServices, newAcct)
+	if nlerr != nil {
+		return nlerr
+	}
+
+	allLegacy := make([]keychainEntry, 0, len(oldEntries)+len(newLegacyEntries))
+	allLegacy = append(allLegacy, oldEntries...)
+	allLegacy = append(allLegacy, newLegacyEntries...)
+
+	if !hasActive && len(allLegacy) == 0 {
 		return fmt.Errorf("legacy keychain entry %q not found: %w", oldAcct, errKeychainItemNotFound)
 	}
 
-	if !allEntriesSameSecret(oldEntries) {
+	allCheck := make([]keychainEntry, 0, len(allLegacy)+1)
+	if hasActive {
+		allCheck = append(allCheck, keychainEntry{service: svc, account: newAcct, secret: existingActive})
+	}
+	allCheck = append(allCheck, allLegacy...)
+
+	if !allEntriesSameSecret(allCheck) {
+		descs := make([]string, 0, len(allCheck))
+		for _, e := range allCheck {
+			descs = append(descs, e.service+"/"+e.account)
+		}
 		return &KeychainConflictError{
-			Account:  oldAcct,
-			Services: serviceNamesOf(oldEntries),
-			Reason:   "multiple legacy keychain services contain distinct secrets",
+			Account:  newAcct,
+			Services: descs,
+			Reason:   fmt.Sprintf("conflicting secrets detected across related accounts (%q and %q)", oldAcct, newAcct),
 		}
 	}
 
-	secret := oldEntries[0].secret
-	dup, merr := addExclusiveAndVerifyKeychain(b, newAcct, secret)
-	if merr != nil {
-		return fmt.Errorf("migrate %q -> %q failed (old entries preserved): %w", oldAcct, newAcct, merr)
+	if len(allLegacy) == 0 {
+		return nil
 	}
-	if dup {
-		existing, eerr := b.get(svc, newAcct)
-		if eerr != nil {
-			return fmt.Errorf("target keychain entry %q already exists but unreadable: %w", newAcct, eerr)
+
+	// PHASE 2: Write & verify active target (only when not already present).
+	secret := allLegacy[0].secret
+	if !hasActive {
+		dup, merr := addExclusiveAndVerifyKeychain(b, newAcct, secret)
+		if merr != nil {
+			return fmt.Errorf("migrate %q -> %q failed (old entries preserved): %w", oldAcct, newAcct, merr)
 		}
-		if subtle.ConstantTimeCompare([]byte(existing), []byte(secret)) != 1 {
-			return &KeychainConflictError{
-				Account:  newAcct,
-				Services: append([]string{svc}, serviceNamesOf(oldEntries)...),
-				Reason:   fmt.Sprintf("target keychain entry %q already exists with a different secret from %q", newAcct, oldAcct),
+		if dup {
+			newer, nerr := b.get(svc, newAcct)
+			if nerr != nil {
+				return fmt.Errorf("target keychain entry %q exists concurrently but unreadable: %w", newAcct, nerr)
+			}
+			if subtle.ConstantTimeCompare([]byte(newer), []byte(secret)) != 1 {
+				return &KeychainConflictError{
+					Account:  newAcct,
+					Services: append([]string{svc + "/" + newAcct}, serviceNamesOf(allLegacy)...),
+					Reason:   "concurrent target keychain entry holds a different secret",
+				}
 			}
 		}
 	}
 
-	// Clean up ONLY matching oldEntries AND any matching legacy-service entries for newAcct.
-	newLegacyEntries, nlerr := collectEntries(b, collectLegacyServices(b), newAcct)
-	if nlerr != nil {
-		return nlerr
-	}
-	combined := append(oldEntries, newLegacyEntries...)
-	return cleanupMatchingEntries(b, newAcct, secret, combined)
+	// PHASE 3: Delete verified-identical legacy entries.
+	return cleanupMatchingEntries(b, newAcct, secret, allLegacy)
 }

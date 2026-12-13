@@ -435,6 +435,7 @@ type memKeychainBackend struct {
 	items      map[string]map[string]string // service -> account -> secret
 	reads      []string
 	writes     []string
+	failGet    map[string]error // service+"/"+account -> injected read error
 	failDelete map[string]error // service -> injected delete error
 	failVerify bool
 }
@@ -442,6 +443,7 @@ type memKeychainBackend struct {
 func newMemKeychainBackend() *memKeychainBackend {
 	return &memKeychainBackend{
 		items:      make(map[string]map[string]string),
+		failGet:    make(map[string]error),
 		failDelete: make(map[string]error),
 	}
 }
@@ -462,6 +464,9 @@ func (m *memKeychainBackend) get(service, account string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reads = append(m.reads, service+"/"+account)
+	if err := m.failGet[service+"/"+account]; err != nil {
+		return "", err
+	}
 	if m.items[service] == nil {
 		return "", errKeychainItemNotFound
 	}
@@ -965,4 +970,161 @@ func TestUpgradeMigratedLegacyPacksResignsOwnedAndPreservesThirdParty(t *testing
 	if _, err := UpgradeMigratedLegacyPacks(filepath.Join(symParent, "packs"), ownerKeyPath); err == nil {
 		t.Fatalf("UpgradeMigratedLegacyPacks MUST reject symlinked ancestor directory")
 	}
+}
+
+func TestF01F02F03F05F07Regressions(t *testing.T) {
+	// F-01: Legacy config with malformed cross-provider endpoint MUST fail BEFORE touching Keychain!
+	t.Run("F01_malformed_cross_provider_blocks_keychain", func(t *testing.T) {
+		mem := withMemKeychain(t)
+		mem.setRaw(KeychainNativeServiceName, "openai", "official-openai")
+		mem.setRaw(KeychainNativeServiceName, "image:gemini", "official-gemini")
+
+		badCross := ForgeConfig{
+			Version:              1,
+			Provider:             ProviderOpenAI,
+			BaseURL:              "https://api.anthropic.com/v1?api_key=LEAKME",
+			BaseURLProvider:      ProviderAnthropic,
+			ImageProvider:        ProviderGemini,
+			ImageBaseURL:         "///bad-img",
+			ImageBaseURLProvider: ProviderOpenAI,
+			UseKeychain:          true,
+		}
+		badCross.Normalize()
+		if err := badCross.Validate(); err == nil {
+			t.Fatalf("expected Validate() to reject malformed cross-provider URLs")
+		} else if strings.Contains(err.Error(), "LEAKME") {
+			t.Fatalf("Validate() leaked query secret: %v", err)
+		}
+		if _, err := badCross.KeychainAccountForText(); err == nil {
+			t.Fatalf("KeychainAccountForText must reject malformed cross-provider BaseURL")
+		}
+		if _, err := badCross.KeychainAccountForImage(); err == nil {
+			t.Fatalf("KeychainAccountForImage must reject malformed cross-provider ImageBaseURL")
+		}
+		if _, _, err := badCross.ResolveAPIKey(); err == nil {
+			t.Fatalf("ResolveAPIKey must reject malformed cross-provider BaseURL")
+		}
+		if _, _, err := badCross.ResolveImageAPIKey(); err == nil {
+			t.Fatalf("ResolveImageAPIKey must reject malformed cross-provider ImageBaseURL")
+		}
+		if len(mem.reads) != 0 || len(mem.writes) != 0 {
+			t.Fatalf("malformed cross-provider config touched Keychain! reads=%v writes=%v", mem.reads, mem.writes)
+		}
+	})
+
+	// F-02: SetBaseURL / SetImageBaseURL reject explicit blank strings (only explicit reset tokens clear).
+	t.Run("F02_explicit_blank_rejected_only_reset_clears", func(t *testing.T) {
+		cfg := DefaultForgeConfig()
+		cfg.SetProvider(ProviderOpenAI)
+		if err := cfg.SetBaseURL("https://gw.example.com/v1"); err != nil {
+			t.Fatal(err)
+		}
+		for _, blank := range []string{"", "   ", "\t"} {
+			if err := cfg.SetBaseURL(blank); err == nil {
+				t.Fatalf("SetBaseURL(%q) must return error", blank)
+			}
+			if cfg.BaseURL != "https://gw.example.com/v1" {
+				t.Fatalf("SetBaseURL(%q) mutated existing BaseURL to %q", blank, cfg.BaseURL)
+			}
+			if err := cfg.SetImageBaseURL(blank); err == nil {
+				t.Fatalf("SetImageBaseURL(%q) must return error", blank)
+			}
+		}
+		if err := cfg.SetBaseURL("default"); err != nil || cfg.BaseURL != "" {
+			t.Fatalf("explicit reset token 'default' should clear BaseURL: err=%v url=%q", err, cfg.BaseURL)
+		}
+	})
+
+	// F-03: Mixed cross-account conflict (oldAcct = A, legacy newAcct = B, active newAcct = empty)
+	// MUST return *KeychainConflictError with ZERO writes to active AND ZERO deletes of A or B!
+	t.Run("F03_cross_account_mixed_conflict_atomic_no_mutation", func(t *testing.T) {
+		mem := withMemKeychain(t)
+		oldAcct := "openai@mixed-gw.example.com"
+		newAcct := "openai@" + EndpointOriginKey("https://mixed-gw.example.com/v1")
+		mem.setRaw("dev.nyxo.forge.apikey", oldAcct, "secret-A")
+		mem.setRaw("dev.nyxo.forge.apikey.v2", newAcct, "secret-B")
+
+		err := MigrateKeychainSecret(oldAcct, newAcct)
+		var conflictErr *KeychainConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("expected *KeychainConflictError on mixed oldAcct/newAcct conflict, got %v", err)
+		}
+		if len(mem.writes) != 0 {
+			t.Fatalf("conflict must not write to Keychain! writes=%v", mem.writes)
+		}
+		if _, exists := mem.items[KeychainNativeServiceName][newAcct]; exists {
+			t.Fatalf("active newAcct must remain empty on conflict")
+		}
+		if mem.items["dev.nyxo.forge.apikey"][oldAcct] != "secret-A" {
+			t.Fatalf("oldAcct secret-A was mutated or deleted!")
+		}
+		if mem.items["dev.nyxo.forge.apikey.v2"][newAcct] != "secret-B" {
+			t.Fatalf("legacy newAcct secret-B was mutated or deleted!")
+		}
+	})
+
+	// F-07: Non-NotFound read errors during MigrateKeychainSecret MUST propagate verbatim (never masked as NotFound).
+	t.Run("F07_preserve_non_notfound_read_errors", func(t *testing.T) {
+		mem := withMemKeychain(t)
+		oldAcct := "openai@err-gw.example.com"
+		newAcct := "openai@" + EndpointOriginKey("https://err-gw.example.com/v1")
+		injected := errors.New("keychain locked: errSecInteractionNotAllowed")
+		mem.failGet[KeychainNativeServiceName+"/"+newAcct] = injected
+
+		err := MigrateKeychainSecret(oldAcct, newAcct)
+		if !errors.Is(err, injected) {
+			t.Fatalf("expected injected read error %v to be preserved, got %v", injected, err)
+		}
+	})
+
+	// F-05: Kernel flock on .packs.lock MUST remain exclusively held even if lockfile mtime is >30s old!
+	t.Run("F05_kernel_flock_prevents_stale_takeover", func(t *testing.T) {
+		packsDir := filepath.Join(t.TempDir(), "packs")
+		if err := os.MkdirAll(packsDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		root, err := openVerifiedDirFromRoot(packsDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+
+		unlock1, err := acquirePackUpgradeLock(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Backdate .packs.lock mtime by 2 hours — old time-based lock would be stolen!
+		oldTime := time.Now().Add(-2 * time.Hour)
+		_ = os.Chtimes(filepath.Join(packsDir, ".packs.lock"), oldTime, oldTime)
+
+		acquiredCh := make(chan struct{})
+		go func() {
+			root2, rerr := openVerifiedDirFromRoot(packsDir)
+			if rerr != nil {
+				return
+			}
+			defer root2.Close()
+			unlock2, lerr := acquirePackUpgradeLock(root2)
+			if lerr != nil {
+				return
+			}
+			close(acquiredCh)
+			unlock2()
+		}()
+
+		select {
+		case <-acquiredCh:
+			unlock1()
+			t.Fatalf("second holder stole flock while first holder was still alive!")
+		case <-time.After(150 * time.Millisecond):
+			// Still blocked as required!
+		}
+		unlock1()
+		select {
+		case <-acquiredCh:
+			// Acquired cleanly once released!
+		case <-time.After(2 * time.Second):
+			t.Fatalf("second holder failed to acquire flock after first holder released")
+		}
+	})
 }

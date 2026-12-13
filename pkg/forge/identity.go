@@ -477,28 +477,30 @@ type LegacyPackUpgradeReport struct {
 	ThirdPartyLegacy []string
 }
 
+// acquirePackUpgradeLock acquires a kernel-managed advisory exclusive lock
+// (flock LOCK_EX) on the persistent `.packs.lock` inode inside root. Unlike
+// time-based stale lockfile deletion, the lock NEVER expires while held by a
+// live process, is never unlinked (eliminating unlink-new-lock races), and is
+// automatically released by the kernel if the holder exits or crashes.
 func acquirePackUpgradeLock(root *os.Root) (func(), error) {
-	const lockName = ".upgrade-packs.lock"
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		f, err := root.OpenFile(lockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollowFlag, 0600)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "pid=%d ts=%d\n", os.Getpid(), time.Now().Unix())
-			_ = f.Close()
-			return func() { _ = root.Remove(lockName) }, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("acquire pack upgrade lock: %w", err)
-		}
-		if st, lerr := root.Lstat(lockName); lerr == nil && st.Mode().IsRegular() && time.Since(st.ModTime()) > 30*time.Second {
-			_ = root.Remove(lockName)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timeout acquiring pack upgrade lock in %s", root.Name())
-		}
-		time.Sleep(15 * time.Millisecond)
+	const lockName = ".packs.lock"
+	f, err := root.OpenFile(lockName, os.O_CREATE|os.O_RDWR|noFollowFlag, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open pack dir lock: %w", err)
 	}
+	info, serr := f.Stat()
+	if serr != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("pack dir lock is not a regular file")
+	}
+	if err := lockFileExclusive(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("acquire flock on %s/%s: %w", root.Name(), lockName, err)
+	}
+	return func() {
+		unlockFile(f)
+		_ = f.Close()
+	}, nil
 }
 
 // UpgradeMigratedLegacyPacks inspects regular `.json` packs inside packsDir

@@ -119,6 +119,11 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	seenFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		seenFlags[f.Name] = true
+	})
+
 	cfg, err := forge.LoadForgeConfig(cfgPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error loading forge config: %v\n", err)
@@ -126,49 +131,57 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	mutated := false
-	if strings.TrimSpace(provider) != "" {
+	if seenFlags["provider"] {
+		if strings.TrimSpace(provider) == "" {
+			fmt.Fprintf(stderr, "error: --provider must not be empty\n")
+			return 2
+		}
 		cfg.SetProvider(provider)
 		mutated = true
 	}
-	if strings.TrimSpace(model) != "" {
+	if seenFlags["model"] {
 		cfg.Model = model
 		mutated = true
 	}
-	if strings.TrimSpace(baseURL) != "" {
+	if seenFlags["base-url"] {
 		if err := cfg.SetBaseURL(baseURL); err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 2
 		}
 		mutated = true
 	}
-	if strings.TrimSpace(apiKeyEnv) != "" {
+	if seenFlags["api-key-env"] {
 		cfg.SetAPIKeyEnv(apiKeyEnv)
 		mutated = true
 	}
-	if strings.TrimSpace(defaultMode) != "" {
+	if seenFlags["mode"] {
 		cfg.DefaultMode = defaultMode
 		mutated = true
 	}
-	if strings.TrimSpace(imageProvider) != "" {
+	if seenFlags["image-provider"] {
+		if strings.TrimSpace(imageProvider) == "" {
+			fmt.Fprintf(stderr, "error: --image-provider must not be empty\n")
+			return 2
+		}
 		cfg.SetImageProvider(imageProvider)
 		mutated = true
 	}
-	if strings.TrimSpace(imageModel) != "" {
+	if seenFlags["image-model"] {
 		cfg.ImageModel = imageModel
 		mutated = true
 	}
-	if strings.TrimSpace(imageBaseURL) != "" {
+	if seenFlags["image-base-url"] {
 		if err := cfg.SetImageBaseURL(imageBaseURL); err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 2
 		}
 		mutated = true
 	}
-	if strings.TrimSpace(imageAPIKeyEnv) != "" {
+	if seenFlags["image-api-key-env"] {
 		cfg.SetImageAPIKeyEnv(imageAPIKeyEnv)
 		mutated = true
 	}
-	if strings.TrimSpace(proxyURL) != "" {
+	if seenFlags["proxy"] {
 		if strings.EqualFold(strings.TrimSpace(proxyURL), "none") || strings.EqualFold(strings.TrimSpace(proxyURL), "auto") {
 			cfg.ProxyURL = ""
 		} else {
@@ -176,27 +189,38 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		mutated = true
 	}
-	if strings.TrimSpace(handle) != "" {
+	if seenFlags["handle"] {
 		cfg.CreatorHandle = handle
 		mutated = true
 	}
-	if strings.TrimSpace(tag) != "" {
+	if seenFlags["tag"] {
 		cfg.CreatorTag = tag
 		mutated = true
 	}
-	if strings.TrimSpace(defaultSize) != "" {
+	if seenFlags["size"] {
 		cfg.DefaultSize = defaultSize
 		mutated = true
 	}
 
 	cfg.Normalize()
 
+	// Validate raw config endpoints BEFORE any Keychain read/write/migration or
+	// config persistence so a malformed legacy endpoint can never cause a partial
+	// Keychain overwrite before SaveForgeConfigAtomic rejects the config!
+	if migrateKeychain || saveKeychain || mutated {
+		if err := cfg.Validate(); err != nil {
+			fmt.Fprintf(stderr, "error: %v (pass --base-url default / --image-base-url default to reset invalid endpoints)\n", err)
+			return 2
+		}
+	}
+
+	wantImageKeychain := seenFlags["image-provider"] || seenFlags["image-base-url"]
 	var partialCleanupErr *forge.KeychainPartialCleanupError
 
 	if migrateKeychain {
 		var oldAcct, newAcct string
 		var aerr error
-		if strings.TrimSpace(imageProvider) != "" || strings.TrimSpace(imageBaseURL) != "" {
+		if wantImageKeychain {
 			newAcct, aerr = cfg.KeychainAccountForImage()
 			if aerr != nil {
 				fmt.Fprintf(stderr, "error: %v\n", aerr)
@@ -245,7 +269,7 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 	if saveKeychain {
 		var kcTarget string
 		var aerr error
-		if strings.TrimSpace(imageProvider) != "" || strings.TrimSpace(imageBaseURL) != "" {
+		if wantImageKeychain {
 			kcTarget, aerr = cfg.KeychainAccountForImage()
 		} else {
 			kcTarget, aerr = cfg.KeychainAccountForText()
@@ -322,14 +346,14 @@ func runForgeConfigCmd(args []string, stdout, stderr io.Writer) int {
 			"config_path":         cfgPath,
 			"provider":            cfg.Provider,
 			"model":               cfg.EffectiveModel(),
-			"base_url":            cfg.EffectiveBaseURL(),
+			"base_url":            forge.RedactEndpointURL(cfg.EffectiveBaseURL()),
 			"api_key_env":         cfg.EffectiveAPIKeyEnv(),
 			"api_key_ready":       kerr == nil,
 			"api_key_source":      keySrc,
 			"default_mode":        cfg.DefaultMode,
 			"image_provider":      cfg.EffectiveImageProvider(),
 			"image_model":         cfg.EffectiveImageModel(),
-			"image_base_url":      cfg.EffectiveImageBaseURL(),
+			"image_base_url":      forge.RedactEndpointURL(cfg.EffectiveImageBaseURL()),
 			"image_api_key_env":   cfg.EffectiveImageAPIKeyEnv(),
 			"image_api_key_ready": ikerr == nil,
 			"image_key_source":    imgKeySrc,
@@ -465,6 +489,10 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	seenCreateFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		seenCreateFlags[f.Name] = true
+	})
 
 	cfg, err := forge.LoadForgeConfig(cfgPath)
 	if err != nil {
@@ -538,13 +566,17 @@ func runForgeCreateCmd(args []string, stdout, stderr io.Writer) int {
 			printForgeUsage(stderr)
 			return 2
 		}
-		if strings.TrimSpace(imageProvider) != "" {
+		if seenCreateFlags["image-provider"] {
+			if strings.TrimSpace(imageProvider) == "" {
+				fmt.Fprintf(stderr, "error: --image-provider must not be empty\n")
+				return 2
+			}
 			cfg.SetImageProvider(imageProvider)
 		}
-		if strings.TrimSpace(imageModel) != "" {
+		if seenCreateFlags["image-model"] {
 			cfg.ImageModel = imageModel
 		}
-		if strings.TrimSpace(imageBaseURL) != "" {
+		if seenCreateFlags["image-base-url"] {
 			if err := cfg.SetImageBaseURL(imageBaseURL); err != nil {
 				fmt.Fprintf(stderr, "error: %v\n", err)
 				return 2

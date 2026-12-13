@@ -596,6 +596,10 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 	}{
 		{"--base-url", "///", ""},
 		{"--image-base-url", "///", ""},
+		{"--base-url", "", ""},
+		{"--base-url", "   ", ""},
+		{"--image-base-url", "", ""},
+		{"--image-base-url", "   ", ""},
 		{"--base-url", "https://user:TOP_SECRET_PASS@gw.example.com/v1", "TOP_SECRET_PASS"},
 		{"--base-url", "https://gw.example.com/v1?api_key=QUERY_KEY_SECRET", "QUERY_KEY_SECRET"},
 		{"--image-base-url", "https://gw.example.com/v1beta?key=IMG_QUERY_SECRET", "IMG_QUERY_SECRET"},
@@ -609,5 +613,43 @@ func TestForgeConfigProviderSwitchAndStartPreservesCorruptProfile(t *testing.T) 
 		if tc.secret != "" && (strings.Contains(errBuf.String(), tc.secret) || strings.Contains(out.String(), tc.secret)) {
 			t.Fatalf("secret %q leaked into CLI output for %s: stdout=%q stderr=%q", tc.secret, tc.flag, out.String(), errBuf.String())
 		}
+	}
+
+	// F-02 explicit `=` blank flag syntax (`--image-base-url=`) MUST also exit 2!
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", cfgPath, "--key", keyPath, "--image-base-url="}, nil, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 for --image-base-url=, got code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// F-04: Legacy forge.json with embedded password/query/fragment MUST be redacted in `--json` output,
+	// and F-01: `--save-keychain` MUST reject the bad legacy config with exit 2 BEFORE prompting/touching Keychain!
+	legacyDirtyCfg := filepath.Join(tmp, "legacy-dirty-forge.json")
+	dirtyJSON := `{
+  "version": 1,
+  "provider": "openai",
+  "base_url": "https://user:PASS123@gw.example.com/v1?api_key=QKEY456#FRAG789",
+  "base_url_provider": "openai",
+  "image_provider": "gemini",
+  "image_base_url": "https://imguser:IMGPASS@img.example.com/v1beta?key=IMGKEY#IMGFRAG",
+  "image_base_url_provider": "gemini"
+}`
+	if err := os.WriteFile(legacyDirtyCfg, []byte(dirtyJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", legacyDirtyCfg, "--key", keyPath, "--json"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("forge config --json on dirty legacy config failed: code=%d stderr=%q", code, errBuf.String())
+	}
+	for _, leak := range []string{"PASS123", "QKEY456", "FRAG789", "IMGPASS", "IMGKEY", "IMGFRAG"} {
+		if strings.Contains(out.String(), leak) || strings.Contains(errBuf.String(), leak) {
+			t.Fatalf("secret %q leaked in forge config --json output:\n%s", leak, out.String())
+		}
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"forge", "config", "--config", legacyDirtyCfg, "--key", keyPath, "--save-keychain"}, strings.NewReader("ignored\n"), &out, &errBuf); code != 2 {
+		t.Fatalf("expected --save-keychain on dirty legacy config to exit 2 before touching Keychain, got code=%d stderr=%q", code, errBuf.String())
 	}
 }

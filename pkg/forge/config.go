@@ -222,6 +222,49 @@ func (c *ForgeConfig) Normalize() {
 	}
 }
 
+// ValidateRawTextEndpoint validates any configured non-empty BaseURL BEFORE
+// provider matching or credential resolution so a malformed or cross-provider
+// invalid endpoint in forge.json can never fall back to official accounts.
+func (c ForgeConfig) ValidateRawTextEndpoint() error {
+	if strings.TrimSpace(c.BaseURL) != "" {
+		if _, _, err := ValidateEndpointURL(c.BaseURL); err != nil {
+			return fmt.Errorf("invalid base_url %q: %w", RedactEndpointURL(c.BaseURL), err)
+		}
+	}
+	return nil
+}
+
+// ValidateRawImageEndpoint validates any configured non-empty ImageBaseURL (and
+// any inherited raw BaseURL when ImageProvider follows Provider) BEFORE provider
+// matching or credential resolution.
+func (c ForgeConfig) ValidateRawImageEndpoint() error {
+	if strings.TrimSpace(c.ImageBaseURL) != "" {
+		if _, _, err := ValidateEndpointURL(c.ImageBaseURL); err != nil {
+			return fmt.Errorf("invalid image_base_url %q: %w", RedactEndpointURL(c.ImageBaseURL), err)
+		}
+	}
+	if c.ImageProvider == "" && strings.TrimSpace(c.BaseURL) != "" && c.EffectiveImageProvider() == c.Provider {
+		if _, _, err := ValidateEndpointURL(c.BaseURL); err != nil {
+			return fmt.Errorf("invalid inherited base_url %q: %w", RedactEndpointURL(c.BaseURL), err)
+		}
+	}
+	return nil
+}
+
+// Validate checks all raw endpoint fields in ForgeConfig before saving or
+// performing any Keychain mutation.
+func (c ForgeConfig) Validate() error {
+	if err := c.ValidateRawTextEndpoint(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.ImageBaseURL) != "" {
+		if _, _, err := ValidateEndpointURL(c.ImageBaseURL); err != nil {
+			return fmt.Errorf("invalid image_base_url %q: %w", RedactEndpointURL(c.ImageBaseURL), err)
+		}
+	}
+	return nil
+}
+
 // SaveForgeConfigAtomic writes forge.json atomically with 0600 permissions.
 // Any configured custom BaseURL or ImageBaseURL must be a valid absolute HTTP(S)
 // URL so malformed endpoints cannot be persisted.
@@ -230,15 +273,8 @@ func SaveForgeConfigAtomic(path string, cfg ForgeConfig) error {
 		return fmt.Errorf("forge config path is empty")
 	}
 	cfg.Normalize()
-	if cfg.BaseURL != "" {
-		if _, _, err := ValidateEndpointURL(cfg.BaseURL); err != nil {
-			return fmt.Errorf("invalid base_url %q: %w", RedactEndpointURL(cfg.BaseURL), err)
-		}
-	}
-	if cfg.ImageBaseURL != "" {
-		if _, _, err := ValidateEndpointURL(cfg.ImageBaseURL); err != nil {
-			return fmt.Errorf("invalid image_base_url %q: %w", RedactEndpointURL(cfg.ImageBaseURL), err)
-		}
+	if err := cfg.Validate(); err != nil {
+		return err
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -497,6 +533,9 @@ func LegacyEndpointOriginKey(rawURL string) string {
 // LegacyKeychainAccountForText returns the legacy hostname-based Keychain
 // account name for a custom text endpoint (used only during explicit migration).
 func (c ForgeConfig) LegacyKeychainAccountForText() (string, error) {
+	if err := c.ValidateRawTextEndpoint(); err != nil {
+		return "", err
+	}
 	if !c.HasCustomBaseURL() {
 		return "", nil
 	}
@@ -512,6 +551,9 @@ func (c ForgeConfig) LegacyKeychainAccountForText() (string, error) {
 // LegacyKeychainAccountForImage returns the legacy hostname-based Keychain
 // account name for a custom image endpoint (used only during explicit migration).
 func (c ForgeConfig) LegacyKeychainAccountForImage() (string, error) {
+	if err := c.ValidateRawImageEndpoint(); err != nil {
+		return "", err
+	}
 	prov := c.EffectiveImageProvider()
 	if !c.HasCustomImageBaseURL() {
 		return "", nil
@@ -595,9 +637,11 @@ func (c *ForgeConfig) SetBaseURL(raw string) error {
 	prevOrigin := EndpointOriginKey(c.EffectiveBaseURL())
 	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	rawTrim := strings.TrimSpace(raw)
-	if rawTrim == "" || isEndpointResetToken(rawTrim) {
+	if isEndpointResetToken(rawTrim) {
 		c.BaseURL = ""
 		c.BaseURLProvider = ""
+	} else if rawTrim == "" {
+		return fmt.Errorf("invalid base_url: endpoint URL is empty (pass \"default\" or \"none\" to reset to official endpoint)")
 	} else {
 		// Validate RAW input BEFORE stripping trailing slashes so inputs like "///"
 		// are explicitly rejected instead of turning into an empty reset!
@@ -664,9 +708,11 @@ func (c *ForgeConfig) SetImageBaseURL(raw string) error {
 	c.Normalize()
 	prevOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	rawTrim := strings.TrimSpace(raw)
-	if rawTrim == "" || isEndpointResetToken(rawTrim) {
+	if isEndpointResetToken(rawTrim) {
 		c.ImageBaseURL = ""
 		c.ImageBaseURLProvider = ""
+	} else if rawTrim == "" {
+		return fmt.Errorf("invalid image_base_url: endpoint URL is empty (pass \"default\" or \"none\" to reset to official endpoint)")
 	} else {
 		// Validate RAW input BEFORE stripping trailing slashes so inputs like "///"
 		// are explicitly rejected instead of turning into an empty reset!
@@ -707,6 +753,9 @@ func (c ForgeConfig) HasCustomBaseURL() bool {
 // Returns an explicit error if the effective endpoint URL is malformed, NEVER
 // falling back to the official provider account when a custom URL is invalid.
 func (c ForgeConfig) KeychainAccountForText() (string, error) {
+	if err := c.ValidateRawTextEndpoint(); err != nil {
+		return "", err
+	}
 	eff := c.EffectiveBaseURL()
 	_, origin, err := ValidateEndpointURL(eff)
 	if err != nil {
@@ -783,6 +832,9 @@ func (c ForgeConfig) EffectiveAPIKeyEnv() string {
 // or an env var explicitly bound to that origin are accepted (never default
 // official provider env vars like OPENAI_API_KEY / ANTHROPIC_API_KEY).
 func (c ForgeConfig) ResolveAPIKey() (key string, source string, err error) {
+	if err := c.ValidateRawTextEndpoint(); err != nil {
+		return "", "", err
+	}
 	if _, _, verr := ValidateEndpointURL(c.EffectiveBaseURL()); verr != nil {
 		return "", "", fmt.Errorf("自定义或当前文本端点地址无效 (%s): %w", RedactEndpointURL(c.EffectiveBaseURL()), verr)
 	}
@@ -883,6 +935,9 @@ func (c ForgeConfig) HasCustomImageBaseURL() bool {
 // Returns an explicit error if the effective image endpoint URL is malformed,
 // NEVER falling back to the official provider account when a custom URL is invalid.
 func (c ForgeConfig) KeychainAccountForImage() (string, error) {
+	if err := c.ValidateRawImageEndpoint(); err != nil {
+		return "", err
+	}
 	prov := c.EffectiveImageProvider()
 	eff := c.EffectiveImageBaseURL()
 	_, origin, err := ValidateEndpointURL(eff)
@@ -962,6 +1017,9 @@ func (c ForgeConfig) EffectiveImageAPIKeyEnv() string {
 // For custom non-default image gateway origins, ONLY origin-bound Keychain
 // entries or an env var explicitly bound to that origin are accepted.
 func (c ForgeConfig) ResolveImageAPIKey() (key string, source string, err error) {
+	if err := c.ValidateRawImageEndpoint(); err != nil {
+		return "", "", err
+	}
 	prov := c.EffectiveImageProvider()
 	if _, _, verr := ValidateEndpointURL(c.EffectiveImageBaseURL()); verr != nil {
 		return "", "", fmt.Errorf("自定义或当前生图端点地址无效 (%s): %w", RedactEndpointURL(c.EffectiveImageBaseURL()), verr)
