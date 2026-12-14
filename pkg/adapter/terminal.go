@@ -40,7 +40,7 @@ func detectTerminalProgram() string {
 		return tp
 	}
 	switch {
-	case strings.TrimSpace(os.Getenv("ITERM_SESSION_ID")) != "":
+	case os.Getenv("ITERM_SESSION_ID") != "":
 		return "iTerm.app"
 	case strings.TrimSpace(os.Getenv("KITTY_WINDOW_ID")) != "":
 		return "kitty"
@@ -56,25 +56,76 @@ func detectTerminalProgram() string {
 }
 
 func detectTerminalSessionID() string {
-	if raw := strings.TrimSpace(os.Getenv("ITERM_SESSION_ID")); raw != "" {
+	if raw, ok := os.LookupEnv("ITERM_SESSION_ID"); ok && raw != "" {
 		return ParseITermSessionUUID(raw)
 	}
-	for _, key := range []string{"TERM_SESSION_ID", "WEZTERM_PANE", "KITTY_WINDOW_ID", "TMUX_PANE"} {
-		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+	for _, key := range []string{"TERM_SESSION_ID", "WEZTERM_PANE", "KITTY_WINDOW_ID"} {
+		if v, ok := os.LookupEnv(key); ok && v != "" {
 			return v
 		}
+	}
+	if v, ok := os.LookupEnv("TMUX_PANE"); ok && v != "" {
+		// Normalize canonical tmux pane IDs ("%0", "%12") into valid ASCII identifiers
+		// while preserving malformed non-empty values for upstream rejection.
+		if len(v) >= 2 && v[0] == '%' && isAllASCIIDigits(v[1:]) {
+			return "tmux-" + v[1:]
+		}
+		return v
 	}
 	return ""
 }
 
-// ParseITermSessionUUID extracts the unique session UUID from an iTerm2
-// ITERM_SESSION_ID value such as "w0t8p0:39488D3A-1E0B-4D12-89B5-F6DAC90F255C".
-func ParseITermSessionUUID(raw string) string {
-	s := strings.TrimSpace(raw)
-	if idx := strings.LastIndex(s, ":"); idx >= 0 && idx+1 < len(s) {
-		return strings.TrimSpace(s[idx+1:])
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
 	}
-	return s
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseITermSessionUUID extracts the raw session UUID portion after a strict
+// iTerm2 `w<digits>t<digits>p<digits>:` prefix WITHOUT trimming whitespace or
+// stripping invalid characters. If a non-empty value has an empty UUID after
+// the prefix, it returns InvalidTerminalIdentifier so callers distinguish
+// malformed values from absent ones.
+func ParseITermSessionUUID(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(raw, ':'); idx > 0 {
+		prefix := raw[:idx]
+		if isITermSessionPrefix(prefix) {
+			rest := raw[idx+1:]
+			if rest == "" {
+				return InvalidTerminalIdentifier
+			}
+			return rest
+		}
+	}
+	return raw
+}
+
+func isITermSessionPrefix(prefix string) bool {
+	// Exact format: w<digits>t<digits>p<digits>
+	i := 0
+	for _, marker := range []byte{'w', 't', 'p'} {
+		if i >= len(prefix) || prefix[i] != marker {
+			return false
+		}
+		i++
+		start := i
+		for i < len(prefix) && prefix[i] >= '0' && prefix[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	return i == len(prefix)
 }
 
 func normalizeTTY(raw string) string {

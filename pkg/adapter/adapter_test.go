@@ -752,3 +752,202 @@ func TestGeminiNotificationToolLabelAndOpenCodeInitTemplate(t *testing.T) {
 		t.Fatalf("unexpected opencode minimal result: %+v", ocEv)
 	}
 }
+
+func TestLegacyCodexApprovalNeverLeaksCommandContent(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	payloads := []struct {
+		name string
+		raw  string
+	}{
+		{"string env assignment", `{"type":"exec-approval-request","thread-id":"t-1","command":"DEMO_KEY=OX17 task","cwd":"/work/demo"}`},
+		{"string abs path", `{"type":"exec-approval-request","thread-id":"t-1","command":"/Users/Example/bin/demo --flag","cwd":"/work/demo"}`},
+		{"string plain cmd", `{"type":"approval-requested","thread-id":"t-1","command":"make test","cwd":"/work/demo"}`},
+		{"array env assignment", `{"type":"exec-approval-request","thread-id":"t-1","command":["DEMO_KEY=OX17","task"],"cwd":"/work/demo"}`},
+		{"array abs path", `{"type":"apply-patch-approval-request","thread-id":"t-1","command":["/Users/Example/bin/demo","--flag"],"cwd":"/work/demo"}`},
+		{"object command", `{"type":"exec-approval-request","thread-id":"t-1","command":{"command":"DEMO_KEY=OX17 task"},"cwd":"/work/demo"}`},
+		{"object cmd abs path", `{"type":"exec-approval-request","thread-id":"t-1","command":{"cmd":"/Users/Example/bin/demo"},"cwd":"/work/demo"}`},
+		{"untrusted tool_name env", `{"type":"exec-approval-request","thread-id":"t-1","tool_name":"DEMO_KEY=OX17","cwd":"/work/demo"}`},
+		{"untrusted tool_name path", `{"type":"exec-approval-request","thread-id":"t-1","tool_name":"/Users/Example/bin/demo","cwd":"/work/demo"}`},
+	}
+
+	for _, tc := range payloads {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, err := Normalize(SourceCodex, []byte(tc.raw), now)
+			if err != nil {
+				t.Fatalf("Normalize failed: %v", err)
+			}
+			if ev.State != sprite.StateWaitingApproval || ev.Label != "approve?" {
+				t.Fatalf("got (%q, %q), want (waiting_approval, approve?)", ev.State, ev.Label)
+			}
+			dir := t.TempDir()
+			statePath := filepath.Join(dir, "state.json")
+			if err := WriteEventAtomic(statePath, ev); err != nil {
+				t.Fatalf("WriteEventAtomic: %v", err)
+			}
+			stateBytes, _ := os.ReadFile(statePath)
+			mirrorBytes, _ := os.ReadFile(filepath.Join(SessionsDir(statePath), SessionFileKey(ev)+".json"))
+			for _, body := range []string{string(stateBytes), string(mirrorBytes)} {
+				for _, forbidden := range []string{"DEMO_KEY", "OX17", "/Users/Example", "make"} {
+					if strings.Contains(body, forbidden) {
+						t.Fatalf("persisted JSON leaked %q: %s", forbidden, body)
+					}
+				}
+			}
+		})
+	}
+
+	// Trusted tool_name metadata is still preserved.
+	trusted, err := Normalize(SourceCodex, []byte(`{"type":"exec-approval-request","thread-id":"t-1","tool_name":"Bash","command":"DEMO_KEY=OX17 task","cwd":"/work/demo"}`), now)
+	if err != nil || trusted.State != sprite.StateWaitingApproval || trusted.Label != "Bash" {
+		t.Fatalf("trusted tool_name should be preserved: ev=%+v err=%v", trusted, err)
+	}
+}
+
+func TestTerminalLocatorStrictValidationBeforeSanitize(t *testing.T) {
+	if got := ParseITermSessionUUID("w1t1p1:AA-\nBB"); got != "AA-\nBB" {
+		t.Fatalf("ParseITermSessionUUID mutated newline input: %q", got)
+	}
+	if got := ParseITermSessionUUID("w1t1p1:AA-\x1b[31mBB\x1b[0m"); got != "AA-\x1b[31mBB\x1b[0m" {
+		t.Fatalf("ParseITermSessionUUID mutated ANSI input: %q", got)
+	}
+	if got := ParseITermSessionUUID("w1t1p1:"); got != InvalidTerminalIdentifier {
+		t.Fatalf("ParseITermSessionUUID empty suffix = %q, want %q", got, InvalidTerminalIdentifier)
+	}
+	if got := ParseITermSessionUUID("bad\n:AA-BB"); got != "bad\n:AA-BB" {
+		t.Fatalf("ParseITermSessionUUID stripped non-iTerm prefix: %q", got)
+	}
+
+	invalidIDs := []string{
+		"AA-\nBB",
+		"AA-\x1b[31mBB\x1b[0m",
+		"AA- BB",
+		strings.Repeat("A", 97),
+		"   ",
+		"你好-١",
+		"-leading-dash",
+	}
+	for _, bad := range invalidIDs {
+		ev := Event{
+			Source:            SourceCodex,
+			State:             sprite.StateWaitingApproval,
+			TerminalSessionID: bad,
+			TerminalTTY:       "/dev/ttys001",
+			UpdatedAt:         time.Now().UTC(),
+		}
+		ev.Sanitize()
+		if !ev.TerminalSessionIDInvalid || ev.TerminalSessionID != InvalidTerminalIdentifier {
+			t.Fatalf("bad terminal ID %q was not quarantined: id=%q invalid=%v", bad, ev.TerminalSessionID, ev.TerminalSessionIDInvalid)
+		}
+		if ev.TerminalTTYInvalid || ev.TerminalTTY != "/dev/ttys001" {
+			t.Fatalf("valid TTY affected by bad UUID: tty=%q invalid=%v", ev.TerminalTTY, ev.TerminalTTYInvalid)
+		}
+	}
+
+	invalidTTYs := []string{"/dev/tty s001", "/dev/tty\n0", "/dev/tty../z", "tty_1", "/dev/tty", "/dev/tty" + strings.Repeat("0", 33)}
+	for _, badTTY := range invalidTTYs {
+		ev := Event{
+			Source:      SourceCodex,
+			State:       sprite.StateWaitingApproval,
+			TerminalTTY: badTTY,
+			UpdatedAt:   time.Now().UTC(),
+		}
+		ev.Sanitize()
+		if !ev.TerminalTTYInvalid || ev.TerminalTTY != InvalidTerminalIdentifier {
+			t.Fatalf("bad TTY %q was not quarantined: tty=%q invalid=%v", badTTY, ev.TerminalTTY, ev.TerminalTTYInvalid)
+		}
+	}
+
+	// Absent values stay genuinely absent (not marked invalid).
+	absent := Event{Source: SourceCodex, State: sprite.StateWaitingApproval, TerminalTTY: "/dev/ttys001", UpdatedAt: time.Now().UTC()}
+	absent.Sanitize()
+	if absent.TerminalSessionID != "" || absent.TerminalSessionIDInvalid || absent.TerminalTTY != "/dev/ttys001" || absent.TerminalTTYInvalid {
+		t.Fatalf("absent UUID should remain empty & non-invalid: %+v", absent)
+	}
+
+	// Valid 96-char boundary UUID stays valid.
+	maxValid := strings.Repeat("A", 96)
+	okEv := Event{Source: SourceCodex, State: sprite.StateWaitingApproval, TerminalSessionID: maxValid, UpdatedAt: time.Now().UTC()}
+	okEv.Sanitize()
+	if okEv.TerminalSessionIDInvalid || okEv.TerminalSessionID != maxValid {
+		t.Fatalf("96-char valid UUID rejected: id=%q invalid=%v", okEv.TerminalSessionID, okEv.TerminalSessionIDInvalid)
+	}
+}
+
+func TestLogicalSessionKeyCollisionFreeOnAPFS(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	pairs := []struct {
+		name string
+		idA  string
+		idB  string
+	}{
+		{"64-char prefix + 65th diff", strings.Repeat("a", 64) + "1", strings.Repeat("a", 64) + "2"},
+		{"trailing dash", "thread-x", "thread-x-"},
+		{"trailing underscore", "thread-z", "thread-z_"},
+		{"case sensitivity on APFS", "aZ123", "az123"},
+		{"leading punctuation", "-thread", "thread"},
+	}
+
+	for _, tc := range pairs {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			statePath := filepath.Join(dir, "state.json")
+
+			mk := func(hook, tid, ws string, ts time.Time) Event {
+				raw := `{"hook_event_name":"` + hook + `","thread_id":"` + tid + `","tool_name":"Edit","cwd":"/example/` + ws + `"}`
+				ev, err := Normalize(SourceCodex, []byte(raw), ts)
+				if err != nil {
+					t.Fatalf("Normalize(%s): %v", tid, err)
+				}
+				ev.TerminalProgram = "iTerm.app"
+				ev.TerminalSessionID = "ABC-001"
+				ev.TerminalTTY = "/dev/ttys001"
+				return ev
+			}
+
+			evA := mk("PermissionRequest", tc.idA, "proj-a", now)
+			evB := mk("PermissionRequest", tc.idB, "proj-b", now.Add(time.Second))
+			if evA.SessionKey == "" || evB.SessionKey == "" || evA.SessionKey == evB.SessionKey {
+				t.Fatalf("SessionKey collision: A=%q B=%q", evA.SessionKey, evB.SessionKey)
+			}
+			keyA := SessionFileKey(evA)
+			keyB := SessionFileKey(evB)
+			if keyA == keyB || strings.ToLower(keyA) == strings.ToLower(keyB) {
+				t.Fatalf("SessionFileKey collision (incl case-insensitive FS): A=%q B=%q", keyA, keyB)
+			}
+
+			if err := WriteEventAtomic(statePath, evA); err != nil {
+				t.Fatalf("write A: %v", err)
+			}
+			if err := WriteEventAtomic(statePath, evB); err != nil {
+				t.Fatalf("write B: %v", err)
+			}
+			entries, err := os.ReadDir(SessionsDir(statePath))
+			if err != nil {
+				t.Fatalf("readdir: %v", err)
+			}
+			if len(entries) != 2 {
+				t.Fatalf("expected 2 distinct mirror files on disk, got %d", len(entries))
+			}
+
+			// Stop(A) must clear ONLY A, leaving B in waiting_approval.
+			stopA := mk("Stop", tc.idA, "proj-a", now.Add(2*time.Second))
+			if err := WriteEventAtomic(statePath, stopA); err != nil {
+				t.Fatalf("write Stop(A): %v", err)
+			}
+			gotA, err := ReadEvent(filepath.Join(SessionsDir(statePath), keyA+".json"))
+			if err != nil {
+				t.Fatalf("read A: %v", err)
+			}
+			gotB, err := ReadEvent(filepath.Join(SessionsDir(statePath), keyB+".json"))
+			if err != nil {
+				t.Fatalf("read B: %v", err)
+			}
+			if gotA.State != sprite.StateIdle {
+				t.Fatalf("A should be idle after Stop(A), got %q", gotA.State)
+			}
+			if gotB.State != sprite.StateWaitingApproval || gotB.Workspace != "proj-b" {
+				t.Fatalf("B should remain waiting_approval after Stop(A), got %+v", gotB)
+			}
+		})
+	}
+}

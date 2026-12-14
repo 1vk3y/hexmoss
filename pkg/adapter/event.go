@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"os"
@@ -92,25 +93,35 @@ func (s Source) DisplayName() string {
 	}
 }
 
+// InvalidTerminalIdentifier is a printable ASCII sentinel persisted when an
+// upstream terminal locator (UUID or TTY) was non-empty yet failed strict
+// validation. It prevents invalid values from being silently sanitized into
+// valid targets AND distinguishes invalid fields from genuinely absent ones so
+// downstream locators never fall back to TTY on a malformed UUID.
+const InvalidTerminalIdentifier = "!invalid"
+
 // Event is the canonical, sandbox-sanitized session state persisted by
 // `hexmoss emit` and consumed by `hexmoss watch`.
 type Event struct {
-	Version           int               `json:"version"`
-	Source            Source            `json:"source"`
-	State             sprite.BuddyState `json:"state"`
-	SubagentCount     int               `json:"subagent_count,omitempty"`
-	Label             string            `json:"label,omitempty"`
-	Model             string            `json:"model,omitempty"`
-	Branch            string            `json:"branch,omitempty"`
-	Workspace         string            `json:"workspace,omitempty"`
-	ContextPct        int               `json:"context_percent,omitempty"`
-	SessionID         string            `json:"session_id,omitempty"`
-	TerminalProgram   string            `json:"terminal_program,omitempty"`
-	TerminalSessionID string            `json:"terminal_session_id,omitempty"`
-	TerminalTTY       string            `json:"terminal_tty,omitempty"`
-	HostPID           int               `json:"host_pid,omitempty"`
-	UpdatedAt         time.Time         `json:"updated_at"`
-	RawEvent          string            `json:"raw_event,omitempty"`
+	Version                  int               `json:"version"`
+	Source                   Source            `json:"source"`
+	State                    sprite.BuddyState `json:"state"`
+	SubagentCount            int               `json:"subagent_count,omitempty"`
+	Label                    string            `json:"label,omitempty"`
+	Model                    string            `json:"model,omitempty"`
+	Branch                   string            `json:"branch,omitempty"`
+	Workspace                string            `json:"workspace,omitempty"`
+	ContextPct               int               `json:"context_percent,omitempty"`
+	SessionID                string            `json:"session_id,omitempty"`
+	SessionKey               string            `json:"session_key,omitempty"`
+	TerminalProgram          string            `json:"terminal_program,omitempty"`
+	TerminalSessionID        string            `json:"terminal_session_id,omitempty"`
+	TerminalSessionIDInvalid bool              `json:"terminal_session_id_invalid,omitempty"`
+	TerminalTTY              string            `json:"terminal_tty,omitempty"`
+	TerminalTTYInvalid       bool              `json:"terminal_tty_invalid,omitempty"`
+	HostPID                  int               `json:"host_pid,omitempty"`
+	UpdatedAt                time.Time         `json:"updated_at"`
+	RawEvent                 string            `json:"raw_event,omitempty"`
 
 	// subagentDelta is an internal hint (+1 / -1) for hook-based CLIs (such as
 	// Claude Code SubagentStart/SubagentStop) that emit lifecycle edges rather
@@ -118,8 +129,111 @@ type Event struct {
 	subagentDelta int
 }
 
-// Sanitize strips any ANSI/VT escape sequences or control characters from all
-// untrusted string fields and clamps display widths safely.
+// IsValidTerminalSessionID enforces the exact whole-string ASCII format
+// expected by the macOS iTerm2 locator (1..96 bytes, leading ASCII alnum,
+// body in [A-Za-z0-9._:-]) before any lossy cleaning or truncation.
+func IsValidTerminalSessionID(s string) bool {
+	if len(s) == 0 || len(s) > 96 {
+		return false
+	}
+	if !isASCIIAlphaNum(s[0]) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !(isASCIIAlphaNum(b) || b == '-' || b == '_' || b == '.' || b == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+// IsValidTerminalTTY enforces strict whole-string ASCII validation for macOS
+// `/dev/tty*` device paths before any lossy cleaning or truncation.
+func IsValidTerminalTTY(s string) bool {
+	const prefix = "/dev/tty"
+	if !strings.HasPrefix(s, prefix) || strings.Contains(s, "..") {
+		return false
+	}
+	suffix := s[len(prefix):]
+	if len(suffix) == 0 || len(suffix) > 32 {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		b := suffix[i]
+		if !(isASCIIAlphaNum(b) || b == '-' || b == '_' || b == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// IsValidSessionKey reports whether k has the canonical logical session key
+// format `lsid:<source>:<32-lowercase-hex>`.
+func IsValidSessionKey(k string) bool {
+	if !strings.HasPrefix(k, "lsid:") {
+		return false
+	}
+	rest := k[len("lsid:"):]
+	idx := strings.IndexByte(rest, ':')
+	if idx <= 0 || idx > 32 {
+		return false
+	}
+	src := rest[:idx]
+	hexPart := rest[idx+1:]
+	if len(hexPart) != 32 {
+		return false
+	}
+	for i := 0; i < len(src); i++ {
+		b := src[i]
+		if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') {
+			return false
+		}
+	}
+	for i := 0; i < len(hexPart); i++ {
+		b := hexPart[i]
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizedSourceForKey(source Source) string {
+	raw := strings.ToLower(strings.TrimSpace(string(source)))
+	if raw == "" {
+		return string(SourceGeneric)
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw) && b.Len() < 32; i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return string(SourceGeneric)
+	}
+	return b.String()
+}
+
+// CanonicalLogicalSessionKey derives a collision-free, case-sensitive 128-bit
+// SHA-256 identity from the normalized source and FULL untruncated session ID.
+func CanonicalLogicalSessionKey(source Source, rawSessionID string) string {
+	if strings.TrimSpace(sprite.SanitizeLine(rawSessionID)) == "" {
+		return ""
+	}
+	src := normalizedSourceForKey(source)
+	sum := sha256.Sum256([]byte(src + "\x00" + rawSessionID))
+	return fmt.Sprintf("lsid:%s:%x", src, sum[:16])
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return isASCIIAlpha(b) || (b >= '0' && b <= '9')
+}
+
+// Sanitize validates locator identifiers and derives canonical logical session
+// keys BEFORE performing lossy display sanitization/truncation on text fields.
 func (e *Event) Sanitize() {
 	if e.Version <= 0 {
 		e.Version = SchemaVersion
@@ -142,10 +256,36 @@ func (e *Event) Sanitize() {
 	if e.Workspace != "" {
 		e.Workspace = WorkspaceBaseName(e.Workspace)
 	}
+
+	// Derive collision-free logical session key from the FULL, untruncated,
+	// case-sensitive SessionID BEFORE truncating SessionID for display.
+	if !IsValidSessionKey(e.SessionKey) {
+		e.SessionKey = ""
+	}
+	if e.SessionKey == "" && e.SessionID != "" {
+		e.SessionKey = CanonicalLogicalSessionKey(e.Source, e.SessionID)
+	}
 	e.SessionID = cleanField(e.SessionID, 64)
+
 	e.TerminalProgram = cleanField(e.TerminalProgram, 32)
-	e.TerminalSessionID = cleanField(e.TerminalSessionID, 96)
-	e.TerminalTTY = cleanField(e.TerminalTTY, 48)
+
+	// Validate terminal locators strictly BEFORE any lossy sanitization or
+	// truncation. Malformed non-empty values are never rewritten into valid IDs
+	// and never collapsed into absent ("") values.
+	if e.TerminalSessionIDInvalid {
+		e.TerminalSessionID = InvalidTerminalIdentifier
+	} else if e.TerminalSessionID != "" && !IsValidTerminalSessionID(e.TerminalSessionID) {
+		e.TerminalSessionID = InvalidTerminalIdentifier
+		e.TerminalSessionIDInvalid = true
+	}
+
+	if e.TerminalTTYInvalid {
+		e.TerminalTTY = InvalidTerminalIdentifier
+	} else if e.TerminalTTY != "" && !IsValidTerminalTTY(e.TerminalTTY) {
+		e.TerminalTTY = InvalidTerminalIdentifier
+		e.TerminalTTYInvalid = true
+	}
+
 	if e.HostPID < 0 || e.HostPID > math.MaxInt32 {
 		e.HostPID = 0
 	}
@@ -444,7 +584,9 @@ func (e Event) MergeWithPrevious(prev *Event) Event {
 		return e
 	}
 	sameSession := prev.Source == e.Source &&
-		(e.SessionID == "" || prev.SessionID == "" || e.SessionID == prev.SessionID)
+		((e.SessionKey != "" && prev.SessionKey != "" && e.SessionKey == prev.SessionKey) ||
+			((e.SessionKey == "" || prev.SessionKey == "") &&
+				(e.SessionID == "" || prev.SessionID == "" || e.SessionID == prev.SessionID)))
 	if !sameSession {
 		return e
 	}

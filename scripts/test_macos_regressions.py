@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""
+Repeatable offline macOS Go-CLI <-> Swift end-to-end regression suite for Hexmoss.
+
+Covers:
+  - J-01 / I-01: Unified iTerm2 Automation authorization gate across all queues
+                 (query, selectSession, text scan), cross-queue -1743 denial
+                 propagation, queued task invalidation, hold-deny / hold-disable
+                 / hold-bounce concurrency, retry after denial, and default-off
+                 zero-AppleScript invariant.
+  - J-02 / I-07: Legacy Codex approval payloads (string/array/object commands)
+                 never leak env vars, command text, or paths into state.json,
+                 session mirrors, menu titles, or approval pills; trusted tool
+                 labels for Gemini/Claude/Codex/OpenCode remain preserved.
+  - J-03 / I-03: Strict Go upstream validation of terminal locators BEFORE any
+                 lossy sanitization/truncation, invalid-vs-absent preservation
+                 end-to-end into Swift (invalid UUID never falls back to TTY),
+                 and strict UUID-first precedence.
+  - J-04 / I-05: Collision-free, case-sensitive, full-length logical session
+                 identity across Go file keys and Swift scanner/menu/badge/click
+                 (64-char prefix + 65th diff, trailing '-' / '_', APFS case
+                 sensitivity, shared terminal pane, Stop(A) preserving B, and
+                 7/7 menu reachability via overflow submenu).
+  - I-02 / I-04 / I-06: Workspace privacy, agy title fallback, stale menu row
+                 no-jump, and StateScannerEngine signature/heartbeat coalescing.
+
+Uses only synthetic data and in-memory mocks. Never touches real Keychain,
+network endpoints, or real osascript / iTerm2.
+"""
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def extract_swift_func(src: str, header: str) -> str:
+    start = src.index(header)
+    depth = 0
+    started = False
+    i = start
+    while i < len(src):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+            started = True
+        elif ch == "}":
+            depth -= 1
+            if started and depth == 0:
+                return src[start : i + 1]
+        i += 1
+    raise RuntimeError(f"Unclosed Swift function for {header!r}")
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="hexmoss-macos-regressions-"))
+    try:
+        # 1. Build fresh Go CLI into tmp
+        cli = tmp / "hexmoss"
+        subprocess.run(
+            ["go", "build", "-o", str(cli), "./cmd/hexmoss"],
+            cwd=REPO,
+            check=True,
+        )
+
+        # ------------------------------------------------------------------
+        # Stage A: Real Go CLI end-to-end fixtures for J-02, J-03, J-04, I-02
+        # ------------------------------------------------------------------
+        print("[1/3] Running Go CLI end-to-end fixtures (J-02, J-03, J-04, I-02, I-07)...")
+
+        def run_emit(
+            state_path: Path,
+            src: str,
+            payload,
+            *,
+            term_sid=None,
+            term_program: str = "iTerm.app",
+            extra_args=(),
+            cwd: Path = tmp,
+            home: Path | None = None,
+        ):
+            env = dict(os.environ)
+            env["HEXMOSS_NO_HOST_DETECT"] = "1"
+            env["XDG_CONFIG_HOME"] = str(tmp / "xdg-cfg")
+            env["XDG_CACHE_HOME"] = str(tmp / "xdg-cache")
+            env["TERM_PROGRAM"] = term_program
+            for k in ("ITERM_SESSION_ID", "TERM_SESSION_ID", "WEZTERM_PANE", "KITTY_WINDOW_ID", "TMUX_PANE"):
+                env.pop(k, None)
+            if term_sid is not None:
+                env["ITERM_SESSION_ID"] = term_sid
+            if home is not None:
+                env["HOME"] = str(home)
+                env["CFFIXED_USER_HOME"] = str(home)
+            r = subprocess.run(
+                [str(cli), "emit", "--from", src, "--state-file", str(state_path)] + list(extra_args),
+                input=json.dumps(payload) if payload is not None else "",
+                env=env,
+                cwd=str(cwd),
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=15,
+            )
+            return json.loads(state_path.read_text()), r.stdout.strip()
+
+        # J-02 fixtures (string, array, object commands + trusted tools)
+        j02_dir = tmp / "j02"
+        j02_dir.mkdir()
+        j02_payloads = [
+            ("str-env", {"type": "exec-approval-request", "thread-id": "t-1", "command": "DEMO_KEY=OX17 task", "cwd": "/work/demo"}),
+            ("str-abs", {"type": "exec-approval-request", "thread-id": "t-1", "command": "/Users/Example/bin/demo --flag", "cwd": "/work/demo"}),
+            ("str-cmd", {"type": "approval-requested", "thread-id": "t-1", "command": "make test", "cwd": "/work/demo"}),
+            ("arr-env", {"type": "exec-approval-request", "thread-id": "t-1", "command": ["DEMO_KEY=OX17", "task"], "cwd": "/work/demo"}),
+            ("arr-abs", {"type": "apply-patch-approval-request", "thread-id": "t-1", "command": ["/Users/Example/bin/demo", "--flag"], "cwd": "/work/demo"}),
+            ("obj-env", {"type": "exec-approval-request", "thread-id": "t-1", "command": {"command": "DEMO_KEY=OX17 task"}, "cwd": "/work/demo"}),
+            ("obj-abs", {"type": "exec-approval-request", "thread-id": "t-1", "command": {"cmd": "/Users/Example/bin/demo"}, "cwd": "/work/demo"}),
+        ]
+        j02_files = []
+        for name, payload in j02_payloads:
+            sp = j02_dir / name / "state.json"
+            ev, _ = run_emit(sp, "codex", payload, term_sid="w1t1p1:AA-BB")
+            mirrors = list((sp.parent / "sessions").glob("*.json"))
+            assert len(mirrors) == 1 and mirrors[0].read_bytes() == sp.read_bytes(), (name, mirrors)
+            assert stat.S_IMODE(sp.stat().st_mode) == 0o600
+            raw_disk = sp.read_text()
+            assert ev.get("label") == "approve?", (name, ev)
+            for forbidden in ("DEMO_KEY", "OX17", "/Users/Example", "make"):
+                assert forbidden not in raw_disk, (name, forbidden, raw_disk)
+            j02_files.append(str(sp))
+
+        # Trusted tool labels remain preserved across adapters
+        for src_name, payload, want_lbl in [
+            ("gemini", {"hook_event_name": "Notification", "notification_type": "permission", "tool_name": "Write", "cwd": "/work/demo"}, "Write"),
+            ("claude", {"hook_event_name": "PermissionRequest", "session_id": "c-1", "tool_name": "Edit", "cwd": "/work/demo"}, "Edit"),
+            ("codex", {"hook_event_name": "PermissionRequest", "thread_id": "x-1", "tool_name": "Bash", "cwd": "/work/demo"}, "Bash"),
+            ("opencode", {"type": "permission.asked", "properties": {"sessionID": "o-1", "tool": "read", "directory": "/work/demo"}}, "read"),
+        ]:
+            sp = j02_dir / f"trusted-{src_name}" / "state.json"
+            ev, _ = run_emit(sp, src_name, payload, term_sid="w1t1p1:AA-BB")
+            assert ev.get("label") == want_lbl, (src_name, ev)
+
+        # J-03 fixtures (CLI -> JSON -> Swift end-to-end with valid TTY attached!)
+        j03_dir = tmp / "j03"
+        j03_dir.mkdir()
+        j03_cases = [
+            ("valid", "w1t1p1:AA-BB", True, False, "AA-BB"),
+            ("newline", "w1t1p1:AA-\nBB", False, True, "!invalid"),
+            ("ansi", "w1t1p1:AA-\x1b[31mBB\x1b[0m", False, True, "!invalid"),
+            ("space", "w1t1p1:AA- BB", False, True, "!invalid"),
+            ("oversized97", "w1t1p1:" + ("A" * 97), False, True, "!invalid"),
+            ("whitespace-only", "   ", False, True, "!invalid"),
+            ("empty-suffix", "w1t1p1:", False, True, "!invalid"),
+            ("absent", None, True, False, None),
+        ]
+        j03_manifest = []
+        for idx, (name, raw_sid, expect_ok, expect_invalid, expect_stored) in enumerate(j03_cases):
+            sp = j03_dir / f"case-{idx}-{name}" / "state.json"
+            ev, _ = run_emit(
+                sp,
+                "codex",
+                {"hook_event_name": "PermissionRequest", "thread_id": f"j03-{idx}", "tool_name": "Edit", "cwd": "/work/demo"},
+                term_sid=raw_sid,
+            )
+            assert bool(ev.get("terminal_session_id_invalid", False)) == expect_invalid, (name, ev)
+            assert ev.get("terminal_session_id") == expect_stored, (name, ev)
+            # Inject a valid TTY to verify invalid UUID NEVER falls back to TTY, while absent UUID DOES use TTY!
+            ev["terminal_tty"] = "/dev/ttys001"
+            ev_path = j03_dir / f"swift-j03-{idx}.json"
+            ev_path.write_text(json.dumps(ev))
+            j03_manifest.append(
+                {
+                    "name": name,
+                    "path": str(ev_path),
+                    "expectOK": expect_ok,
+                    "expectUUID": expect_stored == "AA-BB",
+                    "expectTTY": name == "absent",
+                }
+            )
+        (j03_dir / "manifest.json").write_text(json.dumps(j03_manifest))
+
+        # J-04 fixtures (ALL 4 collision pairs on real APFS + Stop(A) preserves B)
+        j04_dir = tmp / "j04"
+        j04_dir.mkdir()
+        j04_pairs = [
+            ("long64", "a" * 64 + "1", "a" * 64 + "2"),
+            ("trailing-dash", "thread-x", "thread-x-"),
+            ("trailing-uscore", "thread-z", "thread-z_"),
+            ("case-apfs", "aZ123", "az123"),
+        ]
+        j04_dirs = []
+        for pname, id_a, id_b in j04_pairs:
+            pdir = j04_dir / pname
+            sp = pdir / "state.json"
+            # Both A and B emit waiting_approval sharing ONE terminal session ID!
+            run_emit(sp, "codex", {"hook_event_name": "PermissionRequest", "thread_id": id_a, "tool_name": "Edit", "cwd": "/work/proj-a"}, term_sid="w1t1p1:SHARED-TT")
+            run_emit(sp, "codex", {"hook_event_name": "PermissionRequest", "thread_id": id_b, "tool_name": "Bash", "cwd": "/work/proj-b"}, term_sid="w1t1p1:SHARED-TT")
+            mirrors = sorted(p.name for p in (pdir / "sessions").glob("*.json"))
+            assert len(mirrors) == 2, (pname, mirrors)
+            assert all(m == m.lower() for m in mirrors), (pname, mirrors)
+            # Snapshot both-pending state for Swift verification
+            both_dir = j04_dir / f"{pname}-both"
+            shutil.copytree(pdir, both_dir)
+            # Now Stop(A) -> only A clears, B remains waiting_approval!
+            run_emit(sp, "codex", {"hook_event_name": "Stop", "thread_id": id_a, "cwd": "/work/proj-a"}, term_sid="w1t1p1:SHARED-TT")
+            loaded = [json.loads(p.read_text()) for p in (pdir / "sessions").glob("*.json")]
+            states = sorted((m["workspace"], m["state"]) for m in loaded)
+            assert states == [("proj-a", "idle"), ("proj-b", "waiting_approval")], (pname, states)
+            j04_dirs.append({"name": pname, "bothDir": str(both_dir), "afterStopDir": str(pdir)})
+        (j04_dir / "manifest.json").write_text(json.dumps(j04_dirs))
+
+        print("  PASS: Go CLI J-02 (7 legacy + 4 trusted), J-03 (8 locator cases), J-04 (4 APFS collision pairs) verified!")
+
+        # ------------------------------------------------------------------
+        # Stage B: Swift WindowTracker harness (J-01 cross-queue + J-03 CLI->Swift + I-01/I-02/I-03)
+        # ------------------------------------------------------------------
+        print("[2/3] Compiling & running Swift WindowTracker harness (J-01 5 rounds + J-03 CLI->Swift)...")
+        wt_src = (REPO / "macos/Sources/WindowTracker.swift").read_text()
+        wt_patched = re.sub(
+            r"private func runIsolatedOSAScript\(_ source: String, timeoutSeconds: Double = 2\.5\) -> \(stdout: String\?, stderr: String, exitCode: Int32, timedOut: Bool\) \{.*?\n\}\n",
+            """private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5) -> (stdout: String?, stderr: String, exitCode: Int32, timedOut: Bool) {
+    return Capture.shared.invoke(source)
+}
+""",
+            wt_src,
+            count=1,
+            flags=re.S,
+        )
+        assert wt_patched != wt_src, "failed to patch runIsolatedOSAScript"
+        wt_patched = wt_patched.replace(
+            'private func isITermRunning() -> Bool {\n        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecode.iterm2").isEmpty\n    }',
+            "private func isITermRunning() -> Bool { true }",
+        )
+        wt_patched = wt_patched.replace(
+            'private func isITermFrontmost() -> Bool {\n        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.googlecode.iterm2"\n    }',
+            "private func isITermFrontmost() -> Bool { true }",
+        )
+        wt_patched = wt_patched.replace(
+            "let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier\n        guard frontPID == target.ownerPID else { return }",
+            "let frontPID: pid_t = target.ownerPID\n        guard frontPID == target.ownerPID else { return }",
+        )
+        wt_patched = wt_patched.replace("private func synthesizeAgyEvent(", "func synthesizeAgyEvent(")
+        wt_patched = wt_patched.replace("private func refreshITermTabsIfRunning()", "func refreshITermTabsIfRunning()")
+        wt_patched = wt_patched.replace("private var lastEmittedTarget: AnchorTarget?", "var lastEmittedTarget: AnchorTarget?")
+        wt_patched = wt_patched.replace("private(set) var itermStatus: ITermBridgeStatus = .idle", "var itermStatus: ITermBridgeStatus = .idle")
+        (tmp / "WindowTracker.swift").write_text(wt_patched)
+
+        tracker_swift = r"""
+import AppKit
+import Foundation
+
+final class Capture: @unchecked Sendable {
+    static let shared = Capture()
+    private let lock = NSLock()
+    private var scripts: [String] = []
+    private var mode = "ok"
+    private var arrivedFlag = false
+    private var resumeSem = DispatchSemaphore(value: 0)
+    private var firstHeld = false
+    private var firstDenied = false
+
+    func reset(_ m: String = "ok") {
+        lock.lock()
+        scripts = []
+        mode = m
+        arrivedFlag = false
+        firstHeld = false
+        firstDenied = false
+        resumeSem = DispatchSemaphore(value: 0)
+        lock.unlock()
+    }
+
+    func hasArrived() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return arrivedFlag
+    }
+
+    func releaseHeld() {
+        lock.lock()
+        let sem = resumeSem
+        lock.unlock()
+        sem.signal()
+    }
+
+    func logs() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return scripts
+    }
+
+    func invoke(_ src: String) -> (String?, String, Int32, Bool) {
+        lock.lock()
+        scripts.append(src)
+        let m = mode
+        let isScan = src.contains("set txt to text of")
+        let shouldHold: Bool
+        if m == "cross-queue-scan-deny" {
+            // Hold ONLY the first selectSession call; let concurrent text scan return -1743 immediately!
+            shouldHold = !firstHeld && !isScan
+        } else {
+            shouldHold = !firstHeld && (m == "hold-deny" || m == "hold-disable" || m == "hold-bounce")
+        }
+        if shouldHold {
+            firstHeld = true
+            arrivedFlag = true
+        }
+        let denyOnce = (m == "deny-first" && !firstDenied)
+        if denyOnce { firstDenied = true }
+        let res = resumeSem
+        lock.unlock()
+
+        if shouldHold {
+            _ = res.wait(timeout: .now() + 10)
+            if m == "hold-deny" {
+                return (nil, "execution error: Not authorized to send Apple events to iTerm2. (-1743)", 1, false)
+            }
+            return ("OK\n", "", 0, false)
+        }
+        if m == "cross-queue-scan-deny" && isScan {
+            return (nil, "execution error: Not authorized to send Apple events to iTerm2. (-1743)", 1, false)
+        }
+        if m == "deny-all" || denyOnce {
+            return (nil, "execution error: Not authorized to send Apple events to iTerm2. (-1743)", 1, false)
+        }
+        if m == "missing" {
+            return ("NOT_FOUND\n", "", 0, false)
+        }
+        if src.contains("set sids to") {
+            return ("101\tAA-BB\tAA-BB|/dev/ttys001|120|40,\n", "", 0, false)
+        }
+        if isScan {
+            let lines = Array(repeating: "ok", count: 40).joined(separator: "\n")
+            return ("AA-BB\t120\t40\n\(lines)", "", 0, false)
+        }
+        return ("OK\n", "", 0, false)
+    }
+}
+
+struct J03Entry: Decodable {
+    let name: String
+    let path: String
+    let expectOK: Bool
+    let expectUUID: Bool
+    let expectTTY: Bool
+}
+
+func check(_ cond: Bool, _ msg: String = "", file: StaticString = #fileID, line: UInt = #line) {
+    if !cond {
+        fputs("FAIL [\(file):\(line)]: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+@main struct TrackerRegressions {
+    @MainActor static func main() async throws {
+        let j03ManifestPath = CommandLine.arguments[1]
+        let rec = Capture.shared
+
+        @MainActor func request(_ tr: WindowTracker, _ sid: String?, _ tty: String?) async -> Bool {
+            await withCheckedContinuation { cont in
+                tr.focusITermSession(uuid: sid, tty: tty) { cont.resume(returning: $0) }
+            }
+        }
+        @MainActor func requestEvent(_ tr: WindowTracker, _ ev: StateEvent) async -> Bool {
+            await withCheckedContinuation { cont in
+                tr.focusITermSession(for: ev) { cont.resume(returning: $0) }
+            }
+        }
+        @MainActor func seedConnected(_ tr: WindowTracker) {
+            tr.itermAutomationEnabled = true
+            tr.allowPreviewAnchor = true
+            tr.itermStatus = .connected
+            tr.lastEmittedTarget = AnchorTarget(
+                windowID: 101,
+                ownerName: "iTerm2",
+                ownerPID: 4242,
+                windowFrame: NSRect(x: 0, y: 0, width: 900, height: 600),
+                anchorFrame: NSRect(x: 0, y: 0, width: 900, height: 600),
+                matchedSession: nil,
+                matchedITermUUID: "AA-BB",
+                isITerm: true,
+                isOccludedAtDefaultCorner: false,
+                needsZOrderSync: false
+            )
+        }
+
+        // 1. Default-off invariant: zero AppleScript calls
+        let t0 = WindowTracker()
+        let cfg = try JSONDecoder().decode(HexmossConfig.self, from: Data("{}".utf8))
+        let mal = try JSONDecoder().decode(HexmossConfig.self, from: Data("{\"iterm_automation\":\"yes\"}".utf8))
+        check(!cfg.itermAutomation && !mal.itermAutomation && !t0.itermAutomationEnabled, "default opt-in must be false")
+        t0.triggerImmediateTextScan()
+        t0.refreshITermTabsIfRunning()
+        t0.retryITermAutomation()
+        for _ in 0..<8 {
+            let ok = await request(t0, "AA-BB", "/dev/ttys001")
+            check(!ok, "default disabled focus must be false")
+        }
+        check(rec.logs().isEmpty, "default disabled must make 0 osascript calls")
+
+        // 2. I-02 Swift title synthesis never populates workspace
+        let synth = t0.synthesizeAgyEvent(fromTitle: "◈ agy · /Users/SyntheticUser/Private", sessionUUID: "AA-BB")
+        check(synth.workspace == nil && synth.approvalTargetTag(includeTTY: true) == "agy", "synth leaked workspace")
+
+        // 3. J-03 CLI -> JSON -> Swift end-to-end (both focusITermSession(for:) AND 2-arg focusITermSession(uuid:tty:))
+        let entries = try JSONDecoder().decode([J03Entry].self, from: Data(contentsOf: URL(fileURLWithPath: j03ManifestPath)))
+        let tID = WindowTracker()
+        tID.itermAutomationEnabled = true
+        for e in entries {
+            let ev = try JSONDecoder.hexmossEventDecoder().decode(StateEvent.self, from: Data(contentsOf: URL(fileURLWithPath: e.path)))
+            for useEventOverload in [true, false] {
+                rec.reset("ok")
+                let ok = useEventOverload ? await requestEvent(tID, ev) : await request(tID, ev.terminalSessionID, ev.terminalTTY)
+                let logs = rec.logs()
+                check(ok == e.expectOK, "J-03 \(e.name) overload=\(useEventOverload) ok=\(ok) want=\(e.expectOK)")
+                check(logs.count == (e.expectOK ? 1 : 0), "J-03 \(e.name) overload=\(useEventOverload) calls=\(logs.count)")
+                if e.expectUUID {
+                    check(logs[0].contains("(unique ID of s) is \"AA-BB\"") && !logs[0].contains("tty of s"), "J-03 uuid script mismatch")
+                } else if e.expectTTY {
+                    check(logs[0].contains("(tty of s) is \"/dev/ttys001\"") && !logs[0].contains("unique ID of s"), "J-03 tty script mismatch")
+                }
+            }
+        }
+        // NOT_FOUND with valid UUID must not fall back to TTY
+        rec.reset("missing")
+        let missingOK = await request(tID, "AA-BB", "/dev/ttys001")
+        check(!missingOK && rec.logs().count == 1 && !rec.logs()[0].contains("tty of s"), "NOT_FOUND fallback")
+
+        // 4. J-01 Cross-queue denial propagation (5 rounds x all 3 first-denial paths + retry + cross-queue race + I-01 hold modes)
+        for round in 1...5 {
+            // 4a. Each of the 3 entry points (scan, query, select) receiving -1743 FIRST must immediately block ALL 3 queues!
+            for firstEntry in ["scan", "query", "select"] {
+                let tr = WindowTracker()
+                seedConnected(tr)
+                rec.reset("deny-first")
+                var statusEvents: [ITermBridgeStatus] = []
+                tr.onStatusChanged = { statusEvents.append($0) }
+
+                if firstEntry == "scan" {
+                    tr.triggerImmediateTextScan()
+                } else if firstEntry == "query" {
+                    tr.refreshITermTabsIfRunning()
+                } else {
+                    let ok = await request(tr, "AA-BB", nil)
+                    check(!ok, "select deny-first should return false")
+                }
+
+                // Wait for denial to propagate to @MainActor
+                for _ in 0..<150 {
+                    if tr.itermStatus == .denied { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                check(tr.itermStatus == .denied, "round \(round) \(firstEntry): status=\(tr.itermStatus) calls=\(rec.logs().count)")
+                check(statusEvents.contains(.denied), "round \(round) \(firstEntry): onStatusChanged(.denied) missing")
+                check(rec.logs().count == 1, "round \(round) \(firstEntry): expected 1 call, got \(rec.logs().count)")
+
+                // Now invoke ALL 3 paths while denied: ZERO new osascript calls allowed!
+                tr.triggerImmediateTextScan()
+                tr.refreshITermTabsIfRunning()
+                let selAfter = await request(tr, "after-denied", nil)
+                try await Task.sleep(nanoseconds: 60_000_000)
+                check(!selAfter, "round \(round) \(firstEntry): select after denial succeeded")
+                check(rec.logs().count == 1, "round \(round) \(firstEntry): cross-queue leak! calls=\(rec.logs().count)")
+
+                // Explicit user retry clears denial and restores execution
+                rec.reset("ok")
+                tr.retryITermAutomation()
+                for _ in 0..<150 {
+                    if tr.itermStatus == .connected { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                check(tr.itermStatus == .connected, "round \(round) \(firstEntry): retry did not reconnect (status=\(tr.itermStatus))")
+                let retrySelOK = await request(tr, "AA-BB", nil)
+                check(retrySelOK, "round \(round) \(firstEntry): select after retry failed")
+            }
+
+            // 4b. Deterministic cross-queue invalidation: selectSession #1 held in-flight and #2 queued on
+            //     iterm-bridge; concurrent text scan on text-dodge receives -1743 -> immediately invalidates
+            //     #1's stale result AND cancels #2 BEFORE it can enter osascript!
+            do {
+                let tr = WindowTracker()
+                seedConnected(tr)
+                rec.reset("cross-queue-scan-deny")
+                var completions = [Bool]()
+                tr.focusITermSession(uuid: "first", tty: nil) { completions.append($0) }
+                for _ in 0..<400 {
+                    if rec.hasArrived() { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                check(rec.hasArrived(), "round \(round) cross-queue-scan-deny first never arrived")
+                tr.focusITermSession(uuid: "second", tty: nil) { completions.append($0) }
+                tr.triggerImmediateTextScan()
+                for _ in 0..<400 {
+                    if tr.itermStatus == .denied { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                check(tr.itermStatus == .denied, "round \(round) cross-queue-scan-deny status=\(tr.itermStatus)")
+                rec.releaseHeld()
+                for _ in 0..<400 {
+                    if completions.count >= 2 { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                let logs = rec.logs()
+                check(completions == [false, false], "round \(round) cross-queue-scan-deny completions=\(completions)")
+                check(logs.count == 2 && !logs.contains(where: { $0.contains("\"second\"") }), "round \(round) cross-queue-scan-deny leaked second! calls=\(logs.count)")
+                let after = await request(tr, "third", nil)
+                check(!after && rec.logs().count == 2, "round \(round) cross-queue-scan-deny third leaked")
+            }
+
+            // 4c. Same-queue hold-deny, hold-disable, hold-bounce (I-01 anti-regression)
+            for kind in ["hold-deny", "hold-disable", "hold-bounce"] {
+                let tr = WindowTracker()
+                tr.itermAutomationEnabled = true
+                rec.reset(kind)
+                var completions = [Bool]()
+                tr.focusITermSession(uuid: "first", tty: nil) { completions.append($0) }
+                for _ in 0..<400 {
+                    if rec.hasArrived() { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                check(rec.hasArrived(), "round \(round) \(kind) never arrived")
+                tr.focusITermSession(uuid: "second", tty: nil) { completions.append($0) }
+                if kind == "hold-disable" {
+                    tr.itermAutomationEnabled = false
+                } else if kind == "hold-bounce" {
+                    tr.itermAutomationEnabled = false
+                    tr.itermAutomationEnabled = true
+                }
+                rec.releaseHeld()
+                for _ in 0..<400 {
+                    if completions.count >= 2 { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                check(completions == [false, false] && rec.logs().count == 1 && !rec.logs()[0].contains("\"second\""), "round \(round) \(kind) completions=\(completions) calls=\(rec.logs().count)")
+                let third = await request(tr, "third", nil)
+                check(third == (kind == "hold-bounce"), "round \(round) \(kind) third=\(third)")
+                check((tr.itermStatus == .denied) == (kind == "hold-deny"), "round \(round) \(kind) status=\(tr.itermStatus)")
+            }
+        }
+        print("  PASS: Swift WindowTracker J-01 (5 rounds x cross-queue/retry/race/hold), J-03 (CLI->Swift 8x2), I-02 passed!")
+    }
+}
+"""
+        (tmp / "TrackerRegressions.swift").write_text(tracker_swift)
+        subprocess.run(
+            [
+                "swiftc", "-O", "-parse-as-library",
+                str(REPO / "macos/Sources/Models.swift"),
+                str(REPO / "macos/Sources/ConfigStore.swift"),
+                str(REPO / "macos/Sources/TextTerrainEngine.swift"),
+                str(tmp / "WindowTracker.swift"),
+                str(tmp / "TrackerRegressions.swift"),
+                "-o", str(tmp / "tracker-regressions"),
+            ],
+            check=True,
+        )
+        subprocess.run([str(tmp / "tracker-regressions"), str(j03_dir / "manifest.json")], check=True)
+
+        # ------------------------------------------------------------------
+        # Stage C: Swift StateWatcher + real Menu harness (J-02 UI + J-04 APFS + I-04/I-05/I-06)
+        # ------------------------------------------------------------------
+        print("[3/3] Compiling & running Swift StateWatcher + Menu harness (J-02 UI, J-04 APFS, I-04..I-06)...")
+        sw_src = (REPO / "macos/Sources/StateWatcher.swift").read_text()
+        sw_open = sw_src.replace("private struct StateScanSnapshot", "struct StateScanSnapshot").replace(
+            "private final class StateScannerEngine", "final class StateScannerEngine"
+        )
+        (tmp / "StateWatcher.swift").write_text(sw_open)
+
+        main_src = (REPO / "macos/Sources/main.swift").read_text()
+        fn_live = extract_swift_func(main_src, "private func allLiveApprovalSessions(").replace("private func ", "func ")
+        fn_active = extract_swift_func(main_src, "private func activeApprovalTarget(").replace("private func ", "func ")
+        fn_click = extract_swift_func(main_src, "@objc private func focusPendingApprovalFromMenu(").replace("@objc private func ", "func ")
+        fn_make = extract_swift_func(main_src, "private func makePendingApprovalMenuItem(").replace("private func ", "func ")
+        m_block = re.search(r"(let pendingApprovals = allLiveApprovalSessions\(\).*?menu\.addItem\(moreRoot\)\n        \})", main_src, re.S)
+        assert m_block, "failed to extract pendingApprovals menu block"
+        menu_rows_block = m_block.group(1)
+
+        menu_swift = f"""
+import AppKit
+import Foundation
+
+struct J04Pair: Decodable {{
+    let name: String
+    let bothDir: String
+    let afterStopDir: String
+}}
+
+final class ProbeMenu: NSObject {{
+    var allLiveSessions = [StateEvent]()
+    var activeEvent: StateEvent?
+    var fallbackEvent: StateEvent?
+    var uiLocale: UILocale = .zh
+    var focusedKeys = [String]()
+    var menuRebuilds = 0
+    var toasts = [String]()
+
+    func t(_ zh: String, _ en: String) -> String {{ uiLocale == .zh ? zh : en }}
+    func menuSymbol(_ name: String) -> NSImage? {{ nil }}
+    func focusSession(_ ev: StateEvent) {{ focusedKeys.append(ev.sessionIdentityKey) }}
+    func rebuildStatusMenu() {{ menuRebuilds += 1 }}
+    func showToast(_ msg: String, accent: NSColor, duration: TimeInterval) {{ toasts.append(msg) }}
+
+    {fn_live}
+    {fn_active}
+    @objc {fn_click}
+    {fn_make}
+
+    func buildApprovalMenu() -> NSMenu {{
+        let menu = NSMenu()
+        {menu_rows_block}
+        return menu
+    }}
+}}
+
+private final class Sink: @unchecked Sendable {{
+    let sem = DispatchSemaphore(value: 0)
+    var current: StateScanSnapshot?
+    func scan(_ e: StateScannerEngine) -> StateScanSnapshot {{
+        e.scheduleScan(forceEmit: false) {{ s in
+            self.current = s
+            self.sem.signal()
+        }}
+        precondition(sem.wait(timeout: .now() + 5) == .success)
+        return current!
+    }}
+}}
+
+@main struct MenuAndWatcherRegressions {{
+    static func main() throws {{
+        let j02ListPath = CommandLine.arguments[1]
+        let j04ManifestPath = CommandLine.arguments[2]
+        let scratchPath = CommandLine.arguments[3]
+        let decoder = JSONDecoder.hexmossEventDecoder()
+        let sink = Sink()
+
+        func makeEngine(_ dir: URL) -> StateScannerEngine {{
+            StateScannerEngine(
+                stateURL: dir.appendingPathComponent("state.json"),
+                sessionsDirURL: dir.appendingPathComponent("sessions"),
+                profileURL: dir.appendingPathComponent("profile.json"),
+                legacySessionsDirURL: dir.appendingPathComponent("legacy/sessions"),
+                legacyStateURL: dir.appendingPathComponent("legacy/state.json")
+            )
+        }}
+
+        // 1. J-02 UI check: CLI-generated legacy Codex approval JSON never displays command/env/path in menu or pill
+        let j02Paths = try JSONDecoder().decode([String].self, from: Data(contentsOf: URL(fileURLWithPath: j02ListPath)))
+        for p in j02Paths {{
+            let ev = try decoder.decode(StateEvent.self, from: Data(contentsOf: URL(fileURLWithPath: p)))
+            let menuTitle = ev.approvalMenuTitle(for: .zh)
+            let pill = ev.compactApprovalPill(for: .zh, pendingCount: 1)
+            precondition(menuTitle == "待审批：Codex · demo", "J-02 unexpected menu title: \\(menuTitle)")
+            precondition(pill == "◈ 待审批 · Codex · demo", "J-02 unexpected pill: \\(pill)")
+            for bad in ["DEMO_KEY", "OX17", "/Users/Example", "make"] {{
+                precondition(!menuTitle.contains(bad) && !pill.contains(bad))
+            }}
+        }}
+        // Defense-in-depth: even hand-crafted JSON with KEY=VAL or /path in label is suppressed in cleanToolLabel
+        let rawBadLabel = try decoder.decode(StateEvent.self, from: Data(#"{{"version":1,"source":"codex","state":"waiting_approval","label":"SECRET=1","workspace":"demo"}}"#.utf8))
+        precondition(rawBadLabel.cleanToolLabel == nil)
+
+        // 2. J-04 End-to-End CLI -> APFS -> Swift scanner, menu, badge & stale click
+        let j04Pairs = try JSONDecoder().decode([J04Pair].self, from: Data(contentsOf: URL(fileURLWithPath: j04ManifestPath)))
+        for pair in j04Pairs {{
+            let bothSnap = sink.scan(makeEngine(URL(fileURLWithPath: pair.bothDir, isDirectory: true)))
+            let probe = ProbeMenu()
+            probe.allLiveSessions = bothSnap.aliveSessions
+            probe.fallbackEvent = bothSnap.fallbackEvent
+            let pendingBoth = probe.allLiveApprovalSessions()
+            precondition(pendingBoth.count == 2, "J-04 \\(pair.name): expected 2 pending approvals in Swift, got \\(pendingBoth.count)")
+            let menuBoth = probe.buildApprovalMenu()
+            precondition(menuBoth.items.count == 2)
+            let pillBoth = probe.activeApprovalTarget()!.compactApprovalPill(for: .zh, pendingCount: pendingBoth.count)
+            precondition(pillBoth.hasPrefix("◈ 2待审批 · Codex · "), "J-04 \\(pair.name): unexpected pill \\(pillBoth)")
+
+            // Click each of the 2 rows -> focuses distinct keys
+            probe.focusPendingApprovalFromMenu(menuBoth.items[0])
+            probe.focusPendingApprovalFromMenu(menuBoth.items[1])
+            precondition(probe.focusedKeys.count == 2 && probe.focusedKeys[0] != probe.focusedKeys[1])
+
+            // After Stop(A): ONLY B remains waiting_approval in Swift!
+            let stopSnap = sink.scan(makeEngine(URL(fileURLWithPath: pair.afterStopDir, isDirectory: true)))
+            probe.allLiveSessions = stopSnap.aliveSessions
+            probe.fallbackEvent = stopSnap.fallbackEvent
+            let pendingAfter = probe.allLiveApprovalSessions()
+            precondition(pendingAfter.count == 1 && pendingAfter[0].workspace == "proj-b", "J-04 \\(pair.name): after Stop(A) expected only proj-b, got \\(pendingAfter)")
+
+            // Clicking the now-expired proj-a menu item must NOT jump to proj-b (I-04)
+            let projARow = menuBoth.items.first(where: {{ $0.title.contains("proj-a") }})!
+            let beforeClicks = probe.focusedKeys.count
+            probe.focusPendingApprovalFromMenu(projARow)
+            precondition(probe.focusedKeys.count == beforeClicks, "J-04/I-04 \\(pair.name): expired row jumped to proj-b!")
+        }}
+
+        // 3. I-05 (7/7 reachable via overflow submenu) + I-06 (source/sessionKey/terminalProgram/expiry + zero heartbeat churn)
+        let base = URL(fileURLWithPath: scratchPath, isDirectory: true)
+        let fm = FileManager.default
+        let sdir = base.appendingPathComponent("sessions")
+        try fm.createDirectory(at: sdir, withIntermediateDirectories: true)
+        let fb = base.appendingPathComponent("state.json")
+        let t = Date()
+        let iso = ISO8601DateFormatter()
+        func makeEv(n: Int, src: String = "codex", ws: String = "lab", sid: String = "", sk: String? = nil, prog: String = "iTerm.app", state: String = "waiting_approval", sec: Double = 0) throws -> Data {{
+            var raw: [String: Any] = [
+                "version": 1, "source": src, "state": state,
+                "session_id": sid.isEmpty ? "proj-\\(n)" : sid,
+                "terminal_session_id": "TT\\(n)", "terminal_tty": "/dev/ttys00\\(n)",
+                "workspace": ws, "terminal_program": prog, "label": "Bash",
+                "updated_at": iso.string(from: t.addingTimeInterval(sec == 0 ? -Double(n) : sec))
+            ]
+            if let sk {{ raw["session_key"] = sk }}
+            return try JSONSerialization.data(withJSONObject: raw)
+        }}
+        for i in 1...7 {{
+            try makeEv(n: i).write(to: sdir.appendingPathComponent("ev-\\(i).json"))
+        }}
+        try makeEv(n: 8, src: "claude", sid: "expired", sec: -400).write(to: sdir.appendingPathComponent("ev-8.json"))
+        try makeEv(n: 1).write(to: fb)
+
+        let snap = sink.scan(makeEngine(base))
+        let probe7 = ProbeMenu()
+        probe7.allLiveSessions = snap.aliveSessions
+        probe7.fallbackEvent = snap.fallbackEvent
+        let m7 = probe7.buildApprovalMenu()
+        precondition(m7.items.count == 6 && m7.items[5].submenu?.items.count == 2)
+
+        // I-06 signature & heartbeat coalescing
+        let sep = base.appendingPathComponent("sep")
+        try fm.createDirectory(at: sep, withIntermediateDirectories: true)
+        let eSep = makeEngine(sep)
+        func scanSep(_ data: Data) throws -> StateScanSnapshot {{
+            try data.write(to: sep.appendingPathComponent("state.json"), options: .atomic)
+            return sink.scan(eSep)
+        }}
+        let s1 = try scanSep(makeEv(n: 9, src: "codex", sid: "same64", sk: "lsid:codex:00000000000000000000000000000001", sec: -260))
+        let s2 = try scanSep(makeEv(n: 9, src: "codex", sid: "same64", sk: "lsid:codex:00000000000000000000000000000002", sec: -260))
+        let s3 = try scanSep(makeEv(n: 9, src: "claude", sid: "same64", sk: "lsid:claude:00000000000000000000000000000002", sec: -260))
+        let s4 = try scanSep(makeEv(n: 9, src: "claude", sid: "same64", sk: "lsid:claude:00000000000000000000000000000002", prog: "ghostty", sec: -260))
+        let s5 = try scanSep(makeEv(n: 9, src: "claude", sid: "same64", sk: "lsid:claude:00000000000000000000000000000002", prog: "ghostty", sec: -2))
+        precondition(s1.signature != s2.signature, "session_key change must change signature")
+        precondition(s2.signature != s3.signature, "source change must change signature")
+        precondition(s3.signature != s4.signature, "terminalProgram change must change signature")
+        precondition(s4.signature != s5.signature, "approval expiry refresh must change signature")
+
+        let bucketBase = floor(t.timeIntervalSince1970 / 15.0) * 15.0 + 2.0
+        let w1 = try scanSep(makeEv(n: 10, state: "working", sec: bucketBase - t.timeIntervalSince1970))
+        let w2 = try scanSep(makeEv(n: 10, state: "working", sec: (bucketBase + 3.0) - t.timeIntervalSince1970))
+        precondition(w1.signature == w2.signature && w2.modelDidChange)
+        let w3 = sink.scan(eSep)
+        precondition(w2.signature == w3.signature && !w3.modelDidChange)
+
+        print("  PASS: Swift Menu + StateWatcher J-02 UI (7+1), J-04 APFS (4/4 pairs), I-04..I-06 passed!")
+    }}
+}}
+"""
+        (tmp / "MenuAndWatcherRegressions.swift").write_text(menu_swift)
+        subprocess.run(
+            [
+                "swiftc", "-O", "-parse-as-library",
+                str(REPO / "macos/Sources/Models.swift"),
+                str(tmp / "StateWatcher.swift"),
+                str(tmp / "MenuAndWatcherRegressions.swift"),
+                "-o", str(tmp / "menu-watcher-regressions"),
+            ],
+            check=True,
+        )
+        j02_list_path = j02_dir / "files.json"
+        j02_list_path.write_text(json.dumps(j02_files))
+        scratch = tmp / "scratch"
+        scratch.mkdir()
+        subprocess.run(
+            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch)],
+            check=True,
+        )
+        print("ALL macOS Go-CLI <-> Swift regressions (J-01..J-04 & I-01..I-07) PASSED!")
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

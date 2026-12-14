@@ -469,9 +469,12 @@ struct StateEvent: Decodable, Equatable {
     let workspace: String?
     let contextPercent: Int?
     let sessionID: String?
+    let sessionKey: String?
     let terminalProgram: String?
     let terminalSessionID: String?
+    let terminalSessionIDInvalid: Bool?
     let terminalTTY: String?
+    let terminalTTYInvalid: Bool?
     let hostPID: Int?
     let updatedAt: Date?
     let rawEvent: String?
@@ -487,9 +490,12 @@ struct StateEvent: Decodable, Equatable {
         case workspace
         case contextPercent = "context_percent"
         case sessionID = "session_id"
+        case sessionKey = "session_key"
         case terminalProgram = "terminal_program"
         case terminalSessionID = "terminal_session_id"
+        case terminalSessionIDInvalid = "terminal_session_id_invalid"
         case terminalTTY = "terminal_tty"
+        case terminalTTYInvalid = "terminal_tty_invalid"
         case hostPID = "host_pid"
         case updatedAt = "updated_at"
         case rawEvent = "raw_event"
@@ -566,18 +572,29 @@ struct StateEvent: Decodable, Equatable {
     }
 
     var shortTTYName: String? {
+        guard terminalTTYInvalid != true else { return nil }
         let raw = (terminalTTY ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return nil }
-        if raw.hasPrefix("/dev/") {
-            let trimmed = String(raw.dropFirst(5))
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        return raw
+        guard raw.hasPrefix("/dev/tty"), !raw.contains("..") else { return nil }
+        let trimmed = String(raw.dropFirst(5))
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var cleanToolLabel: String? {
         let raw = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
+        // Defense-in-depth: never render env assignments or filesystem paths as tool labels.
+        if raw.contains("=") || raw.hasPrefix("/") || raw.hasPrefix("\\") || raw.hasPrefix("~") || raw.contains("\\") {
+            return nil
+        }
+        let scalars = raw.unicodeScalars
+        if scalars.count >= 2 {
+            let first = scalars[scalars.startIndex].value
+            let second = scalars[scalars.index(after: scalars.startIndex)].value
+            let isAlpha = (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A)
+            if isAlpha && second == 0x3A {
+                return nil
+            }
+        }
         switch raw.lowercased() {
         case "approve?", "approval?", "waiting_approval", "working", "thinking", "idle", "error":
             return nil
@@ -591,15 +608,60 @@ struct StateEvent: Decodable, Equatable {
         return raw.isEmpty ? "generic" : raw
     }
 
-    /// Logical session identity prioritizing `(source, session_id)` so concurrent
-    /// AI CLI threads sharing one terminal pane never clobber or deduplicate one
-    /// another. Terminal identifiers are used only as fallback when `session_id`
-    /// is absent.
+    /// Validated canonical logical session digest (`lsid:<source>:<32hex>`) produced
+    /// by Go from the full untruncated, case-sensitive session ID.
+    var validatedSessionKey: String? {
+        guard let raw = sessionKey, raw.hasPrefix("lsid:") else { return nil }
+        let rest = raw.dropFirst(5)
+        guard let colonIdx = rest.firstIndex(of: ":") else { return nil }
+        let src = rest[..<colonIdx]
+        let hex = rest[rest.index(after: colonIdx)...]
+        guard !src.isEmpty, src.count <= 32, hex.count == 32 else { return nil }
+        for s in src.unicodeScalars {
+            let v = s.value
+            let ok = (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39) || v == 0x2D || v == 0x5F
+            if !ok { return nil }
+        }
+        for s in hex.unicodeScalars {
+            let v = s.value
+            let ok = (v >= 0x30 && v <= 0x39) || (v >= 0x61 && v <= 0x66)
+            if !ok { return nil }
+        }
+        return raw
+    }
+
+    /// Validated ASCII terminal session ID, returning nil for absent or invalid values.
+    var validTerminalSessionID: String? {
+        guard terminalSessionIDInvalid != true, let raw = terminalSessionID, !raw.isEmpty else {
+            return nil
+        }
+        let scalars = Array(raw.unicodeScalars)
+        guard scalars.count <= 96, let first = scalars.first else { return nil }
+        let fv = first.value
+        guard (fv >= 0x30 && fv <= 0x39) || (fv >= 0x41 && fv <= 0x5A) || (fv >= 0x61 && fv <= 0x7A) else {
+            return nil
+        }
+        for s in scalars {
+            let v = s.value
+            let ok = (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+                || v == 0x2D || v == 0x5F || v == 0x2E || v == 0x3A
+            if !ok { return nil }
+        }
+        return raw
+    }
+
+    /// Logical session identity prioritizing the full-length canonical `session_key`
+    /// digest (falling back to `(source, session_id)` for legacy state files), so
+    /// concurrent threads sharing a terminal pane, differing past char 64, differing
+    /// by trailing punctuation, or differing by case never collide.
     var logicalSessionIdentity: String? {
+        if let sk = validatedSessionKey {
+            return sk
+        }
         if let sid = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
             return "lsid:\(normalizedSourceKey):\(sid)"
         }
-        if let tsid = terminalSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !tsid.isEmpty {
+        if let tsid = validTerminalSessionID {
             return "tsid:\(tsid.lowercased())"
         }
         if let tty = shortTTYName { return "tty:\(tty.lowercased())" }

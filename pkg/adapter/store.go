@@ -75,61 +75,39 @@ func SessionsDir(statePath string) string {
 	return filepath.Join(filepath.Dir(statePath), "sessions")
 }
 
-// SessionFileKey derives a safe, stable filename stem for persisting ev inside
-// SessionsDir, prioritizing logical session identity (source + session_id) so
-// multiple threads sharing one terminal pane never clobber one another, then
-// falling back to terminal session ID -> TTY -> host PID.
+// SessionFileKey derives a collision-free, lowercase (case-insensitive-FS safe)
+// filename stem for persisting ev inside SessionsDir. It prioritizes the
+// canonical full-length, case-sensitive logical session key (source + session_id)
+// so threads sharing a terminal pane, differing after char 64, differing by
+// trailing punctuation, or differing only by case on APFS never collide.
 func SessionFileKey(ev Event) string {
-	var kind, raw string
-	if sid := strings.TrimSpace(ev.SessionID); sid != "" {
-		src := strings.ToLower(strings.TrimSpace(string(ev.Source)))
-		if src == "" {
-			src = string(SourceGeneric)
-		}
-		kind = src
-		raw = sid
-	} else if tsid := strings.TrimSpace(ev.TerminalSessionID); tsid != "" {
-		kind = "term"
-		raw = tsid
-	} else if tty := strings.TrimSpace(ev.TerminalTTY); tty != "" {
-		kind = "tty"
-		raw = tty
-	} else if ev.HostPID > 0 {
-		return fmt.Sprintf("pid-%d", ev.HostPID)
-	} else {
-		return ""
+	// 1. Canonical logical session key (source + full untruncated session_id).
+	sk := ev.SessionKey
+	if !IsValidSessionKey(sk) {
+		sk = CanonicalLogicalSessionKey(ev.Source, ev.SessionID)
 	}
-	return sanitizeSessionFileKey(kind, raw)
-}
+	if IsValidSessionKey(sk) {
+		// "lsid:<src>:<32hex>" -> "lsid_<src>_<32hex>" (all lowercase ASCII).
+		return strings.ReplaceAll(sk, ":", "_")
+	}
 
-func sanitizeSessionFileKey(kind, raw string) string {
-	full := kind + "__" + raw
-	var b strings.Builder
-	needsHash := false
-	for _, r := range full {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			if b.Len() < 52 {
-				b.WriteRune(r)
-			} else {
-				needsHash = true
-			}
-		} else {
-			needsHash = true
-			if b.Len() < 52 {
-				b.WriteByte('_')
-			}
-		}
+	// 2. Fallback: valid terminal session ID (case-insensitive UUID).
+	if !ev.TerminalSessionIDInvalid && IsValidTerminalSessionID(ev.TerminalSessionID) {
+		sum := sha256.Sum256([]byte("tsid\x00" + strings.ToLower(ev.TerminalSessionID)))
+		return fmt.Sprintf("tsid_%x", sum[:16])
 	}
-	stem := strings.Trim(b.String(), "_-")
-	if stem == "" {
-		needsHash = true
-		stem = "session"
+
+	// 3. Fallback: valid terminal TTY.
+	if !ev.TerminalTTYInvalid && IsValidTerminalTTY(ev.TerminalTTY) {
+		sum := sha256.Sum256([]byte("tty\x00" + ev.TerminalTTY))
+		return fmt.Sprintf("tty_%x", sum[:16])
 	}
-	if needsHash {
-		sum := sha256.Sum256([]byte(kind + "\x00" + raw))
-		return fmt.Sprintf("%s_%x", stem, sum[:4])
+
+	// 4. Fallback: host PID.
+	if ev.HostPID > 0 {
+		return fmt.Sprintf("pid-%d", ev.HostPID)
 	}
-	return stem
+	return ""
 }
 
 // WriteEventAtomic persists ev to path using write-temp + rename so concurrent

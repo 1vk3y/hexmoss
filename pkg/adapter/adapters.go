@@ -548,10 +548,9 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 	switch strings.ToLower(strings.TrimSpace(p.Type)) {
 	case "approval-requested", "exec-approval-request", "apply-patch-approval-request":
 		ev.State = sprite.StateWaitingApproval
+		// Only trusted tool metadata may populate approval labels; never extract
+		// raw command text (which may contain env assignments, secrets, or paths).
 		ev.Label = shortToolLabel(p.ToolName)
-		if ev.Label == "" {
-			ev.Label = shortToolLabel(extractFlexibleField(p.Command, "command", "cmd"))
-		}
 		if ev.Label == "" {
 			ev.Label = "approve?"
 		}
@@ -780,6 +779,16 @@ func shortToolLabel(tool string) string {
 	}
 	if fields := strings.Fields(t); len(fields) > 0 {
 		t = fields[0]
+	}
+	// Never treat env-var assignments (KEY=VAL), filesystem paths, or Windows
+	// drive prefixes as a safe tool display name.
+	if strings.Contains(t, "=") ||
+		strings.HasPrefix(t, "/") ||
+		strings.HasPrefix(t, "\\") ||
+		strings.HasPrefix(t, "~") ||
+		strings.Contains(t, "\\") ||
+		(len(t) >= 2 && isASCIIAlpha(t[0]) && t[1] == ':') {
+		return ""
 	}
 	return sprite.TruncateToWidth(t, 18)
 }

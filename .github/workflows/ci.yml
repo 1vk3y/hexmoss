@@ -40,3 +40,6 @@ jobs:
 
       - name: Build native Swift Hexmoss.app & bundled CLI
         run: ./macos/build.sh
+
+      - name: Run offline Go-CLI <-> Swift macOS regressions
+        run: python3 scripts/test_macos_regressions.py

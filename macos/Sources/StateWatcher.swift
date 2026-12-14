@@ -218,7 +218,7 @@ private final class StateScannerEngine: @unchecked Sendable {
     private static func eventSignaturePart(_ ev: StateEvent, prefix: String, now: Date) -> String {
         let (eff, stale) = ev.effectiveState(now: now)
         let bucket = validityBucket(for: ev, effectiveState: eff)
-        return "\(prefix)\(ev.normalizedSourceKey)|\(ev.sessionID ?? "")|\(ev.terminalProgram ?? "")|\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(ev.workspace ?? "")|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)|\(bucket)"
+        return "\(prefix)\(ev.normalizedSourceKey)|\(ev.sessionKey ?? "")|\(ev.sessionID ?? "")|\(ev.terminalProgram ?? "")|\(ev.terminalSessionID ?? "")|\(ev.terminalSessionIDInvalid == true)|\(ev.terminalTTY ?? "")|\(ev.terminalTTYInvalid == true)|\(ev.hostPID ?? 0)|\(ev.workspace ?? "")|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)|\(bucket)"
     }
 
     private func performScan(forceEmit: Bool, invalidateProfileCache: Bool) -> StateScanSnapshot {

@@ -1652,7 +1652,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (bundleID == nil && currentAnchor?.isITerm == true)
 
         if isITermTarget && itermAutomation && tracker.itermStatus != .denied {
-            tracker.focusITermSession(uuid: ev.terminalSessionID, tty: ev.terminalTTY) { [weak self] matched in
+            tracker.focusITermSession(for: ev) { [weak self] matched in
                 guard let self = self else { return }
                 if matched && self.itermAutomation && self.tracker.itermStatus != .denied {
                     self.showToast(

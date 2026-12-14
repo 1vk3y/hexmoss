@@ -135,8 +135,66 @@ private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5
     return (outStr, errStr, proc.terminationStatus, false)
 }
 
+/// Single synchronized source of truth for iTerm2 Automation authorization &
+/// generation across ALL background AppleScript queues (`query`, `selectSession`,
+/// and `ITermTextDodgeScanner.scan`). A `-1743` denial or opt-in toggle from ANY
+/// queue immediately blocks new executions and invalidates queued tasks everywhere.
+private final class ITermAuthorizationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = false
+    private var denied = false
+    private var generation: UInt64 = 0
+
+    func setEnabled(_ value: Bool) {
+        lock.lock()
+        enabled = value
+        generation &+= 1
+        if value {
+            denied = false
+        }
+        lock.unlock()
+    }
+
+    func resetDenied() {
+        lock.lock()
+        denied = false
+        generation &+= 1
+        lock.unlock()
+    }
+
+    func acquireTicket() -> (allowed: Bool, denied: Bool, generation: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (enabled && !denied, denied, generation)
+    }
+
+    func isValid(generation gen: UInt64) -> (valid: Bool, enabled: Bool, denied: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (enabled && !denied && generation == gen, enabled, denied)
+    }
+
+    /// Records a `-1743` denial from any queue, bumping `generation` so all queued
+    /// tasks across every queue are invalidated immediately. Returns true iff this
+    /// denial belonged to the active generation.
+    func recordDenied(forGeneration gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard enabled, generation == gen else {
+            return false
+        }
+        denied = true
+        generation &+= 1
+        return true
+    }
+
+    static func isAuthorizationDeniedStderr(_ stderr: String) -> Bool {
+        stderr.contains("-1743") || stderr.localizedCaseInsensitiveContains("not authorized to send Apple events")
+    }
+}
+
 /// Queries active iTerm2 windows and visible tab/pane layout off the main thread
-/// using isolated `/usr/bin/osascript` with pre-enqueue coalescing, synchronized
+/// using isolated `/usr/bin/osascript` with pre-enqueue coalescing, shared
 /// authorization/generation guards, and strict ASCII identifier validation.
 private final class ITermScriptRunner: @unchecked Sendable {
     enum ValidatedIdentifier: Equatable, Sendable {
@@ -152,12 +210,14 @@ private final class ITermScriptRunner: @unchecked Sendable {
         case cancelled
     }
 
+    private let authGate: ITermAuthorizationGate
     private let queue = DispatchQueue(label: "dev.hexmoss.iterm-bridge", qos: .utility)
-    private let stateLock = NSLock()
+    private let inFlightLock = NSLock()
     private var inFlight = false
-    private var enabled = false
-    private var denied = false
-    private var generation: UInt64 = 0
+
+    init(authGate: ITermAuthorizationGate) {
+        self.authGate = authGate
+    }
 
     private static let scriptSource = """
     tell application "iTerm2"
@@ -213,57 +273,31 @@ private final class ITermScriptRunner: @unchecked Sendable {
         return .valid(raw)
     }
 
-    func setEnabled(_ value: Bool) {
-        stateLock.lock()
-        enabled = value
-        generation &+= 1
-        if value {
-            denied = false
-        }
-        stateLock.unlock()
-    }
-
-    func resetDenied() {
-        stateLock.lock()
-        denied = false
-        generation &+= 1
-        stateLock.unlock()
-    }
-
     func query(completion: @escaping @Sendable ([CGWindowID: ITermVisibleTab], ITermBridgeStatus) -> Void) {
-        stateLock.lock()
-        guard enabled else {
-            stateLock.unlock()
-            completion([:], .idle)
+        let ticket = authGate.acquireTicket()
+        guard ticket.allowed else {
+            completion([:], ticket.denied ? .denied : .idle)
             return
         }
-        if denied {
-            stateLock.unlock()
-            completion([:], .denied)
-            return
-        }
+        inFlightLock.lock()
         if inFlight {
-            stateLock.unlock()
+            inFlightLock.unlock()
             return
         }
         inFlight = true
-        let gen = generation
-        stateLock.unlock()
+        inFlightLock.unlock()
+        let gen = ticket.generation
 
         queue.async {
             defer {
-                self.stateLock.lock()
+                self.inFlightLock.lock()
                 self.inFlight = false
-                self.stateLock.unlock()
+                self.inFlightLock.unlock()
             }
 
-            self.stateLock.lock()
-            let canRun = self.enabled && !self.denied && self.generation == gen
-            let stillEnabled = self.enabled
-            let nowDenied = self.denied
-            self.stateLock.unlock()
-            guard canRun else {
-                if stillEnabled && nowDenied {
+            let pre = self.authGate.isValid(generation: gen)
+            guard pre.valid else {
+                if pre.enabled && pre.denied {
                     completion([:], .denied)
                 }
                 return
@@ -271,32 +305,17 @@ private final class ITermScriptRunner: @unchecked Sendable {
 
             let res = runIsolatedOSAScript(Self.scriptSource, timeoutSeconds: 2.5)
             guard !res.timedOut, res.exitCode == 0, let raw = res.stdout else {
-                if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
-                    self.stateLock.lock()
-                    let sameGen = self.enabled && self.generation == gen
-                    if sameGen {
-                        self.denied = true
-                        self.generation &+= 1
-                    }
-                    self.stateLock.unlock()
-                    if sameGen {
+                if ITermAuthorizationGate.isAuthorizationDeniedStderr(res.stderr) {
+                    if self.authGate.recordDenied(forGeneration: gen) {
                         completion([:], .denied)
                     }
-                } else {
-                    self.stateLock.lock()
-                    let stillValid = self.enabled && !self.denied && self.generation == gen
-                    self.stateLock.unlock()
-                    if stillValid {
-                        completion([:], .unavailable)
-                    }
+                } else if self.authGate.isValid(generation: gen).valid {
+                    completion([:], .unavailable)
                 }
                 return
             }
 
-            self.stateLock.lock()
-            let stillValid = self.enabled && !self.denied && self.generation == gen
-            self.stateLock.unlock()
-            guard stillValid else { return }
+            guard self.authGate.isValid(generation: gen).valid else { return }
 
             var result: [CGWindowID: ITermVisibleTab] = [:]
             for line in raw.split(separator: "\n") {
@@ -379,23 +398,17 @@ private final class ITermScriptRunner: @unchecked Sendable {
             return
         }
 
-        stateLock.lock()
-        let allowedAtEnqueue = enabled && !denied
-        let wasDeniedAtEnqueue = denied
-        let gen = generation
-        stateLock.unlock()
-        guard allowedAtEnqueue else {
-            completion(wasDeniedAtEnqueue ? .denied : .cancelled)
+        let ticket = authGate.acquireTicket()
+        guard ticket.allowed else {
+            completion(ticket.denied ? .denied : .cancelled)
             return
         }
+        let gen = ticket.generation
 
         queue.async {
-            self.stateLock.lock()
-            let canRun = self.enabled && !self.denied && self.generation == gen
-            let nowDenied = self.denied
-            self.stateLock.unlock()
-            guard canRun else {
-                completion(nowDenied ? .denied : .cancelled)
+            let pre = self.authGate.isValid(generation: gen)
+            guard pre.valid else {
+                completion(pre.denied ? .denied : .cancelled)
                 return
             }
 
@@ -403,28 +416,16 @@ private final class ITermScriptRunner: @unchecked Sendable {
             guard !res.timedOut, res.exitCode == 0,
                   let out = res.stdout?.trimmingCharacters(in: .whitespacesAndNewlines),
                   out == "OK" else {
-                if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
-                    self.stateLock.lock()
-                    let sameGen = self.enabled && self.generation == gen
-                    if sameGen {
-                        self.denied = true
-                        self.generation &+= 1
-                    }
-                    self.stateLock.unlock()
-                    completion(sameGen ? .denied : .cancelled)
+                if ITermAuthorizationGate.isAuthorizationDeniedStderr(res.stderr) {
+                    let accepted = self.authGate.recordDenied(forGeneration: gen)
+                    completion(accepted ? .denied : .cancelled)
                     return
                 }
-                self.stateLock.lock()
-                let stillValid = self.enabled && !self.denied && self.generation == gen
-                self.stateLock.unlock()
-                completion(stillValid ? .notFound : .cancelled)
+                completion(self.authGate.isValid(generation: gen).valid ? .notFound : .cancelled)
                 return
             }
 
-            self.stateLock.lock()
-            let stillValid = self.enabled && !self.denied && self.generation == gen
-            self.stateLock.unlock()
-            completion(stillValid ? .focused : .cancelled)
+            completion(self.authGate.isValid(generation: gen).valid ? .focused : .cancelled)
         }
     }
 }
@@ -434,24 +435,16 @@ private final class ITermScriptRunner: @unchecked Sendable {
 /// picks a clear right-margin slot—or triggers ghost-fade when full-width code
 /// fills the entire right edge.
 private final class ITermTextDodgeScanner: @unchecked Sendable {
+    private let authGate: ITermAuthorizationGate
     private let queue = DispatchQueue(label: "dev.hexmoss.text-dodge", qos: .background)
     private let stateLock = NSLock()
     private var inFlight = false
-    private var enabled = false
-    private var denied = false
-    private var generation: UInt64 = 0
     private var lastSlot: Int = 0
     private var lastSlotSwitchAt: Date = .distantPast
     private var nextAllowedScanAt: Date = .distantPast
 
-    func setEnabled(_ value: Bool) {
-        stateLock.lock()
-        enabled = value
-        generation &+= 1
-        if value {
-            denied = false
-        }
-        stateLock.unlock()
+    init(authGate: ITermAuthorizationGate) {
+        self.authGate = authGate
     }
 
     private func buildScriptSource(targetSID: String?) -> String? {
@@ -510,20 +503,27 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
         preferredRightInset: CGFloat,
         preferredBottomInset: CGFloat,
         forceNow: Bool = false,
-        completion: @escaping @Sendable (TextAvoidanceResult?, TextTerrainMap?) -> Void
+        completion: @escaping @Sendable (TextAvoidanceResult?, TextTerrainMap?, Bool) -> Void
     ) {
         guard let scriptSrc = buildScriptSource(targetSID: expectedSessionUUID) else {
             return
         }
+        let ticket = authGate.acquireTicket()
+        guard ticket.allowed else {
+            if ticket.denied {
+                completion(nil, nil, true)
+            }
+            return
+        }
         let now = Date()
         stateLock.lock()
-        if !enabled || denied || inFlight || (!forceNow && now < nextAllowedScanAt) {
+        if inFlight || (!forceNow && now < nextAllowedScanAt) {
             stateLock.unlock()
             return
         }
         inFlight = true
-        let gen = generation
         stateLock.unlock()
+        let gen = ticket.generation
 
         queue.async {
             defer {
@@ -532,10 +532,13 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 self.stateLock.unlock()
             }
 
-            self.stateLock.lock()
-            let canRun = self.enabled && !self.denied && self.generation == gen
-            self.stateLock.unlock()
-            guard canRun else { return }
+            let pre = self.authGate.isValid(generation: gen)
+            guard pre.valid else {
+                if pre.enabled && pre.denied {
+                    completion(nil, nil, true)
+                }
+                return
+            }
 
             let t0 = CFAbsoluteTimeGetCurrent()
             let res = runIsolatedOSAScript(scriptSrc, timeoutSeconds: 2.5)
@@ -550,36 +553,40 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             }
             self.stateLock.lock()
             self.nextAllowedScanAt = nextAt
-            let stillValid = self.enabled && !self.denied && self.generation == gen
-            if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
-                if self.enabled && self.generation == gen {
-                    self.denied = true
-                    self.generation &+= 1
-                }
-            }
             self.stateLock.unlock()
 
-            guard stillValid, !res.timedOut, res.exitCode == 0, let raw = res.stdout, !raw.isEmpty else {
-                if stillValid {
-                    completion(nil, nil)
+            if ITermAuthorizationGate.isAuthorizationDeniedStderr(res.stderr) {
+                if self.authGate.recordDenied(forGeneration: gen) {
+                    completion(nil, nil, true)
                 }
                 return
             }
 
+            guard self.authGate.isValid(generation: gen).valid else { return }
+
+            let finish: (TextAvoidanceResult?, TextTerrainMap?) -> Void = { dec, ter in
+                completion(dec, ter, false)
+            }
+
+            guard !res.timedOut, res.exitCode == 0, let raw = res.stdout, !raw.isEmpty else {
+                finish(nil, nil)
+                return
+            }
+
             guard let nl = raw.firstIndex(of: "\n") else {
-                completion(nil, nil)
+                finish(nil, nil)
                 return
             }
             let header = raw[..<nl].split(separator: "\t")
             guard header.count >= 3,
                   let cols = Int(header[1]), cols >= 30,
                   let rows = Int(header[2]), rows >= 10 else {
-                completion(nil, nil)
+                finish(nil, nil)
                 return
             }
             let sid = String(header[0])
             if let exp = expectedSessionUUID, !exp.isEmpty, sid.caseInsensitiveCompare(exp) != .orderedSame {
-                completion(nil, nil)
+                finish(nil, nil)
                 return
             }
 
@@ -645,7 +652,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                     self.lastSlot = 0
                     self.lastSlotSwitchAt = now
                 }
-                completion(TextAvoidanceResult(
+                finish(TextAvoidanceResult(
                     slotIndex: 0,
                     insetRight: floor(preferredRightInset),
                     insetBottom: floor(slotInsets[0]),
@@ -657,7 +664,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
 
             // 2. Stay put if currently holding a clear vertical slot at user's column.
             if clearCurrentCol[cur] {
-                completion(TextAvoidanceResult(
+                finish(TextAvoidanceResult(
                     slotIndex: cur,
                     insetRight: floor(preferredRightInset),
                     insetBottom: floor(slotInsets[cur]),
@@ -673,7 +680,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 if forceNow || now.timeIntervalSince(self.lastSlotSwitchAt) >= 0.8 {
                     self.lastSlot = best
                     self.lastSlotSwitchAt = now
-                    completion(TextAvoidanceResult(
+                    finish(TextAvoidanceResult(
                         slotIndex: best,
                         insetRight: floor(preferredRightInset),
                         insetBottom: floor(slotInsets[best]),
@@ -681,7 +688,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                         ghostFade: false
                     ), terrainMap)
                 } else {
-                    completion(TextAvoidanceResult(
+                    finish(TextAvoidanceResult(
                         slotIndex: cur,
                         insetRight: floor(preferredRightInset),
                         insetBottom: floor(slotInsets[cur]),
@@ -701,7 +708,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 if clearRightCol[0] {
                     self.lastSlot = 0
                     self.lastSlotSwitchAt = now
-                    completion(TextAvoidanceResult(
+                    finish(TextAvoidanceResult(
                         slotIndex: 1,
                         insetRight: safeRightMargin,
                         insetBottom: floor(slotInsets[0]),
@@ -714,7 +721,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 if let bestR = rightCandidates.min(by: { abs(slotInsets[$0] - slotInsets[0]) < abs(slotInsets[$1] - slotInsets[0]) }) {
                     self.lastSlot = bestR
                     self.lastSlotSwitchAt = now
-                    completion(TextAvoidanceResult(
+                    finish(TextAvoidanceResult(
                         slotIndex: max(1, bestR),
                         insetRight: safeRightMargin,
                         insetBottom: floor(slotInsets[bestR]),
@@ -726,7 +733,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             }
 
             // 5. Full-width screen saturation: every pocket in both columns collides -> ghost fade 18% + click-through!
-            completion(TextAvoidanceResult(
+            finish(TextAvoidanceResult(
                 slotIndex: cur,
                 insetRight: floor(preferredRightInset),
                 insetBottom: floor(slotInsets[cur]),
@@ -772,10 +779,18 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
 final class WindowTracker {
     private static let agyTitlePrefixes = ["· agy", "✦ agy", "⚡ agy", "◈ agy", "✕ agy"]
 
-    private let itermRunner = ITermScriptRunner()
-    private let textScanner = ITermTextDodgeScanner()
+    private let authGate: ITermAuthorizationGate
+    private let itermRunner: ITermScriptRunner
+    private let textScanner: ITermTextDodgeScanner
     private var itermTabs: [CGWindowID: ITermVisibleTab] = [:]
     private(set) var itermStatus: ITermBridgeStatus = .idle
+
+    init() {
+        let gate = ITermAuthorizationGate()
+        self.authGate = gate
+        self.itermRunner = ITermScriptRunner(authGate: gate)
+        self.textScanner = ITermTextDodgeScanner(authGate: gate)
+    }
 
     private var geomTimer: Timer?
     private var itermTimer: Timer?
@@ -802,8 +817,7 @@ final class WindowTracker {
     var itermAutomationEnabled: Bool = false {
         didSet {
             guard itermAutomationEnabled != oldValue else { return }
-            itermRunner.setEnabled(itermAutomationEnabled)
-            textScanner.setEnabled(itermAutomationEnabled)
+            authGate.setEnabled(itermAutomationEnabled)
             if !itermAutomationEnabled {
                 stopITermAutomationTimers()
                 let hadStatus = (itermStatus != .idle)
@@ -918,10 +932,20 @@ final class WindowTracker {
 
     func retryITermAutomation() {
         guard itermAutomationEnabled else { return }
-        itermRunner.resetDenied()
-        textScanner.setEnabled(true)
+        authGate.resetDenied()
         itermStatus = .idle
         refreshITermTabsIfRunning()
+    }
+
+    private func handleAutomationDenied() {
+        guard itermAutomationEnabled else { return }
+        let changed = (itermStatus != .denied)
+        itermStatus = .denied
+        itermTabs = [:]
+        clearTextScanState()
+        if changed {
+            onStatusChanged?(.denied)
+        }
     }
 
     func resetTextDodgeSlot() {
@@ -951,6 +975,14 @@ final class WindowTracker {
 
     /// Best-effort jump to an exact iTerm2 window/tab/pane ONLY when the user has
     /// explicitly enabled `itermAutomationEnabled` and Automation is not denied.
+    func focusITermSession(for ev: StateEvent, completion: @escaping @MainActor (Bool) -> Void) {
+        guard ev.terminalSessionIDInvalid != true, ev.terminalTTYInvalid != true else {
+            completion(false)
+            return
+        }
+        focusITermSession(uuid: ev.terminalSessionID, tty: ev.terminalTTY, completion: completion)
+    }
+
     func focusITermSession(uuid: String?, tty: String?, completion: @escaping @MainActor (Bool) -> Void) {
         guard itermAutomationEnabled, itermStatus != .denied, isITermRunning() else {
             completion(false)
@@ -962,14 +994,8 @@ final class WindowTracker {
                     completion(false)
                     return
                 }
-                if result == .denied && self.itermAutomationEnabled {
-                    let changed = (self.itermStatus != .denied)
-                    self.itermStatus = .denied
-                    self.itermTabs = [:]
-                    self.clearTextScanState()
-                    if changed {
-                        self.onStatusChanged?(.denied)
-                    }
+                if result == .denied {
+                    self.handleAutomationDenied()
                 }
                 let ok = (result == .focused) && self.itermAutomationEnabled && self.itermStatus != .denied
                 completion(ok)
@@ -998,7 +1024,7 @@ final class WindowTracker {
     }
 
     private func refreshITermTabsIfRunning() {
-        guard itermAutomationEnabled, isAttachedMode else { return }
+        guard itermAutomationEnabled, isAttachedMode, itermStatus != .denied else { return }
         guard isITermRunning() else {
             if !itermTabs.isEmpty {
                 itermTabs = [:]
@@ -1020,6 +1046,10 @@ final class WindowTracker {
         itermRunner.query { [weak self] tabs, status in
             Task { @MainActor in
                 guard let self = self, self.itermAutomationEnabled else { return }
+                if status == .denied {
+                    self.handleAutomationDenied()
+                    return
+                }
                 let statusChanged = (self.itermStatus != status)
                 let tabsChanged = (self.itermTabs != tabs)
                 self.itermStatus = status
@@ -1065,9 +1095,14 @@ final class WindowTracker {
             preferredRightInset: prefRight,
             preferredBottomInset: prefBottom,
             forceNow: forceNow
-        ) { [weak self] decision, terrain in
+        ) { [weak self] decision, terrain, wasDenied in
             Task { @MainActor in
-                guard let self = self, self.itermAutomationEnabled, self.textAvoidanceEnabled else { return }
+                guard let self = self, self.itermAutomationEnabled else { return }
+                if wasDenied {
+                    self.handleAutomationDenied()
+                    return
+                }
+                guard self.textAvoidanceEnabled, self.itermStatus != .denied else { return }
                 if decision != self.lastTextDecision {
                     self.lastTextDecision = decision
                     self.onTextAvoidanceChanged?(decision)
@@ -1240,16 +1275,19 @@ final class WindowTracker {
         }
         if !uuid.isEmpty {
             let uuidMatches = liveSessions.filter {
-                $0.terminalSessionID?.caseInsensitiveCompare(uuid) == .orderedSame
+                $0.validTerminalSessionID?.caseInsensitiveCompare(uuid) == .orderedSame
             }
             if let picked = pickBest(uuidMatches) {
                 return picked
             }
         }
         if !tty.isEmpty {
-            // Only match TTY for sessions without a conflicting explicit terminal UUID.
+            // Only match TTY for sessions without a conflicting or invalid terminal UUID.
             let ttyMatches = liveSessions.filter {
-                ($0.terminalSessionID?.isEmpty ?? true) && $0.terminalTTY == tty
+                $0.terminalSessionIDInvalid != true &&
+                    ($0.terminalSessionID?.isEmpty ?? true) &&
+                    $0.terminalTTYInvalid != true &&
+                    $0.terminalTTY == tty
             }
             if let picked = pickBest(ttyMatches) {
                 return picked
@@ -1281,10 +1319,10 @@ final class WindowTracker {
                 // 3. Title-based agy / codex fallback (Codex CLI shares one app-server
                 //    daemon ITERM_SESSION_ID across tabs, so title matching preserves anchoring).
                 if matchesAgyWindowTitle(win.windowName) {
-                    if let anyAgy = liveSessions.first(where: { $0.source == "agy" && ($0.terminalSessionID?.isEmpty ?? true) }) {
+                    if let anyAgy = liveSessions.first(where: { $0.source == "agy" && $0.terminalSessionIDInvalid != true && ($0.terminalSessionID?.isEmpty ?? true) }) {
                         return (anyAgy, tab.activeSessionID, win.appKitFrame)
                     }
-                    if let fb = fallback, fb.source == "agy", (fb.terminalSessionID?.isEmpty ?? true) {
+                    if let fb = fallback, fb.source == "agy", fb.terminalSessionIDInvalid != true, (fb.terminalSessionID?.isEmpty ?? true) {
                         return (fb, tab.activeSessionID, win.appKitFrame)
                     }
                     let synth = synthesizeAgyEvent(fromTitle: win.windowName, sessionUUID: tab.activeSessionID)
@@ -1301,16 +1339,16 @@ final class WindowTracker {
 
             if matchesAgyWindowTitle(win.windowName) {
                 if let ev = liveSessions.first(where: { $0.source == "agy" }) ?? fallback {
-                    return (ev, ev.terminalSessionID, win.appKitFrame)
+                    return (ev, ev.validTerminalSessionID, win.appKitFrame)
                 }
                 return (synthesizeAgyEvent(fromTitle: win.windowName, sessionUUID: nil), nil, win.appKitFrame)
             }
             if !itermAutomationEnabled || itermStatus != .connected {
                 if let termMatch = liveSessions.first(where: { terminalProgramMatches(owner: win.ownerName, program: $0.terminalProgram) }) {
-                    return (termMatch, termMatch.terminalSessionID, win.appKitFrame)
+                    return (termMatch, termMatch.validTerminalSessionID, win.appKitFrame)
                 }
                 if let any = liveSessions.first(where: { $0.terminalProgram?.isEmpty ?? true }) {
-                    return (any, any.terminalSessionID, win.appKitFrame)
+                    return (any, any.validTerminalSessionID, win.appKitFrame)
                 }
             }
             return nil
@@ -1395,9 +1433,12 @@ final class WindowTracker {
             workspace: nil,
             contextPercent: nil,
             sessionID: nil,
+            sessionKey: nil,
             terminalProgram: "iTerm.app",
             terminalSessionID: sessionUUID,
+            terminalSessionIDInvalid: nil,
             terminalTTY: nil,
+            terminalTTYInvalid: nil,
             hostPID: nil,
             updatedAt: Date(),
             rawEvent: "window_title"
