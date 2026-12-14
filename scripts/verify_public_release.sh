@@ -183,6 +183,7 @@ APP_PATH="$MNT_DIR/Hexmoss.app"
 test -d "$APP_PATH"
 
 if [ "$VERIFY_MODE" = "public" ]; then
+  xcrun stapler validate "$APP_PATH"
   codesign --verify --deep --strict --verbose=2 "$APP_PATH"
   APP_CS_INFO="$(codesign -dvv "$APP_PATH" 2>&1)"
   if [[ "$APP_CS_INFO" != *"Authority=${EXPECTED_DEVELOPER_ID}"* ]] || [[ "$APP_CS_INFO" != *"(runtime)"* ]]; then

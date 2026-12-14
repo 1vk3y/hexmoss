@@ -497,3 +497,44 @@ func TestEventSanitizeClampsHostPIDBounds(t *testing.T) {
 		t.Fatalf("expected valid HostPID preserved, got %d", evOK.HostPID)
 	}
 }
+
+func TestWorkspaceBaseNamePrivacyAndAdapters(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		if got := WorkspaceBaseName(home); got != "~" {
+			t.Fatalf("WorkspaceBaseName(home) = %q, want \"~\" (must never expose username)", got)
+		}
+	}
+	if got := WorkspaceBaseName("/Users/alice/Code/my-project/"); got != "my-project" {
+		t.Fatalf("WorkspaceBaseName project = %q, want my-project", got)
+	}
+	if got := WorkspaceBaseName("/"); got != "" {
+		t.Fatalf("WorkspaceBaseName root = %q, want empty", got)
+	}
+	if got := WorkspaceBaseName("/tmp/\x1b[31mred-proj\x1b[0m"); got != "red-proj" {
+		t.Fatalf("WorkspaceBaseName ANSI strip = %q, want red-proj", got)
+	}
+
+	now := time.Now().UTC()
+	codexEv, err := Normalize(SourceCodex, []byte(`{"hook_event_name":"PermissionRequest","thread_id":"th-1","tool_name":"Bash","cwd":"/Users/alice/Code/hexmoss"}`), now)
+	if err != nil {
+		t.Fatalf("codex normalize: %v", err)
+	}
+	if codexEv.State != sprite.StateWaitingApproval || codexEv.Workspace != "hexmoss" || codexEv.Label != "Bash" {
+		t.Fatalf("unexpected codex approval event: %+v", codexEv)
+	}
+	claudeEv, err := Normalize(SourceClaude, []byte(`{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Edit","cwd":"/Users/alice/work/api-svc"}`), now)
+	if err != nil {
+		t.Fatalf("claude normalize: %v", err)
+	}
+	if claudeEv.State != sprite.StateWaitingApproval || claudeEv.Workspace != "api-svc" || claudeEv.Label != "Edit" {
+		t.Fatalf("unexpected claude approval event: %+v", claudeEv)
+	}
+	agyEv, err := Normalize(SourceAgy, []byte(`{"agent_state":"working","tool_confirmation_pending":true,"workspace":{"current_dir":"/Users/alice/Code/hexmoss"}}`), now)
+	if err != nil {
+		t.Fatalf("agy normalize: %v", err)
+	}
+	if agyEv.State != sprite.StateWaitingApproval || agyEv.Workspace != "hexmoss" {
+		t.Fatalf("unexpected agy approval event: %+v", agyEv)
+	}
+}

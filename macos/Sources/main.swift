@@ -720,7 +720,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         canvasView.onUrgentClick = { [weak self] in
-            self?.activateTargetTerminal()
+            guard let self = self else { return }
+            if let ev = self.activeApprovalTarget() {
+                self.focusSession(ev)
+            } else {
+                self.activateTargetTerminal()
+            }
         }
         canvasView.contextMenuProvider = { [weak self] in
             self?.buildMenu() ?? NSMenu()
@@ -1108,6 +1113,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.start()
     }
 
+    private func allLiveApprovalSessions(now: Date = Date()) -> [StateEvent] {
+        var out: [StateEvent] = []
+        var seen = Set<String>()
+        for ev in allLiveSessions {
+            let (st, stale) = ev.effectiveState(now: now)
+            if !stale && st == .waitingApproval {
+                let key = ev.sessionIdentityKey
+                if seen.insert(key).inserted {
+                    out.append(ev)
+                }
+            }
+        }
+        if let fb = fallbackEvent {
+            let (st, stale) = fb.effectiveState(now: now)
+            if !stale && st == .waitingApproval {
+                let key = fb.sessionIdentityKey
+                if seen.insert(key).inserted {
+                    out.append(fb)
+                }
+            }
+        }
+        return out
+    }
+
+    private func activeApprovalTarget(now: Date = Date()) -> StateEvent? {
+        if let active = activeEvent {
+            let (st, stale) = active.effectiveState(now: now)
+            if !stale && st == .waitingApproval {
+                return active
+            }
+        }
+        return allLiveApprovalSessions(now: now).first
+    }
+
     private func anyLiveUrgentSession() -> StateEvent? {
         let now = Date()
         for ev in allLiveSessions {
@@ -1208,6 +1247,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasView.nameplateTitle = plate.title
         canvasView.effectiveState = displayedState
         canvasView.caption = compactHoverStatus()
+        if !demoMode && manualOverrideState == nil && displayedState == .waitingApproval,
+           let target = activeApprovalTarget(now: now) {
+            let pendingCount = max(1, allLiveApprovalSessions(now: now).count)
+            canvasView.urgentStatusPill = target.compactApprovalPill(for: uiLocale, pendingCount: pendingCount)
+        } else {
+            canvasView.urgentStatusPill = nil
+        }
         canvasView.frameIndex = frameIndex
         updateMenuBarIcon()
 
@@ -1579,6 +1625,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func bundleIdentifier(forTerminalProgram rawProgram: String?) -> String? {
+        let p = (rawProgram ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !p.isEmpty else { return nil }
+        if p.contains("iterm") { return "com.googlecode.iterm2" }
+        if p.contains("apple_terminal") || p == "terminal" { return "com.apple.Terminal" }
+        if p.contains("ghostty") { return "com.mitchellh.ghostty" }
+        if p.contains("wezterm") { return "com.github.wez.wezterm" }
+        if p.contains("kitty") { return "net.kovidgoyal.kitty" }
+        if p.contains("alacritty") { return "org.alacritty" }
+        if p.contains("warp") { return "dev.warp.Warp-Stable" }
+        if p.contains("cursor") { return "com.todesktop.230313mzl4w4u92" }
+        if p.contains("vscode") || p.contains("visual studio code") { return "com.microsoft.VSCode" }
+        return nil
+    }
+
+    private func focusSession(_ ev: StateEvent) {
+        let tag = ev.approvalTargetTag(includeTTY: true)
+        let bundleID = bundleIdentifier(forTerminalProgram: ev.terminalProgram)
+        let isITermTarget = (bundleID == "com.googlecode.iterm2") ||
+            (bundleID == nil && currentAnchor?.isITerm == true)
+
+        if isITermTarget && itermAutomation && tracker.itermStatus != .denied {
+            tracker.focusITermSession(uuid: ev.terminalSessionID, tty: ev.terminalTTY) { [weak self] matched in
+                guard let self = self else { return }
+                if matched {
+                    self.showToast(
+                        self.t("◈ 已切换：\(tag)", "◈ Focused: \(tag)"),
+                        accent: NSColor(hex: "#FFD166") ?? .systemYellow,
+                        duration: 2.6
+                    )
+                } else {
+                    self.activateHostAppForSession(bundleID: bundleID)
+                    self.showToast(
+                        self.t("◈ 请切到 \(tag)", "◈ Switch to \(tag)"),
+                        accent: NSColor(hex: "#FFD166") ?? .systemYellow,
+                        duration: 3.4
+                    )
+                }
+            }
+            return
+        }
+
+        activateHostAppForSession(bundleID: bundleID)
+        showToast(
+            t("◈ 请切到 \(tag)", "◈ Switch to \(tag)"),
+            accent: NSColor(hex: "#FFD166") ?? .systemYellow,
+            duration: 3.4
+        )
+    }
+
+    private func activateHostAppForSession(bundleID: String?) {
+        if let bid = bundleID,
+           let app = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
+            app.activate()
+            return
+        }
+        activateTargetTerminal()
+    }
+
+    @objc private func focusPendingApprovalFromMenu(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        if let match = allLiveApprovalSessions().first(where: { $0.sessionIdentityKey == key }) {
+            focusSession(match)
+        } else if let first = allLiveApprovalSessions().first {
+            focusSession(first)
+        } else {
+            activateTargetTerminal()
+        }
+    }
+
     private func activateTargetTerminal() {
         if let pid = currentAnchor?.ownerPID,
            let app = NSRunningApplication(processIdentifier: pid) {
@@ -1644,6 +1760,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItemRow.image = menuSymbol(statusLive ? "dot.radiowaves.left.and.right" : "circle")
         statusItemRow.isEnabled = false
         menu.addItem(statusItemRow)
+
+        let pendingApprovals = allLiveApprovalSessions()
+        for pending in pendingApprovals.prefix(5) {
+            let item = NSMenuItem(
+                title: pending.approvalMenuTitle(for: uiLocale),
+                action: #selector(focusPendingApprovalFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.image = menuSymbol("exclamationmark.circle.fill")
+            item.representedObject = pending.sessionIdentityKey
+            item.target = self
+            menu.addItem(item)
+        }
 
         // Conditional urgent actions only when ready/needed
         if sp.hasPendingEvolution, let nextStage = sp.pendingEvolutionStage, let th = theme {
@@ -2242,7 +2371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideItem.target = self
         menu.addItem(hideItem)
 
-        let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.1"
+        let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.2"
         let quitItem = NSMenuItem(title: t("退出 Hexmoss (v\(appVer))", "Quit Hexmoss (v\(appVer))"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.image = menuSymbol("power")
         quitItem.target = self
@@ -2760,6 +2889,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return t("⚡ 协作", "⚡ swarm")
         case .waitingApproval:
+            if let target = activeApprovalTarget() {
+                return target.compactApprovalPill(for: uiLocale, pendingCount: max(1, allLiveApprovalSessions().count))
+            }
             return t("◈ 待审批", "◈ approve?")
         case .error:
             return t("✕ 报错", "✕ error!")

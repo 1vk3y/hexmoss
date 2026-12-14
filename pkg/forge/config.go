@@ -655,13 +655,13 @@ func originMatchesBinding(boundOrigin, curOrigin string, isCustom bool) bool {
 // for the new provider are never dispatched to an old endpoint. Unknown or
 // mistyped provider names return an explicit error without mutating c.
 func (c *ForgeConfig) SetProvider(provider string) error {
-	c.Normalize()
-	prevEffImg := c.EffectiveImageProvider()
-	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	next := normalizeKnownProvider(provider)
 	if next == "" {
 		return fmt.Errorf("unknown provider %q (supported: openai, anthropic, gemini, openrouter, deepseek, ollama, custom)", strings.TrimSpace(provider))
 	}
+	c.Normalize()
+	prevEffImg := c.EffectiveImageProvider()
+	prevImgOrigin := EndpointOriginKey(c.EffectiveImageBaseURL())
 	if next != c.Provider {
 		c.Provider = next
 		c.BaseURL = ""
@@ -745,12 +745,12 @@ func (c *ForgeConfig) SetBaseURL(raw string) error {
 // image-provider-bound overrides (ImageBaseURL, ImageModel, ImageAPIKeyEnv).
 // Unknown or mistyped image provider names return an explicit error without mutating c.
 func (c *ForgeConfig) SetImageProvider(provider string) error {
-	c.Normalize()
-	prev := c.EffectiveImageProvider()
 	next := normalizeKnownImageProvider(provider)
 	if next == "" {
 		return fmt.Errorf("unknown image provider %q (supported: gemini, openai, openrouter, custom)", strings.TrimSpace(provider))
 	}
+	c.Normalize()
+	prev := c.EffectiveImageProvider()
 	if next != prev || (c.ImageProvider != "" && next != c.ImageProvider) {
 		c.ImageBaseURL = ""
 		c.ImageBaseURLProvider = ""

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -1366,4 +1367,28 @@ func TestG01G02G03G04G05Regressions(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestH01SetProviderNoMutationOnUnknown(t *testing.T) {
+	orig := ForgeConfig{
+		Provider: "gemini",
+		Model:    " demo ",
+		BaseURL:  "https://gw.example.invalid/v1/",
+	}
+
+	c1 := orig
+	if err := c1.SetProvider("openaii"); err == nil {
+		t.Fatalf("expected error for unknown provider openaii")
+	}
+	if !reflect.DeepEqual(c1, orig) {
+		t.Fatalf("SetProvider mutated unnormalized struct on error:\n got: %+v\nwant: %+v", c1, orig)
+	}
+
+	c2 := orig
+	if err := c2.SetImageProvider("openaii"); err == nil {
+		t.Fatalf("expected error for unknown image provider openaii")
+	}
+	if !reflect.DeepEqual(c2, orig) {
+		t.Fatalf("SetImageProvider mutated unnormalized struct on error:\n got: %+v\nwant: %+v", c2, orig)
+	}
 }

@@ -78,7 +78,11 @@ Every real coding turn, tool execution, parallel subagent swarm, approval review
 ### Homebrew (macOS — Recommended)
 
 ```bash
-# Recommended: Native macOS Hexmoss.app + `hexmoss` CLI (automatically installs formula dependency)
+# 1. Tap (and trust on Homebrew 5+ which enforces third-party Tap Trust)
+brew tap 1vk3y/hexmoss
+brew trust 1vk3y/hexmoss
+
+# 2. Recommended: Native macOS Hexmoss.app + `hexmoss` CLI (automatically installs formula dependency)
 brew install --cask 1vk3y/hexmoss/hexmoss-app
 
 # Or CLI only (headless / tmux watch without desktop overlay)
@@ -119,7 +123,7 @@ hexmoss dlc list                       # Manage installed themed expansion packs
 
 ```bash
 # Local unsigned Universal2 dry-run (verifies arm64 + x86_64 fat binaries + DMG)
-./scripts/release_macos.sh --version v0.8.1 --skip-sign --skip-notarize
+./scripts/release_macos.sh --version v0.8.2 --skip-sign --skip-notarize
 
 # Signed & Apple-notarized release (requires Apple Developer ID & Notary credentials)
 DEVELOPER_ID="Developer ID Application: ..." \

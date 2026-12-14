@@ -244,11 +244,11 @@ private final class StateScannerEngine: @unchecked Sendable {
         sigParts.reserveCapacity(alive.count + 1)
         for ev in alive {
             let (eff, stale) = ev.effectiveState(now: now)
-            sigParts.append("\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)")
+            sigParts.append("\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(ev.workspace ?? "")|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)")
         }
         if let af = aliveFallback {
             let (eff, stale) = af.effectiveState(now: now)
-            sigParts.append("FB:\(af.terminalSessionID ?? "")|\(af.hostPID ?? 0)|\(eff.rawValue)|\(stale)|\(af.label ?? "")")
+            sigParts.append("FB:\(af.terminalSessionID ?? "")|\(af.hostPID ?? 0)|\(af.workspace ?? "")|\(eff.rawValue)|\(stale)|\(af.label ?? "")")
         }
         let signature = sigParts.joined(separator: ";")
 

@@ -222,6 +222,66 @@ private final class ITermScriptRunner: @unchecked Sendable {
             completion(result, .connected)
         }
     }
+
+    /// Selects a specific iTerm2 window/tab/pane by unique ID or TTY off the main
+    /// thread using isolated `/usr/bin/osascript`. Strictly allowlists identifier
+    /// characters so untrusted session strings can never inject AppleScript syntax.
+    func selectSession(uuid: String?, tty: String?, completion: @escaping @Sendable (Bool) -> Void) {
+        stateLock.lock()
+        let isDenied = denied
+        stateLock.unlock()
+        if isDenied {
+            completion(false)
+            return
+        }
+        let uuidAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.:"))
+        let ttyAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/-_."))
+        let safeUUID = (uuid ?? "").unicodeScalars.filter { uuidAllowed.contains($0) }.map(String.init).joined()
+        let safeTTY = (tty ?? "").unicodeScalars.filter { ttyAllowed.contains($0) }.map(String.init).joined()
+        guard !safeUUID.isEmpty || !safeTTY.isEmpty else {
+            completion(false)
+            return
+        }
+        let script = """
+        tell application "iTerm2"
+          repeat with w in windows
+            repeat with t in tabs of w
+              repeat with s in sessions of t
+                set matched to false
+                if "\(safeUUID)" is not "" and (unique ID of s) is "\(safeUUID)" then
+                  set matched to true
+                else if "\(safeTTY)" is not "" and (tty of s) is "\(safeTTY)" then
+                  set matched to true
+                end if
+                if matched then
+                  select t
+                  select s
+                  select w
+                  activate
+                  return "OK"
+                end if
+              end repeat
+            end repeat
+          end repeat
+          return "NOT_FOUND"
+        end tell
+        """
+        queue.async {
+            let res = runIsolatedOSAScript(script, timeoutSeconds: 2.0)
+            guard !res.timedOut, res.exitCode == 0,
+                  let out = res.stdout?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  out == "OK" else {
+                if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
+                    self.stateLock.lock()
+                    self.denied = true
+                    self.stateLock.unlock()
+                }
+                completion(false)
+                return
+            }
+            completion(true)
+        }
+    }
 }
 
 /// Low-frequency background scanner that inspects visible iTerm2 screen lines
@@ -711,6 +771,20 @@ final class WindowTracker {
         !NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecode.iterm2").isEmpty
     }
 
+    /// Best-effort jump to an exact iTerm2 window/tab/pane ONLY when the user has
+    /// explicitly enabled `itermAutomationEnabled` and Automation is not denied.
+    func focusITermSession(uuid: String?, tty: String?, completion: @escaping @MainActor (Bool) -> Void) {
+        guard itermAutomationEnabled, itermStatus != .denied, isITermRunning() else {
+            completion(false)
+            return
+        }
+        itermRunner.selectSession(uuid: uuid, tty: tty) { matched in
+            Task { @MainActor in
+                completion(matched)
+            }
+        }
+    }
+
     private func isITermFrontmost() -> Bool {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.googlecode.iterm2"
     }
@@ -1089,6 +1163,13 @@ final class WindowTracker {
         } else {
             st = BuddyState.idle.rawValue
         }
+        var titleWS: String? = nil
+        if let dotRange = trimmed.range(of: "·") {
+            let tail = String(trimmed[dotRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty {
+                titleWS = String(tail.prefix(28))
+            }
+        }
         return StateEvent(
             version: 1,
             source: "agy",
@@ -1097,6 +1178,7 @@ final class WindowTracker {
             label: nil,
             model: nil,
             branch: nil,
+            workspace: titleWS,
             contextPercent: nil,
             sessionID: nil,
             terminalProgram: "iTerm.app",

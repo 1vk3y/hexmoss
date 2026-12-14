@@ -25,6 +25,15 @@ final class PixelCanvasView: NSView {
     var caption: String = "· idle" {
         didSet { needsDisplay = true }
     }
+    /// Non-empty when a live session is awaiting user approval; rendered as a
+    /// persistent golden source badge beneath the creature without requiring hover.
+    var urgentStatusPill: String? {
+        didSet {
+            if oldValue != urgentStatusPill {
+                needsDisplay = true
+            }
+        }
+    }
     var toastText: String? {
         didSet { needsDisplay = true }
     }
@@ -247,7 +256,7 @@ final class PixelCanvasView: NSView {
         let pxW = CGFloat(theme?.pixelWidth ?? 22)
         let pxH = CGFloat(theme?.pixelHeight ?? 16)
         let effScale = effectivePixelScale(for: theme, baseScale: scale)
-        let width = max(168, pxW * effScale + sidePadding * 2)
+        let width = max(196, pxW * effScale + sidePadding * 2)
         let height = pxH * effScale + topPadding + bottomPillReserve
         return NSSize(width: width, height: height)
     }
@@ -566,10 +575,11 @@ final class PixelCanvasView: NSView {
         }
 
         let hasToast = !(toastText ?? "").isEmpty
+        let hasUrgentPill = !hasToast && effectiveState == .waitingApproval && !(urgentStatusPill ?? "").isEmpty
         let isEffectivelyHovered = isHovered || externalHovered
-        let showPill = hasToast || (showPillOnHover && isEffectivelyHovered)
+        let showPill = hasToast || hasUrgentPill || (showPillOnHover && isEffectivelyHovered)
         if showPill {
-            drawStatusPill(in: ctx, belowY: Self.topPadding + spriteH + 4, hasToast: hasToast)
+            drawStatusPill(in: ctx, belowY: Self.topPadding + spriteH + 4, hasToast: hasToast, hasUrgentPill: hasUrgentPill)
         }
     }
 
@@ -1038,7 +1048,7 @@ final class PixelCanvasView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawStatusPill(in ctx: CGContext, belowY: CGFloat, hasToast: Bool) {
+    private func drawStatusPill(in ctx: CGContext, belowY: CGFloat, hasToast: Bool, hasUrgentPill: Bool) {
         let attrStr = NSMutableAttributedString()
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingTail
@@ -1052,6 +1062,13 @@ final class PixelCanvasView: NSView {
                 .paragraphStyle: para,
             ]
             attrStr.append(NSAttributedString(string: tt, attributes: toastAttrs))
+        } else if hasUrgentPill, let up = urgentStatusPill {
+            let urgentAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10.0, weight: .semibold),
+                .foregroundColor: NSColor(hex: "#FFD166") ?? .systemYellow,
+                .paragraphStyle: para,
+            ]
+            attrStr.append(NSAttributedString(string: up, attributes: urgentAttrs))
         } else {
             let numFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
             let nameFont = NSFont.systemFont(ofSize: 10.0, weight: .medium)
@@ -1110,10 +1127,19 @@ final class PixelCanvasView: NSView {
         ctx.setShouldAntialias(true)
         let path = CGPath(roundedRect: pillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         ctx.addPath(path)
-        // Borderless, high-transparency frosted tint (zero stroke).
-        let bgAlpha: CGFloat = hasToast ? 0.56 : 0.40
-        ctx.setFillColor(NSColor(srgbRed: 0.05, green: 0.07, blue: 0.11, alpha: bgAlpha).cgColor)
-        ctx.fillPath()
+        if hasUrgentPill {
+            ctx.setFillColor(NSColor(srgbRed: 0.11, green: 0.09, blue: 0.04, alpha: 0.78).cgColor)
+            ctx.fillPath()
+            ctx.addPath(path)
+            ctx.setStrokeColor(NSColor(srgbRed: 1.0, green: 0.82, blue: 0.40, alpha: 0.55).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.strokePath()
+        } else {
+            // Borderless, high-transparency frosted tint (zero stroke).
+            let bgAlpha: CGFloat = hasToast ? 0.56 : 0.40
+            ctx.setFillColor(NSColor(srgbRed: 0.05, green: 0.07, blue: 0.11, alpha: bgAlpha).cgColor)
+            ctx.fillPath()
+        }
         ctx.restoreGState()
 
         let textH = ceil(textSize.height)

@@ -21,8 +21,8 @@ import (
 	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
-// Version is overridden at build time via -ldflags "-X main.Version=v0.8.1".
-var Version = "v0.8.1"
+// Version is overridden at build time via -ldflags "-X main.Version=v0.8.2".
+var Version = "v0.8.2"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -336,6 +336,11 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if ev.HostPID == 0 {
 		ev.HostPID = termCtx.HostPID
+	}
+	if ev.Workspace == "" {
+		if wd, werr := os.Getwd(); werr == nil {
+			ev.Workspace = adapter.WorkspaceBaseName(wd)
+		}
 	}
 	ev.Sanitize()
 

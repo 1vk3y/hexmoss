@@ -181,12 +181,17 @@ func parseAgy(raw []byte, now time.Time) (Event, error) {
 		sessionID = strings.TrimSpace(p.ConversationID)
 	}
 	modelName := extractFlexibleField(p.Model, "display_name", "name", "id")
+	wsRaw := extractFlexibleField(p.Workspace, "current_dir", "project_dir", "name")
+	if wsRaw == "" {
+		wsRaw = p.CWD
+	}
 
 	ev := Event{
 		Version:    SchemaVersion,
 		Source:     SourceAgy,
 		Model:      modelName,
 		Branch:     branch,
+		Workspace:  WorkspaceBaseName(wsRaw),
 		ContextPct: ctxPct,
 		SessionID:  sessionID,
 		UpdatedAt:  now.UTC(),
@@ -292,6 +297,7 @@ func FormatAgyTitle(raw []byte) string {
 type claudePayload struct {
 	HookEventName    string          `json:"hook_event_name"`
 	SessionID        string          `json:"session_id"`
+	CWD              string          `json:"cwd"`
 	ToolName         string          `json:"tool_name"`
 	NotificationType string          `json:"notification_type"`
 	Message          string          `json:"message"`
@@ -309,6 +315,7 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 		Version:   SchemaVersion,
 		Source:    SourceClaude,
 		SessionID: p.SessionID,
+		Workspace: WorkspaceBaseName(p.CWD),
 		RawEvent:  p.HookEventName,
 		UpdatedAt: now.UTC(),
 	}
@@ -378,6 +385,7 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 type geminiPayload struct {
 	HookEventName    string          `json:"hook_event_name"`
 	SessionID        string          `json:"session_id"`
+	CWD              string          `json:"cwd"`
 	ToolName         string          `json:"tool_name"`
 	NotificationType string          `json:"notification_type"`
 	Message          string          `json:"message"`
@@ -394,6 +402,7 @@ func parseGemini(raw []byte, now time.Time) (Event, error) {
 		Version:   SchemaVersion,
 		Source:    SourceGemini,
 		SessionID: p.SessionID,
+		Workspace: WorkspaceBaseName(p.CWD),
 		RawEvent:  p.HookEventName,
 		UpdatedAt: now.UTC(),
 	}
@@ -441,6 +450,7 @@ type codexPayload struct {
 	// Modern hooks.json fields
 	HookEventName string `json:"hook_event_name"`
 	ThreadIDSnake string `json:"thread_id"`
+	CWD           string `json:"cwd"`
 	ToolName      string `json:"tool_name"`
 	ToolInput     *struct {
 		Command json.RawMessage `json:"command"`
@@ -468,6 +478,7 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 		Version:   SchemaVersion,
 		Source:    SourceCodex,
 		SessionID: sessionID,
+		Workspace: WorkspaceBaseName(p.CWD),
 		UpdatedAt: now.UTC(),
 	}
 
@@ -556,6 +567,8 @@ type openCodePayload struct {
 	Type       string `json:"type"`
 	Properties *struct {
 		SessionID  string          `json:"sessionID"`
+		CWD        string          `json:"cwd"`
+		Directory  string          `json:"directory"`
 		Status     json.RawMessage `json:"status"`
 		Tool       string          `json:"tool"`
 		Permission json.RawMessage `json:"permission"`
@@ -563,6 +576,8 @@ type openCodePayload struct {
 		Error      json.RawMessage `json:"error"`
 	} `json:"properties"`
 	SessionID string          `json:"session_id"`
+	CWD       string          `json:"cwd"`
+	Directory string          `json:"directory"`
 	Status    json.RawMessage `json:"status"`
 	Tool      string          `json:"tool"`
 }
@@ -575,6 +590,10 @@ func parseOpenCode(raw []byte, now time.Time) (Event, error) {
 	sid := p.SessionID
 	tool := p.Tool
 	statusRaw := p.Status
+	wsRaw := p.CWD
+	if wsRaw == "" {
+		wsRaw = p.Directory
+	}
 	if p.Properties != nil {
 		if sid == "" {
 			sid = p.Properties.SessionID
@@ -585,11 +604,18 @@ func parseOpenCode(raw []byte, now time.Time) (Event, error) {
 		if len(statusRaw) == 0 {
 			statusRaw = p.Properties.Status
 		}
+		if wsRaw == "" {
+			wsRaw = p.Properties.CWD
+		}
+		if wsRaw == "" {
+			wsRaw = p.Properties.Directory
+		}
 	}
 	ev := Event{
 		Version:   SchemaVersion,
 		Source:    SourceOpenCode,
 		SessionID: sid,
+		Workspace: WorkspaceBaseName(wsRaw),
 		RawEvent:  p.Type,
 		UpdatedAt: now.UTC(),
 	}

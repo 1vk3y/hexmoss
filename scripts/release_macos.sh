@@ -7,18 +7,18 @@ set -euo pipefail
 #   3. dist/SHA256SUMS.txt
 #
 # Local unsigned dry-run:
-#   ./scripts/release_macos.sh --version v0.8.1 --skip-sign --skip-notarize
+#   ./scripts/release_macos.sh --version v0.8.2 --skip-sign --skip-notarize
 #
 # Full Developer ID signed & Apple notarized build:
 #   DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 #   NOTARY_PROFILE="hexmoss-notary" \
-#   ./scripts/release_macos.sh --version v0.8.1
+#   ./scripts/release_macos.sh --version v0.8.2
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 
-VERSION="${VERSION:-v0.8.1}"
+VERSION="${VERSION:-v0.8.2}"
 SKIP_SIGN=0
 SKIP_NOTARIZE=0
 REQUIRE_CLEAN_VCS="${REQUIRE_CLEAN_VCS:-0}"
@@ -167,7 +167,7 @@ if [ -n "${BUILD_NUMBER:-}" ]; then
 elif [[ "$CLEAN_VER" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
   BUNDLE_BUILD_NUM="$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))"
 else
-  BUNDLE_BUILD_NUM="801"
+  BUNDLE_BUILD_NUM="802"
 fi
 
 cp "$REPO_ROOT/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
@@ -183,6 +183,16 @@ if [ "$SKIP_SIGN" -eq 0 ]; then
     --entitlements "$REPO_ROOT/macos/Hexmoss.entitlements" \
     --sign "$DEVELOPER_ID" "$APP_DIR"
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+  if [ "$SKIP_NOTARIZE" -eq 0 ]; then
+    # Notarize & staple Hexmoss.app directly BEFORE packaging into the DMG so
+    # extracted copies of Hexmoss.app carry their own validated offline ticket.
+    APP_NOTARY_ZIP="$STAGE_DIR/Hexmoss-${CLEAN_VER}-app.zip"
+    ditto -c -k --keepParent "$APP_DIR" "$APP_NOTARY_ZIP"
+    echo "  Submitting Hexmoss.app zip to Apple notarization (for standalone offline staple)..."
+    submit_notary "$APP_NOTARY_ZIP"
+    xcrun stapler staple "$APP_DIR"
+    xcrun stapler validate "$APP_DIR"
+  fi
 else
   echo "  (--skip-sign set: applying local ad-hoc signature to Hexmoss.app)"
   codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true

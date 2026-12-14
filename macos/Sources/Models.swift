@@ -466,6 +466,7 @@ struct StateEvent: Decodable, Equatable {
     let label: String?
     let model: String?
     let branch: String?
+    let workspace: String?
     let contextPercent: Int?
     let sessionID: String?
     let terminalProgram: String?
@@ -483,6 +484,7 @@ struct StateEvent: Decodable, Equatable {
         case label
         case model
         case branch
+        case workspace
         case contextPercent = "context_percent"
         case sessionID = "session_id"
         case terminalProgram = "terminal_program"
@@ -543,6 +545,91 @@ struct StateEvent: Decodable, Equatable {
             return (.idle, true)
         }
         return (st, false)
+    }
+
+    var shortSourceBadge: String {
+        let raw = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch raw {
+        case "codex": return "Codex"
+        case "claude": return "Claude"
+        case "agy": return "agy"
+        case "gemini": return "Gemini"
+        case "opencode": return "OpenCode"
+        case "", "generic": return "CLI"
+        default: return raw
+        }
+    }
+
+    var cleanWorkspace: String? {
+        let ws = (workspace ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ws.isEmpty ? nil : ws
+    }
+
+    var shortTTYName: String? {
+        let raw = (terminalTTY ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        if raw.hasPrefix("/dev/") {
+            let trimmed = String(raw.dropFirst(5))
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return raw
+    }
+
+    var cleanToolLabel: String? {
+        let raw = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        switch raw.lowercased() {
+        case "approve?", "approval?", "waiting_approval", "working", "thinking", "idle", "error":
+            return nil
+        default:
+            return raw
+        }
+    }
+
+    var sessionIdentityKey: String {
+        if let sid = terminalSessionID, !sid.isEmpty { return "tsid:\(sid.lowercased())" }
+        if let sid = sessionID, !sid.isEmpty { return "sid:\(sid.lowercased())" }
+        if let tty = shortTTYName { return "tty:\(tty.lowercased())" }
+        if let pid = hostPID, pid > 0 { return "pid:\(pid)" }
+        return "src:\(shortSourceBadge)|\(Int(updatedAt?.timeIntervalSince1970 ?? 0))"
+    }
+
+    func approvalTargetTag(includeTTY: Bool = false) -> String {
+        var parts: [String] = [shortSourceBadge]
+        if let ws = cleanWorkspace {
+            parts.append(ws)
+        } else if let tty = shortTTYName {
+            parts.append(tty)
+        } else if let pid = hostPID, pid > 0 {
+            parts.append("pid \(pid)")
+        }
+        var base = parts.joined(separator: " · ")
+        var details: [String] = []
+        if let tool = cleanToolLabel {
+            details.append(tool)
+        }
+        if includeTTY, cleanWorkspace != nil, let tty = shortTTYName {
+            details.append(tty)
+        }
+        if !details.isEmpty {
+            base += " (\(details.joined(separator: " · ")))"
+        }
+        return base
+    }
+
+    func compactApprovalPill(for locale: UILocale, pendingCount: Int) -> String {
+        let prefix: String
+        if pendingCount > 1 {
+            prefix = (locale == .zh) ? "◈ \(pendingCount)待审批" : "◈ \(pendingCount) approvals"
+        } else {
+            prefix = (locale == .zh) ? "◈ 待审批" : "◈ approve"
+        }
+        return "\(prefix) · \(approvalTargetTag(includeTTY: false))"
+    }
+
+    func approvalMenuTitle(for locale: UILocale) -> String {
+        let prefix = (locale == .zh) ? "待审批：" : "Approve: "
+        return prefix + approvalTargetTag(includeTTY: true)
     }
 
     func caption(effectiveState: BuddyState, isStale: Bool, levelTag: String? = nil) -> String {

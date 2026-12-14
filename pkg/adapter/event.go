@@ -3,6 +3,8 @@ package adapter
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -99,6 +101,7 @@ type Event struct {
 	Label             string            `json:"label,omitempty"`
 	Model             string            `json:"model,omitempty"`
 	Branch            string            `json:"branch,omitempty"`
+	Workspace         string            `json:"workspace,omitempty"`
 	ContextPct        int               `json:"context_percent,omitempty"`
 	SessionID         string            `json:"session_id,omitempty"`
 	TerminalProgram   string            `json:"terminal_program,omitempty"`
@@ -135,6 +138,7 @@ func (e *Event) Sanitize() {
 	e.Label = cleanField(e.Label, MaxLabelWidth)
 	e.Model = cleanField(e.Model, 32)
 	e.Branch = cleanField(e.Branch, 48)
+	e.Workspace = cleanField(e.Workspace, 28)
 	e.SessionID = cleanField(e.SessionID, 64)
 	e.TerminalProgram = cleanField(e.TerminalProgram, 32)
 	e.TerminalSessionID = cleanField(e.TerminalSessionID, 96)
@@ -151,6 +155,33 @@ func cleanField(raw string, maxWidth int) string {
 		return ""
 	}
 	return strings.TrimSpace(sprite.TruncateToWidth(s, maxWidth))
+}
+
+// WorkspaceBaseName converts a raw working directory path or project name into
+// a concise, privacy-safe display label (basename only — never full home paths
+// or personal usernames; the bare user home directory maps to "~").
+func WorkspaceBaseName(rawPath string) string {
+	s := strings.TrimSpace(sprite.SanitizeLine(rawPath))
+	if s == "" {
+		return ""
+	}
+	if s == "~" {
+		return "~"
+	}
+	cleaned := filepath.Clean(s)
+	if cleaned == "." || cleaned == string(filepath.Separator) || cleaned == "/" {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		if cleaned == filepath.Clean(home) {
+			return "~"
+		}
+	}
+	base := filepath.Base(cleaned)
+	if base == "" || base == "." || base == string(filepath.Separator) || base == "/" {
+		return ""
+	}
+	return cleanField(base, 28)
 }
 
 // EffectiveState returns the state to display at time now, automatically
@@ -178,12 +209,18 @@ func (e Event) EffectiveState(now time.Time, idleAfter time.Duration) (sprite.Bu
 // MergeWithPrevious reconciles edge-triggered subagent counters (+1/-1) with
 // the last persisted event from the same source/session.
 func (e Event) MergeWithPrevious(prev *Event) Event {
-	if prev == nil || e.subagentDelta == 0 {
+	if prev == nil {
 		return e
 	}
 	sameSession := prev.Source == e.Source &&
 		(e.SessionID == "" || prev.SessionID == "" || e.SessionID == prev.SessionID)
 	if !sameSession {
+		return e
+	}
+	if e.Workspace == "" && prev.Workspace != "" {
+		e.Workspace = prev.Workspace
+	}
+	if e.subagentDelta == 0 {
 		return e
 	}
 	next := prev.SubagentCount + e.subagentDelta

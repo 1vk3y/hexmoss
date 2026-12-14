@@ -17,14 +17,14 @@ else
   NATIVE_GOARCH="amd64"
 fi
 
-VERSION="${VERSION:-v0.8.1}"
+VERSION="${VERSION:-v0.8.2}"
 CLEAN_VER="${VERSION#v}"
 if [ -n "${BUILD_NUMBER:-}" ]; then
   BUNDLE_BUILD_NUM="$BUILD_NUMBER"
 elif [[ "$CLEAN_VER" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
   BUNDLE_BUILD_NUM="$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))"
 else
-  BUNDLE_BUILD_NUM="801"
+  BUNDLE_BUILD_NUM="802"
 fi
 
 echo "1/4 Building bundled Go CLI & exporting bundled JSON species packs..."
