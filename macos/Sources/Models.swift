@@ -586,12 +586,32 @@ struct StateEvent: Decodable, Equatable {
         }
     }
 
-    var sessionIdentityKey: String {
-        if let sid = terminalSessionID, !sid.isEmpty { return "tsid:\(sid.lowercased())" }
-        if let sid = sessionID, !sid.isEmpty { return "sid:\(sid.lowercased())" }
+    var normalizedSourceKey: String {
+        let raw = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return raw.isEmpty ? "generic" : raw
+    }
+
+    /// Logical session identity prioritizing `(source, session_id)` so concurrent
+    /// AI CLI threads sharing one terminal pane never clobber or deduplicate one
+    /// another. Terminal identifiers are used only as fallback when `session_id`
+    /// is absent.
+    var logicalSessionIdentity: String? {
+        if let sid = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            return "lsid:\(normalizedSourceKey):\(sid)"
+        }
+        if let tsid = terminalSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !tsid.isEmpty {
+            return "tsid:\(tsid.lowercased())"
+        }
         if let tty = shortTTYName { return "tty:\(tty.lowercased())" }
         if let pid = hostPID, pid > 0 { return "pid:\(pid)" }
-        return "src:\(shortSourceBadge)|\(Int(updatedAt?.timeIntervalSince1970 ?? 0))"
+        return nil
+    }
+
+    var sessionIdentityKey: String {
+        if let id = logicalSessionIdentity {
+            return id
+        }
+        return "src:\(normalizedSourceKey)|\(Int(updatedAt?.timeIntervalSince1970 ?? 0))"
     }
 
     func approvalTargetTag(includeTTY: Bool = false) -> String {

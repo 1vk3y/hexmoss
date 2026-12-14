@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -138,7 +139,9 @@ func (e *Event) Sanitize() {
 	e.Label = cleanField(e.Label, MaxLabelWidth)
 	e.Model = cleanField(e.Model, 32)
 	e.Branch = cleanField(e.Branch, 48)
-	e.Workspace = cleanField(e.Workspace, 28)
+	if e.Workspace != "" {
+		e.Workspace = WorkspaceBaseName(e.Workspace)
+	}
 	e.SessionID = cleanField(e.SessionID, 64)
 	e.TerminalProgram = cleanField(e.TerminalProgram, 32)
 	e.TerminalSessionID = cleanField(e.TerminalSessionID, 96)
@@ -157,9 +160,149 @@ func cleanField(raw string, maxWidth int) string {
 	return strings.TrimSpace(sprite.TruncateToWidth(s, maxWidth))
 }
 
+type homeDirContext struct {
+	raw       string
+	eval      string
+	stat      os.FileInfo
+	baseNames []string
+}
+
+func resolveHomeDirContext() homeDirContext {
+	var ctx homeDirContext
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ctx
+	}
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return ctx
+	}
+	ctx.raw = filepath.Clean(home)
+	if info, err := os.Stat(ctx.raw); err == nil {
+		ctx.stat = info
+	}
+	if resolved, err := filepath.EvalSymlinks(ctx.raw); err == nil && strings.TrimSpace(resolved) != "" {
+		ctx.eval = filepath.Clean(resolved)
+	}
+	addBase := func(p string) {
+		if p == "" || p == "/" || p == "." {
+			return
+		}
+		b := filepath.Base(p)
+		if b == "" || b == "/" || b == "." || b == ".." {
+			return
+		}
+		for _, ex := range ctx.baseNames {
+			if strings.EqualFold(ex, b) {
+				return
+			}
+		}
+		ctx.baseNames = append(ctx.baseNames, b)
+	}
+	addBase(ctx.raw)
+	addBase(ctx.eval)
+	return ctx
+}
+
+func (h homeDirContext) isHomePath(cand string) bool {
+	if cand == "" || (h.raw == "" && h.eval == "") {
+		return false
+	}
+	cleaned := filepath.Clean(cand)
+	if h.raw != "" && (cleaned == h.raw || strings.EqualFold(cleaned, h.raw)) {
+		return true
+	}
+	if h.eval != "" && (cleaned == h.eval || strings.EqualFold(cleaned, h.eval)) {
+		return true
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		rc := filepath.Clean(resolved)
+		if h.raw != "" && (rc == h.raw || strings.EqualFold(rc, h.raw)) {
+			return true
+		}
+		if h.eval != "" && (rc == h.eval || strings.EqualFold(rc, h.eval)) {
+			return true
+		}
+	}
+	if h.stat != nil {
+		if info, err := os.Stat(cleaned); err == nil && os.SameFile(info, h.stat) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h homeDirContext) matchesBaseName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, b := range h.baseNames {
+		if strings.EqualFold(name, b) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h homeDirContext) containsHomePath(s string) bool {
+	lower := strings.ToLower(s)
+	if h.raw != "" && len(h.raw) > 1 && strings.Contains(lower, strings.ToLower(h.raw)) {
+		return true
+	}
+	if h.eval != "" && len(h.eval) > 1 && strings.Contains(lower, strings.ToLower(h.eval)) {
+		return true
+	}
+	return false
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isWindowsUserHomePath(slashCleaned string) bool {
+	trimmed := strings.TrimPrefix(slashCleaned, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) == 2 && (strings.EqualFold(parts[0], "Users") || strings.EqualFold(parts[0], "Documents and Settings")) {
+		return parts[1] != "" && parts[1] != "." && parts[1] != ".."
+	}
+	return false
+}
+
+func isPosixUserHomePath(slashCleaned string) bool {
+	trimmed := strings.TrimPrefix(slashCleaned, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) == 2 && (strings.EqualFold(parts[0], "Users") || strings.EqualFold(parts[0], "home")) {
+		return parts[1] != "" && parts[1] != "." && parts[1] != ".."
+	}
+	return false
+}
+
+func looksLikeUnsafePathOrHome(s string, homeCtx homeDirContext) bool {
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "\\\\") || strings.HasPrefix(s, "\\") {
+		return true
+	}
+	if len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' {
+		return true
+	}
+	if strings.Contains(s, "\\") {
+		return true
+	}
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "/users/") || strings.Contains(lower, "/home/") {
+		return true
+	}
+	if homeCtx.isHomePath(s) || homeCtx.matchesBaseName(s) || homeCtx.containsHomePath(s) {
+		return true
+	}
+	return false
+}
+
 // WorkspaceBaseName converts a raw working directory path or project name into
-// a concise, privacy-safe display label (basename only — never full home paths
-// or personal usernames; the bare user home directory maps to "~").
+// a concise, privacy-safe display label (basename only — never full home paths,
+// Windows drive paths, or personal usernames; the user home directory maps to "~").
 func WorkspaceBaseName(rawPath string) string {
 	s := strings.TrimSpace(sprite.SanitizeLine(rawPath))
 	if s == "" {
@@ -168,17 +311,105 @@ func WorkspaceBaseName(rawPath string) string {
 	if s == "~" {
 		return "~"
 	}
-	cleaned := filepath.Clean(s)
-	if cleaned == "." || cleaned == string(filepath.Separator) || cleaned == "/" {
-		return ""
-	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		if cleaned == filepath.Clean(home) {
+
+	homeCtx := resolveHomeDirContext()
+
+	// 1. Check native local HOME equivalence (handles symlinks, physical vs alias,
+	//    and case-insensitive filesystems such as macOS APFS).
+	if !strings.Contains(s, "\\") && !(len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':') {
+		if homeCtx.isHomePath(s) {
 			return "~"
 		}
 	}
-	base := filepath.Base(cleaned)
-	if base == "" || base == "." || base == string(filepath.Separator) || base == "/" {
+
+	// 2. Bare label (no path separators): never persist the local home username verbatim.
+	if !strings.ContainsAny(s, "/\\") {
+		if len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' {
+			rest := strings.TrimSpace(s[2:])
+			if rest == "" || rest == "." || rest == ".." {
+				return ""
+			}
+			if homeCtx.matchesBaseName(rest) {
+				return "~"
+			}
+			return cleanField(rest, 28)
+		}
+		if s == "." || s == ".." {
+			return ""
+		}
+		if homeCtx.matchesBaseName(s) {
+			return "~"
+		}
+		return cleanField(s, 28)
+	}
+
+	// 3. Cross-platform lexical normalization: fold backslashes to forward slashes,
+	//    strip Windows extended prefixes (\\?\), UNC roots (\\server\share), and
+	//    drive prefixes (C:\...).
+	norm := strings.ReplaceAll(s, "\\", "/")
+	hadWindowsPrefix := false
+
+	if strings.HasPrefix(norm, "//?/") || strings.HasPrefix(norm, "//./") {
+		hadWindowsPrefix = true
+		norm = norm[4:]
+		if strings.HasPrefix(strings.ToUpper(norm), "UNC/") {
+			norm = "//" + norm[4:]
+		}
+	}
+
+	if strings.HasPrefix(norm, "//") {
+		hadWindowsPrefix = true
+		rest := strings.TrimLeft(norm, "/")
+		parts := strings.Split(rest, "/")
+		if len(parts) <= 2 {
+			return ""
+		}
+		norm = "/" + strings.Join(parts[2:], "/")
+	}
+
+	if len(norm) >= 2 && isASCIIAlpha(norm[0]) && norm[1] == ':' {
+		hadWindowsPrefix = true
+		norm = norm[2:]
+		if norm == "" || norm == "/" {
+			return ""
+		}
+		if !strings.HasPrefix(norm, "/") {
+			norm = "/" + norm
+		}
+	}
+
+	if norm == "~" || strings.HasPrefix(norm, "~/") {
+		cleaned := path.Clean(norm)
+		if cleaned == "~" {
+			return "~"
+		}
+		norm = cleaned
+	}
+
+	cleaned := path.Clean(norm)
+	if cleaned == "" || cleaned == "." || cleaned == ".." || cleaned == "/" {
+		return ""
+	}
+	if cleaned == "~" {
+		return "~"
+	}
+
+	if !hadWindowsPrefix && homeCtx.isHomePath(cleaned) {
+		return "~"
+	}
+
+	if hadWindowsPrefix && isWindowsUserHomePath(cleaned) {
+		return "~"
+	}
+	if !hadWindowsPrefix && isPosixUserHomePath(cleaned) {
+		return "~"
+	}
+
+	base := path.Base(cleaned)
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return ""
+	}
+	if strings.ContainsAny(base, "/\\:") {
 		return ""
 	}
 	return cleanField(base, 28)

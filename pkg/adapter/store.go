@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -75,34 +76,60 @@ func SessionsDir(statePath string) string {
 }
 
 // SessionFileKey derives a safe, stable filename stem for persisting ev inside
-// SessionsDir, prioritizing terminal session identity -> CLI session ID -> host PID.
+// SessionsDir, prioritizing logical session identity (source + session_id) so
+// multiple threads sharing one terminal pane never clobber one another, then
+// falling back to terminal session ID -> TTY -> host PID.
 func SessionFileKey(ev Event) string {
-	raw := strings.TrimSpace(ev.TerminalSessionID)
-	if raw == "" {
-		raw = strings.TrimSpace(ev.SessionID)
-	}
-	if raw == "" && ev.HostPID > 0 {
-		raw = fmt.Sprintf("pid-%d", ev.HostPID)
-	}
-	if raw == "" {
+	var kind, raw string
+	if sid := strings.TrimSpace(ev.SessionID); sid != "" {
+		src := strings.ToLower(strings.TrimSpace(string(ev.Source)))
+		if src == "" {
+			src = string(SourceGeneric)
+		}
+		kind = src
+		raw = sid
+	} else if tsid := strings.TrimSpace(ev.TerminalSessionID); tsid != "" {
+		kind = "term"
+		raw = tsid
+	} else if tty := strings.TrimSpace(ev.TerminalTTY); tty != "" {
+		kind = "tty"
+		raw = tty
+	} else if ev.HostPID > 0 {
+		return fmt.Sprintf("pid-%d", ev.HostPID)
+	} else {
 		return ""
 	}
+	return sanitizeSessionFileKey(kind, raw)
+}
+
+func sanitizeSessionFileKey(kind, raw string) string {
+	full := kind + "__" + raw
 	var b strings.Builder
-	for _, r := range raw {
+	needsHash := false
+	for _, r := range full {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
+			if b.Len() < 52 {
+				b.WriteRune(r)
+			} else {
+				needsHash = true
+			}
 		} else {
-			b.WriteByte('_')
-		}
-		if b.Len() >= 64 {
-			break
+			needsHash = true
+			if b.Len() < 52 {
+				b.WriteByte('_')
+			}
 		}
 	}
-	key := strings.Trim(b.String(), "_-")
-	if key == "" {
-		return ""
+	stem := strings.Trim(b.String(), "_-")
+	if stem == "" {
+		needsHash = true
+		stem = "session"
 	}
-	return key
+	if needsHash {
+		sum := sha256.Sum256([]byte(kind + "\x00" + raw))
+		return fmt.Sprintf("%s_%x", stem, sum[:4])
+	}
+	return stem
 }
 
 // WriteEventAtomic persists ev to path using write-temp + rename so concurrent

@@ -538,3 +538,217 @@ func TestWorkspaceBaseNamePrivacyAndAdapters(t *testing.T) {
 		t.Fatalf("unexpected agy approval event: %+v", agyEv)
 	}
 }
+
+func TestWorkspaceBaseNameSymlinkCaseWindowsAndAgyTitlePrivacy(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "SyntheticUser")
+	if err := os.MkdirAll(filepath.Join(realHome, "research", "field-demo"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	aliasHome := filepath.Join(base, "permitted-home-link")
+	if err := os.Symlink(realHome, aliasHome); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	// 1. HOME points to symlink alias, cwd is physical path -> must map to "~"
+	t.Setenv("HOME", aliasHome)
+	if got := WorkspaceBaseName(realHome); got != "~" {
+		t.Fatalf("physical home when HOME=alias: got %q, want ~", got)
+	}
+	resolvedReal, _ := filepath.EvalSymlinks(realHome)
+	if got := WorkspaceBaseName(resolvedReal); got != "~" {
+		t.Fatalf("eval physical home when HOME=alias: got %q, want ~", got)
+	}
+
+	// 2. HOME points to physical path, cwd is symlink alias -> must map to "~"
+	t.Setenv("HOME", realHome)
+	if got := WorkspaceBaseName(aliasHome); got != "~" {
+		t.Fatalf("alias when HOME=physical: got %q, want ~", got)
+	}
+
+	// 3. Case-variant home path -> must map to "~"
+	lowerHome := filepath.Join(base, "syntheticuser")
+	if got := WorkspaceBaseName(lowerHome); got != "~" {
+		t.Fatalf("case-variant home: got %q, want ~", got)
+	}
+
+	// 4. Bare home username (e.g. agy workspace.name = SyntheticUser) -> must map to "~"
+	if got := WorkspaceBaseName("SyntheticUser"); got != "~" {
+		t.Fatalf("bare home username: got %q, want ~", got)
+	}
+	if got := WorkspaceBaseName("syntheticuser"); got != "~" {
+		t.Fatalf("bare lowercase home username: got %q, want ~", got)
+	}
+
+	// 5. Windows backslash & UNC paths on any OS -> never expose full path, drive, or separators
+	winCases := map[string]string{
+		`C:\Users\SyntheticUser\demo`:          "demo",
+		`C:\Users\SyntheticUser\q\..\`:         "~",
+		`C:\Users\SyntheticUser`:               "~",
+		`\\?\C:\Users\SyntheticUser\nested\ok`: "ok",
+		`\\fileserver\share\team-repo`:         "team-repo",
+		`\\fileserver\share`:                   "",
+		`C:\`:                                  "",
+		`C:`:                                   "",
+		`/Users/SyntheticUser`:                 "~",
+		`/home/alice`:                          "~",
+		`~/projects/alpha`:                     "alpha",
+		`~/foo/..`:                             "~",
+	}
+	for in, want := range winCases {
+		got := WorkspaceBaseName(in)
+		if got != want {
+			t.Errorf("WorkspaceBaseName(%q) = %q, want %q", in, got, want)
+		}
+		if strings.ContainsAny(got, `/\:`) {
+			t.Errorf("WorkspaceBaseName(%q) leaked path separator/colon: %q", in, got)
+		}
+		if strings.Contains(strings.ToLower(got), "syntheticuser") {
+			t.Errorf("WorkspaceBaseName(%q) leaked username: %q", in, got)
+		}
+	}
+
+	// 6. FormatAgyTitle must never leak home username or path-like conversation titles
+	if got := FormatAgyTitle([]byte(`{"agent_state":"working","tool_confirmation_pending":true,"workspace":{"current_dir":"` + realHome + `"}}`)); got != "◈ agy · ~" {
+		t.Fatalf("FormatAgyTitle(home) = %q, want %q", got, "◈ agy · ~")
+	}
+	if got := FormatAgyTitle([]byte(`{"agent_state":"working","tool_confirmation_pending":true,"workspace":{"name":"SyntheticUser"}}`)); got != "◈ agy · ~" {
+		t.Fatalf("FormatAgyTitle(bare home name) = %q, want %q", got, "◈ agy · ~")
+	}
+	if got := FormatAgyTitle([]byte(`{"agent_state":"working","tool_confirmation_pending":true,"workspace":{"current_dir":"` + filepath.Join(realHome, "research", "field-demo") + `"},"conversation_title":"/Users/SyntheticUser/Private"}`)); got != "◈ agy · field-demo" {
+		t.Fatalf("FormatAgyTitle(path conversation title) = %q, want %q", got, "◈ agy · field-demo")
+	}
+}
+
+func TestLogicalSessionIsolationSharedTerminal(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	now := time.Now().UTC()
+
+	evA := Event{
+		Version:           SchemaVersion,
+		Source:            SourceCodex,
+		State:             sprite.StateWaitingApproval,
+		Label:             "Edit",
+		Workspace:         "project-a",
+		SessionID:         "thread-a",
+		TerminalProgram:   "iTerm.app",
+		TerminalSessionID: "ABC-001",
+		TerminalTTY:       "/dev/ttys001",
+		UpdatedAt:         now,
+	}
+	evB := Event{
+		Version:           SchemaVersion,
+		Source:            SourceCodex,
+		State:             sprite.StateWaitingApproval,
+		Label:             "Bash",
+		Workspace:         "project-b",
+		SessionID:         "thread-b",
+		TerminalProgram:   "iTerm.app",
+		TerminalSessionID: "ABC-001",
+		TerminalTTY:       "/dev/ttys001",
+		UpdatedAt:         now.Add(time.Second),
+	}
+	if err := WriteEventAtomic(statePath, evA); err != nil {
+		t.Fatalf("write A: %v", err)
+	}
+	if err := WriteEventAtomic(statePath, evB); err != nil {
+		t.Fatalf("write B: %v", err)
+	}
+
+	entries, err := os.ReadDir(SessionsDir(statePath))
+	if err != nil {
+		t.Fatalf("readdir sessions: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 distinct session mirrors for shared terminal, got %d", len(entries))
+	}
+
+	// Stopping thread-a must clear only thread-a, preserving thread-b waiting_approval.
+	stopA := evA
+	stopA.State = sprite.StateIdle
+	stopA.Label = ""
+	stopA.UpdatedAt = now.Add(2 * time.Second)
+	if err := WriteEventAtomic(statePath, stopA); err != nil {
+		t.Fatalf("write stopA: %v", err)
+	}
+
+	gotA, err := ReadEvent(filepath.Join(SessionsDir(statePath), SessionFileKey(evA)+".json"))
+	if err != nil {
+		t.Fatalf("read A: %v", err)
+	}
+	gotB, err := ReadEvent(filepath.Join(SessionsDir(statePath), SessionFileKey(evB)+".json"))
+	if err != nil {
+		t.Fatalf("read B: %v", err)
+	}
+	if gotA.State != sprite.StateIdle {
+		t.Fatalf("thread-a should be idle after stop, got %q", gotA.State)
+	}
+	if gotB.State != sprite.StateWaitingApproval || gotB.Workspace != "project-b" {
+		t.Fatalf("thread-b should remain waiting_approval, got %+v", gotB)
+	}
+
+	// Different sources with identical session ID must also stay separate.
+	claudeSameID := evA
+	claudeSameID.Source = SourceClaude
+	if SessionFileKey(evA) == SessionFileKey(claudeSameID) {
+		t.Fatalf("codex and claude with same SessionID collided: %q", SessionFileKey(evA))
+	}
+	// Long / punctuation-differing IDs must not collide after truncation/sanitization.
+	long1 := Event{Source: SourceCodex, SessionID: strings.Repeat("x", 60) + "-1"}
+	long2 := Event{Source: SourceCodex, SessionID: strings.Repeat("x", 60) + "-2"}
+	if SessionFileKey(long1) == SessionFileKey(long2) {
+		t.Fatalf("long SessionIDs collided: %q", SessionFileKey(long1))
+	}
+	punct1 := Event{Source: SourceCodex, SessionID: "a/b"}
+	punct2 := Event{Source: SourceCodex, SessionID: "a:b"}
+	if SessionFileKey(punct1) == SessionFileKey(punct2) {
+		t.Fatalf("punctuation-differing SessionIDs collided: %q", SessionFileKey(punct1))
+	}
+}
+
+func TestGeminiNotificationToolLabelAndOpenCodeInitTemplate(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	// Gemini Notification with tool_name retains concise tool label instead of generic "approve?"
+	evTool, err := Normalize(SourceGemini, []byte(`{"hook_event_name":"Notification","notification_type":"permission","tool_name":"Write","cwd":"/workspace/field-demo"}`), now)
+	if err != nil {
+		t.Fatalf("gemini with tool_name: %v", err)
+	}
+	if evTool.State != sprite.StateWaitingApproval || evTool.Label != "Write" || evTool.Workspace != "field-demo" {
+		t.Fatalf("unexpected gemini approval with tool: %+v", evTool)
+	}
+
+	// Claude Notification with tool_name also preserves safe tool label
+	clTool, err := Normalize(SourceClaude, []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","tool_name":"mcp__fs__edit_file","cwd":"/workspace/field-demo"}`), now)
+	if err != nil {
+		t.Fatalf("claude notification with tool_name: %v", err)
+	}
+	if clTool.State != sprite.StateWaitingApproval || clTool.Label != "edit_file" {
+		t.Fatalf("unexpected claude notification approval: %+v", clTool)
+	}
+
+	// OpenCode init snippet forwards only safe metadata (sessionID, status, tool, permission, directory)
+	snippet, err := InitSnippet(SourceOpenCode, "/tmp/state.json")
+	if err != nil {
+		t.Fatalf("InitSnippet opencode: %v", err)
+	}
+	for _, want := range []string{"sessionID", "tool", "permission", "directory", "status", "hexmoss emit --from opencode --quiet"} {
+		if !strings.Contains(snippet, want) {
+			t.Fatalf("OpenCode init snippet missing %q:\n%s", want, snippet)
+		}
+	}
+	if strings.Contains(snippet, "JSON.stringify(event)") {
+		t.Fatalf("OpenCode init snippet must not forward full raw event body")
+	}
+
+	// End-to-end check on the exact JSON shape emitted by the OpenCode template
+	ocMinimal := []byte(`{"type":"permission.asked","properties":{"sessionID":"oc-77","tool":"Edit","permission":{"type":"edit","tool":"Edit"},"directory":"/workspace/field-demo"}}`)
+	ocEv, err := Normalize(SourceOpenCode, ocMinimal, now)
+	if err != nil {
+		t.Fatalf("opencode minimal normalize: %v", err)
+	}
+	if ocEv.State != sprite.StateWaitingApproval || ocEv.SessionID != "oc-77" || ocEv.Label != "Edit" || ocEv.Workspace != "field-demo" {
+		t.Fatalf("unexpected opencode minimal result: %+v", ocEv)
+	}
+}

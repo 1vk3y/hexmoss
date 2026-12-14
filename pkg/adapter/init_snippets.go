@@ -104,12 +104,42 @@ const WATCHED = new Set([
   "permission.replied",
 ]);
 
-export const HexmossPlugin: Plugin = async ({ $ }) => ({
+export const HexmossPlugin: Plugin = async ({ $, directory }) => ({
   event: async ({ event }) => {
     if (!WATCHED.has(event.type)) return;
+    const props = (event.properties ?? {}) as Record<string, unknown>;
+    const rawStatus = props.status;
+    const status =
+      typeof rawStatus === "string"
+        ? rawStatus
+        : rawStatus && typeof rawStatus === "object" && typeof (rawStatus as Record<string, unknown>).type === "string"
+          ? { type: (rawStatus as Record<string, unknown>).type }
+          : undefined;
+    const rawPerm = props.permission;
+    const permission =
+      typeof rawPerm === "string"
+        ? rawPerm
+        : rawPerm && typeof rawPerm === "object"
+          ? {
+              type: typeof (rawPerm as Record<string, unknown>).type === "string" ? (rawPerm as Record<string, unknown>).type : undefined,
+              tool: typeof (rawPerm as Record<string, unknown>).tool === "string" ? (rawPerm as Record<string, unknown>).tool : undefined,
+              name: typeof (rawPerm as Record<string, unknown>).name === "string" ? (rawPerm as Record<string, unknown>).name : undefined,
+            }
+          : undefined;
     const minimal = JSON.stringify({
       type: event.type,
-      properties: { status: event.properties?.status },
+      properties: {
+        sessionID: typeof props.sessionID === "string" ? props.sessionID : undefined,
+        status,
+        tool: typeof props.tool === "string" ? props.tool : undefined,
+        permission,
+        directory:
+          typeof props.directory === "string"
+            ? props.directory
+            : typeof props.cwd === "string"
+              ? props.cwd
+              : directory,
+      },
     });
     await $`+"`printf '%%s' ${minimal} | hexmoss emit --from opencode --quiet`"+`.nothrow().quiet();
   },

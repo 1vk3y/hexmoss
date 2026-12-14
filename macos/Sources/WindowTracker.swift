@@ -136,12 +136,28 @@ private func runIsolatedOSAScript(_ source: String, timeoutSeconds: Double = 2.5
 }
 
 /// Queries active iTerm2 windows and visible tab/pane layout off the main thread
-/// using isolated `/usr/bin/osascript` with pre-enqueue coalescing and timeout.
+/// using isolated `/usr/bin/osascript` with pre-enqueue coalescing, synchronized
+/// authorization/generation guards, and strict ASCII identifier validation.
 private final class ITermScriptRunner: @unchecked Sendable {
+    enum ValidatedIdentifier: Equatable, Sendable {
+        case absent
+        case valid(String)
+        case invalid
+    }
+
+    enum SelectSessionResult: Equatable, Sendable {
+        case focused
+        case notFound
+        case denied
+        case cancelled
+    }
+
     private let queue = DispatchQueue(label: "dev.hexmoss.iterm-bridge", qos: .utility)
     private let stateLock = NSLock()
     private var inFlight = false
+    private var enabled = false
     private var denied = false
+    private var generation: UInt64 = 0
 
     private static let scriptSource = """
     tell application "iTerm2"
@@ -160,14 +176,67 @@ private final class ITermScriptRunner: @unchecked Sendable {
     end tell
     """
 
+    private static func isASCIIAlphaNum(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+    }
+
+    /// Strict whole-string ASCII validation for iTerm2 session unique IDs.
+    /// Rejects malformed non-empty strings rather than stripping characters.
+    static func validateSessionUUID(_ raw: String?) -> ValidatedIdentifier {
+        guard let raw, !raw.isEmpty else { return .absent }
+        let scalars = Array(raw.unicodeScalars)
+        guard scalars.count <= 96, let first = scalars.first, isASCIIAlphaNum(first) else {
+            return .invalid
+        }
+        for s in scalars {
+            let v = s.value
+            let ok = isASCIIAlphaNum(s) || v == 0x2D || v == 0x5F || v == 0x2E || v == 0x3A // - _ . :
+            if !ok { return .invalid }
+        }
+        return .valid(raw)
+    }
+
+    /// Strict whole-string ASCII validation for macOS `/dev/tty*` device paths.
+    /// Rejects whitespace, relative segments, non-ASCII, or bare non-device strings.
+    static func validateSessionTTY(_ raw: String?) -> ValidatedIdentifier {
+        guard let raw, !raw.isEmpty else { return .absent }
+        guard raw.hasPrefix("/dev/tty"), !raw.contains("..") else { return .invalid }
+        let suffix = raw.dropFirst("/dev/tty".count)
+        let scalars = Array(suffix.unicodeScalars)
+        guard !scalars.isEmpty, scalars.count <= 32 else { return .invalid }
+        for s in scalars {
+            let v = s.value
+            let ok = isASCIIAlphaNum(s) || v == 0x2D || v == 0x5F || v == 0x2E // - _ .
+            if !ok { return .invalid }
+        }
+        return .valid(raw)
+    }
+
+    func setEnabled(_ value: Bool) {
+        stateLock.lock()
+        enabled = value
+        generation &+= 1
+        if value {
+            denied = false
+        }
+        stateLock.unlock()
+    }
+
     func resetDenied() {
         stateLock.lock()
         denied = false
+        generation &+= 1
         stateLock.unlock()
     }
 
     func query(completion: @escaping @Sendable ([CGWindowID: ITermVisibleTab], ITermBridgeStatus) -> Void) {
         stateLock.lock()
+        guard enabled else {
+            stateLock.unlock()
+            completion([:], .idle)
+            return
+        }
         if denied {
             stateLock.unlock()
             completion([:], .denied)
@@ -178,6 +247,7 @@ private final class ITermScriptRunner: @unchecked Sendable {
             return
         }
         inFlight = true
+        let gen = generation
         stateLock.unlock()
 
         queue.async {
@@ -187,18 +257,46 @@ private final class ITermScriptRunner: @unchecked Sendable {
                 self.stateLock.unlock()
             }
 
+            self.stateLock.lock()
+            let canRun = self.enabled && !self.denied && self.generation == gen
+            let stillEnabled = self.enabled
+            let nowDenied = self.denied
+            self.stateLock.unlock()
+            guard canRun else {
+                if stillEnabled && nowDenied {
+                    completion([:], .denied)
+                }
+                return
+            }
+
             let res = runIsolatedOSAScript(Self.scriptSource, timeoutSeconds: 2.5)
             guard !res.timedOut, res.exitCode == 0, let raw = res.stdout else {
                 if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
                     self.stateLock.lock()
-                    self.denied = true
+                    let sameGen = self.enabled && self.generation == gen
+                    if sameGen {
+                        self.denied = true
+                        self.generation &+= 1
+                    }
                     self.stateLock.unlock()
-                    completion([:], .denied)
+                    if sameGen {
+                        completion([:], .denied)
+                    }
                 } else {
-                    completion([:], .unavailable)
+                    self.stateLock.lock()
+                    let stillValid = self.enabled && !self.denied && self.generation == gen
+                    self.stateLock.unlock()
+                    if stillValid {
+                        completion([:], .unavailable)
+                    }
                 }
                 return
             }
+
+            self.stateLock.lock()
+            let stillValid = self.enabled && !self.denied && self.generation == gen
+            self.stateLock.unlock()
+            guard stillValid else { return }
 
             var result: [CGWindowID: ITermVisibleTab] = [:]
             for line in raw.split(separator: "\n") {
@@ -223,63 +321,110 @@ private final class ITermScriptRunner: @unchecked Sendable {
         }
     }
 
-    /// Selects a specific iTerm2 window/tab/pane by unique ID or TTY off the main
-    /// thread using isolated `/usr/bin/osascript`. Strictly allowlists identifier
-    /// characters so untrusted session strings can never inject AppleScript syntax.
-    func selectSession(uuid: String?, tty: String?, completion: @escaping @Sendable (Bool) -> Void) {
-        stateLock.lock()
-        let isDenied = denied
-        stateLock.unlock()
-        if isDenied {
-            completion(false)
+    /// Selects a specific iTerm2 window/tab/pane off the main thread using isolated
+    /// `/usr/bin/osascript`. Validates every non-empty identifier as a whole ASCII
+    /// string, enforces strict UUID-only precedence when a UUID is provided (never
+    /// allowing a reused TTY to hijack focus), and re-checks synchronized enabled,
+    /// denied, and generation state immediately before and after execution.
+    func selectSession(uuid: String?, tty: String?, completion: @escaping @Sendable (SelectSessionResult) -> Void) {
+        let parsedUUID = Self.validateSessionUUID(uuid)
+        let parsedTTY = Self.validateSessionTTY(tty)
+        guard parsedUUID != .invalid, parsedTTY != .invalid else {
+            completion(.cancelled)
             return
         }
-        let uuidAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.:"))
-        let ttyAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/-_."))
-        let safeUUID = (uuid ?? "").unicodeScalars.filter { uuidAllowed.contains($0) }.map(String.init).joined()
-        let safeTTY = (tty ?? "").unicodeScalars.filter { ttyAllowed.contains($0) }.map(String.init).joined()
-        guard !safeUUID.isEmpty || !safeTTY.isEmpty else {
-            completion(false)
-            return
-        }
-        let script = """
-        tell application "iTerm2"
-          repeat with w in windows
-            repeat with t in tabs of w
-              repeat with s in sessions of t
-                set matched to false
-                if "\(safeUUID)" is not "" and (unique ID of s) is "\(safeUUID)" then
-                  set matched to true
-                else if "\(safeTTY)" is not "" and (tty of s) is "\(safeTTY)" then
-                  set matched to true
-                end if
-                if matched then
-                  select t
-                  select s
-                  select w
-                  activate
-                  return "OK"
-                end if
+
+        let script: String
+        switch (parsedUUID, parsedTTY) {
+        case (.valid(let safeUUID), _):
+            script = """
+            tell application "iTerm2"
+              repeat with w in windows
+                repeat with t in tabs of w
+                  repeat with s in sessions of t
+                    if (unique ID of s) is "\(safeUUID)" then
+                      select t
+                      select s
+                      select w
+                      activate
+                      return "OK"
+                    end if
+                  end repeat
+                end repeat
               end repeat
-            end repeat
-          end repeat
-          return "NOT_FOUND"
-        end tell
-        """
+              return "NOT_FOUND"
+            end tell
+            """
+        case (.absent, .valid(let safeTTY)):
+            script = """
+            tell application "iTerm2"
+              repeat with w in windows
+                repeat with t in tabs of w
+                  repeat with s in sessions of t
+                    if (tty of s) is "\(safeTTY)" then
+                      select t
+                      select s
+                      select w
+                      activate
+                      return "OK"
+                    end if
+                  end repeat
+                end repeat
+              end repeat
+              return "NOT_FOUND"
+            end tell
+            """
+        default:
+            completion(.cancelled)
+            return
+        }
+
+        stateLock.lock()
+        let allowedAtEnqueue = enabled && !denied
+        let wasDeniedAtEnqueue = denied
+        let gen = generation
+        stateLock.unlock()
+        guard allowedAtEnqueue else {
+            completion(wasDeniedAtEnqueue ? .denied : .cancelled)
+            return
+        }
+
         queue.async {
+            self.stateLock.lock()
+            let canRun = self.enabled && !self.denied && self.generation == gen
+            let nowDenied = self.denied
+            self.stateLock.unlock()
+            guard canRun else {
+                completion(nowDenied ? .denied : .cancelled)
+                return
+            }
+
             let res = runIsolatedOSAScript(script, timeoutSeconds: 2.0)
             guard !res.timedOut, res.exitCode == 0,
                   let out = res.stdout?.trimmingCharacters(in: .whitespacesAndNewlines),
                   out == "OK" else {
                 if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
                     self.stateLock.lock()
-                    self.denied = true
+                    let sameGen = self.enabled && self.generation == gen
+                    if sameGen {
+                        self.denied = true
+                        self.generation &+= 1
+                    }
                     self.stateLock.unlock()
+                    completion(sameGen ? .denied : .cancelled)
+                    return
                 }
-                completion(false)
+                self.stateLock.lock()
+                let stillValid = self.enabled && !self.denied && self.generation == gen
+                self.stateLock.unlock()
+                completion(stillValid ? .notFound : .cancelled)
                 return
             }
-            completion(true)
+
+            self.stateLock.lock()
+            let stillValid = self.enabled && !self.denied && self.generation == gen
+            self.stateLock.unlock()
+            completion(stillValid ? .focused : .cancelled)
         }
     }
 }
@@ -292,14 +437,28 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.hexmoss.text-dodge", qos: .background)
     private let stateLock = NSLock()
     private var inFlight = false
+    private var enabled = false
+    private var denied = false
+    private var generation: UInt64 = 0
     private var lastSlot: Int = 0
     private var lastSlotSwitchAt: Date = .distantPast
     private var nextAllowedScanAt: Date = .distantPast
 
-    private func buildScriptSource(targetSID: String?) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.:"))
-        let escaped = (targetSID ?? "").unicodeScalars.filter { allowed.contains($0) }.map(String.init).joined()
-        if escaped.isEmpty {
+    func setEnabled(_ value: Bool) {
+        stateLock.lock()
+        enabled = value
+        generation &+= 1
+        if value {
+            denied = false
+        }
+        stateLock.unlock()
+    }
+
+    private func buildScriptSource(targetSID: String?) -> String? {
+        switch ITermScriptRunner.validateSessionUUID(targetSID) {
+        case .invalid:
+            return nil
+        case .absent:
             return """
             tell application "iTerm2"
               if (count of windows) is 0 then return ""
@@ -311,7 +470,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
               return sid & "\t" & (c as text) & "\t" & (r as text) & linefeed & txt
             end tell
             """
-        } else {
+        case .valid(let escaped):
             return """
             tell application "iTerm2"
               if (count of windows) is 0 then return ""
@@ -353,13 +512,17 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
         forceNow: Bool = false,
         completion: @escaping @Sendable (TextAvoidanceResult?, TextTerrainMap?) -> Void
     ) {
+        guard let scriptSrc = buildScriptSource(targetSID: expectedSessionUUID) else {
+            return
+        }
         let now = Date()
         stateLock.lock()
-        if inFlight || (!forceNow && now < nextAllowedScanAt) {
+        if !enabled || denied || inFlight || (!forceNow && now < nextAllowedScanAt) {
             stateLock.unlock()
             return
         }
         inFlight = true
+        let gen = generation
         stateLock.unlock()
 
         queue.async {
@@ -369,7 +532,11 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
                 self.stateLock.unlock()
             }
 
-            let scriptSrc = self.buildScriptSource(targetSID: expectedSessionUUID)
+            self.stateLock.lock()
+            let canRun = self.enabled && !self.denied && self.generation == gen
+            self.stateLock.unlock()
+            guard canRun else { return }
+
             let t0 = CFAbsoluteTimeGetCurrent()
             let res = runIsolatedOSAScript(scriptSrc, timeoutSeconds: 2.5)
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
@@ -383,10 +550,19 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             }
             self.stateLock.lock()
             self.nextAllowedScanAt = nextAt
+            let stillValid = self.enabled && !self.denied && self.generation == gen
+            if res.stderr.contains("-1743") || res.stderr.localizedCaseInsensitiveContains("not authorized to send Apple events") {
+                if self.enabled && self.generation == gen {
+                    self.denied = true
+                    self.generation &+= 1
+                }
+            }
             self.stateLock.unlock()
 
-            guard !res.timedOut, res.exitCode == 0, let raw = res.stdout, !raw.isEmpty else {
-                completion(nil, nil)
+            guard stillValid, !res.timedOut, res.exitCode == 0, let raw = res.stdout, !raw.isEmpty else {
+                if stillValid {
+                    completion(nil, nil)
+                }
                 return
             }
 
@@ -626,6 +802,8 @@ final class WindowTracker {
     var itermAutomationEnabled: Bool = false {
         didSet {
             guard itermAutomationEnabled != oldValue else { return }
+            itermRunner.setEnabled(itermAutomationEnabled)
+            textScanner.setEnabled(itermAutomationEnabled)
             if !itermAutomationEnabled {
                 stopITermAutomationTimers()
                 let hadStatus = (itermStatus != .idle)
@@ -639,7 +817,6 @@ final class WindowTracker {
                     tickGeometry(forceEmit: true)
                 }
             } else {
-                itermRunner.resetDenied()
                 itermStatus = .idle
                 if isStarted {
                     startITermAutomationTimers()
@@ -742,6 +919,7 @@ final class WindowTracker {
     func retryITermAutomation() {
         guard itermAutomationEnabled else { return }
         itermRunner.resetDenied()
+        textScanner.setEnabled(true)
         itermStatus = .idle
         refreshITermTabsIfRunning()
     }
@@ -778,9 +956,23 @@ final class WindowTracker {
             completion(false)
             return
         }
-        itermRunner.selectSession(uuid: uuid, tty: tty) { matched in
-            Task { @MainActor in
-                completion(matched)
+        itermRunner.selectSession(uuid: uuid, tty: tty) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    completion(false)
+                    return
+                }
+                if result == .denied && self.itermAutomationEnabled {
+                    let changed = (self.itermStatus != .denied)
+                    self.itermStatus = .denied
+                    self.itermTabs = [:]
+                    self.clearTextScanState()
+                    if changed {
+                        self.onStatusChanged?(.denied)
+                    }
+                }
+                let ok = (result == .focused) && self.itermAutomationEnabled && self.itermStatus != .denied
+                completion(ok)
             }
         }
     }
@@ -1034,28 +1226,54 @@ final class WindowTracker {
         return firstCandidate
     }
 
+    private func bestMatchingSession(in liveSessions: [StateEvent], uuid: String, tty: String) -> StateEvent? {
+        func pickBest(_ subset: [StateEvent]) -> StateEvent? {
+            guard !subset.isEmpty else { return nil }
+            let now = Date()
+            if let urgent = subset.first(where: {
+                let (st, stale) = $0.effectiveState(now: now)
+                return !stale && st.isUrgent
+            }) {
+                return urgent
+            }
+            return subset.first
+        }
+        if !uuid.isEmpty {
+            let uuidMatches = liveSessions.filter {
+                $0.terminalSessionID?.caseInsensitiveCompare(uuid) == .orderedSame
+            }
+            if let picked = pickBest(uuidMatches) {
+                return picked
+            }
+        }
+        if !tty.isEmpty {
+            // Only match TTY for sessions without a conflicting explicit terminal UUID.
+            let ttyMatches = liveSessions.filter {
+                ($0.terminalSessionID?.isEmpty ?? true) && $0.terminalTTY == tty
+            }
+            if let picked = pickBest(ttyMatches) {
+                return picked
+            }
+        }
+        return nil
+    }
+
     private func matchSessionAndPane(for win: RawWindow, liveSessions: [StateEvent], fallback: StateEvent?) -> (StateEvent, String?, NSRect)? {
         let lowerOwner = win.ownerName.lowercased()
 
         if lowerOwner.contains("iterm") {
             if itermAutomationEnabled, let tab = itermTabs[win.windowID] {
-                // 1. Prefer the active pane/session in this visible tab.
+                // 1. Prefer the active pane/session in this visible tab (UUID-first).
                 if let activeIdx = tab.sessions.firstIndex(where: { $0.uuid.caseInsensitiveCompare(tab.activeSessionID) == .orderedSame }) {
                     let s = tab.sessions[activeIdx]
-                    if let exact = liveSessions.first(where: {
-                        (!s.uuid.isEmpty && $0.terminalSessionID?.caseInsensitiveCompare(s.uuid) == .orderedSame) ||
-                        (!s.tty.isEmpty && $0.terminalTTY == s.tty)
-                    }) {
+                    if let exact = bestMatchingSession(in: liveSessions, uuid: s.uuid, tty: s.tty) {
                         let paneRect = computeITermPaneFrame(windowFrame: win.appKitFrame, tab: tab, sessionIndex: activeIdx)
                         return (exact, s.uuid, paneRect)
                     }
                 }
-                // 2. Check any other visible pane in the same split tab.
+                // 2. Check any other visible pane in the same split tab (UUID-first).
                 for (i, s) in tab.sessions.enumerated() {
-                    if let exact = liveSessions.first(where: { ev in
-                        (!s.uuid.isEmpty && ev.terminalSessionID?.caseInsensitiveCompare(s.uuid) == .orderedSame) ||
-                        (!s.tty.isEmpty && ev.terminalTTY == s.tty)
-                    }) {
+                    if let exact = bestMatchingSession(in: liveSessions, uuid: s.uuid, tty: s.tty) {
                         let paneRect = computeITermPaneFrame(windowFrame: win.appKitFrame, tab: tab, sessionIndex: i)
                         return (exact, s.uuid, paneRect)
                     }
@@ -1163,13 +1381,9 @@ final class WindowTracker {
         } else {
             st = BuddyState.idle.rawValue
         }
-        var titleWS: String? = nil
-        if let dotRange = trimmed.range(of: "·") {
-            let tail = String(trimmed[dotRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !tail.isEmpty {
-                titleWS = String(tail.prefix(28))
-            }
-        }
+        // Never treat arbitrary text after "·" in an OS window title as a sanitized
+        // workspace name (it may be an untrusted conversation title or personal path).
+        // Verified workspace labels come exclusively from sanitized Go state JSON.
         return StateEvent(
             version: 1,
             source: "agy",
@@ -1178,7 +1392,7 @@ final class WindowTracker {
             label: nil,
             model: nil,
             branch: nil,
-            workspace: titleWS,
+            workspace: nil,
             contextPercent: nil,
             sessionID: nil,
             terminalProgram: "iTerm.app",
@@ -1231,11 +1445,8 @@ final class WindowTracker {
     }
 
     private func sameSession(_ a: StateEvent, _ b: StateEvent) -> Bool {
-        if let sa = a.terminalSessionID, !sa.isEmpty, let sb = b.terminalSessionID, !sb.isEmpty {
-            return sa == sb
-        }
-        if let pa = a.hostPID, pa > 0, let pb = b.hostPID, pb > 0 {
-            return pa == pb
+        if let ida = a.logicalSessionIdentity, let idb = b.logicalSessionIdentity {
+            return ida == idb
         }
         return false
     }

@@ -5,6 +5,7 @@ private struct StateScanSnapshot: Sendable {
     let aliveSessions: [StateEvent]
     let fallbackEvent: StateEvent?
     let signature: String
+    let modelDidChange: Bool
     let forceEmit: Bool
     let profile: GrowthProfile?
     let profileDidChange: Bool
@@ -25,6 +26,8 @@ private final class StateScannerEngine: @unchecked Sendable {
     private let decoder = JSONDecoder.hexmossEventDecoder()
     private var fileModCache: [String: Date] = [:]
     private var parsedFiles: [String: StateEvent] = [:]
+    private var lastAliveSessions: [StateEvent] = []
+    private var lastFallbackEvent: StateEvent?
     private var lastProfileData: Data?
     private var lastDecodedProfile: GrowthProfile?
 
@@ -191,24 +194,43 @@ private final class StateScannerEngine: @unchecked Sendable {
         return (decoded, changed)
     }
 
+    private static func validityBucket(for ev: StateEvent, effectiveState: BuddyState) -> Int {
+        guard let updated = ev.updatedAt else { return 0 }
+        let sec = updated.timeIntervalSince1970
+        switch effectiveState {
+        case .waitingApproval, .error:
+            // Discrete urgent prompts: 1s resolution ensures refreshed approval
+            // timestamps immediately extend visibility without heartbeat churn.
+            return Int(floor(sec))
+        case .working, .thinking, .subagentsRunning, .hatching:
+            // Active heartbeats: coarse 15s bucket avoids redundant redraws while
+            // refreshing well before defaultIdleAfter (45s).
+            return Int(floor(sec / 15.0))
+        case .idle:
+            // Idle heartbeats: coarse 30s bucket avoids redraw churn while
+            // refreshing well before sleepAfter (300s).
+            return Int(floor(sec / 30.0))
+        case .sleeping:
+            return 0
+        }
+    }
+
+    private static func eventSignaturePart(_ ev: StateEvent, prefix: String, now: Date) -> String {
+        let (eff, stale) = ev.effectiveState(now: now)
+        let bucket = validityBucket(for: ev, effectiveState: eff)
+        return "\(prefix)\(ev.normalizedSourceKey)|\(ev.sessionID ?? "")|\(ev.terminalProgram ?? "")|\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(ev.workspace ?? "")|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)|\(bucket)"
+    }
+
     private func performScan(forceEmit: Bool, invalidateProfileCache: Bool) -> StateScanSnapshot {
         let (decodedProfile, profileChanged) = scanProfileBounded(forceEmit: forceEmit, invalidateCache: invalidateProfileCache)
 
         var currentPaths = Set<String>()
-        var alive: [StateEvent] = []
-        var seenKeys = Set<String>()
-
-        func sessionIdentity(_ ev: StateEvent) -> String? {
-            if let sid = ev.terminalSessionID, !sid.isEmpty { return "sid:\(sid.lowercased())" }
-            if let pid = ev.hostPID, pid > 0 { return "pid:\(pid)" }
-            return nil
-        }
+        var candidates: [StateEvent] = []
 
         for path in listJSONPathsBounded(in: sessionsDirURL) {
             currentPaths.insert(path)
             if let ev = readCachedEvent(atPath: path), ev.isHostAlive {
-                alive.append(ev)
-                if let key = sessionIdentity(ev) { seenKeys.insert(key) }
+                candidates.append(ev)
             }
         }
 
@@ -216,10 +238,22 @@ private final class StateScannerEngine: @unchecked Sendable {
         for path in listJSONPathsBounded(in: legacySessionsDirURL) {
             currentPaths.insert(path)
             if let ev = readCachedEvent(atPath: path), ev.isHostAlive {
-                if let key = sessionIdentity(ev), seenKeys.contains(key) { continue }
-                alive.append(ev)
-                if let key = sessionIdentity(ev) { seenKeys.insert(key) }
+                candidates.append(ev)
             }
+        }
+
+        // Sort newest-first before deduplicating by logical session identity so newer
+        // per-session files cleanly supersede stale legacy/old-key mirrors while
+        // concurrent threads sharing one terminal pane remain distinct.
+        candidates.sort { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        var alive: [StateEvent] = []
+        alive.reserveCapacity(candidates.count)
+        var seenKeys = Set<String>()
+        for ev in candidates {
+            if let key = ev.logicalSessionIdentity {
+                if !seenKeys.insert(key).inserted { continue }
+            }
+            alive.append(ev)
         }
 
         currentPaths.insert(stateURL.path)
@@ -237,25 +271,27 @@ private final class StateScannerEngine: @unchecked Sendable {
             parsedFiles.removeValue(forKey: key)
         }
 
-        alive.sort { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-
         let now = Date()
         var sigParts: [String] = []
         sigParts.reserveCapacity(alive.count + 1)
         for ev in alive {
-            let (eff, stale) = ev.effectiveState(now: now)
-            sigParts.append("\(ev.terminalSessionID ?? "")|\(ev.terminalTTY ?? "")|\(ev.hostPID ?? 0)|\(ev.workspace ?? "")|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)")
+            sigParts.append(Self.eventSignaturePart(ev, prefix: "", now: now))
         }
         if let af = aliveFallback {
-            let (eff, stale) = af.effectiveState(now: now)
-            sigParts.append("FB:\(af.terminalSessionID ?? "")|\(af.hostPID ?? 0)|\(af.workspace ?? "")|\(eff.rawValue)|\(stale)|\(af.label ?? "")")
+            sigParts.append(Self.eventSignaturePart(af, prefix: "FB:", now: now))
         }
         let signature = sigParts.joined(separator: ";")
+        let modelChanged = (alive != lastAliveSessions) || (aliveFallback != lastFallbackEvent)
+        if modelChanged {
+            lastAliveSessions = alive
+            lastFallbackEvent = aliveFallback
+        }
 
         return StateScanSnapshot(
             aliveSessions: alive,
             fallbackEvent: aliveFallback,
             signature: signature,
+            modelDidChange: modelChanged,
             forceEmit: forceEmit,
             profile: decodedProfile,
             profileDidChange: profileChanged
@@ -280,6 +316,9 @@ final class StateWatcher {
     private(set) var profile: GrowthProfile?
 
     var onUpdate: (([StateEvent], StateEvent?) -> Void)?
+    /// Fires when event data (e.g. heartbeat timestamp) changed without requiring a
+    /// full UI redraw, keeping in-memory session models fresh.
+    var onModelSync: (([StateEvent], StateEvent?) -> Void)?
     var onProfileUpdate: ((GrowthProfile) -> Void)?
     var onProfilePatchError: ((String) -> Void)?
 
@@ -606,6 +645,8 @@ final class StateWatcher {
         if snap.forceEmit || snap.signature != lastSnapshotSignature {
             lastSnapshotSignature = snap.signature
             onUpdate?(snap.aliveSessions, snap.fallbackEvent)
+        } else if snap.modelDidChange {
+            onModelSync?(snap.aliveSessions, snap.fallbackEvent)
         }
     }
 }

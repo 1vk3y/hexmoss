@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -275,17 +274,18 @@ func FormatAgyTitle(raw []byte) string {
 	case sprite.StateWorking, sprite.StateThinking:
 		icon = "✦"
 	}
+	homeCtx := resolveHomeDirContext()
 	title := cleanField(p.ConversationTitle, 40)
+	if looksLikeUnsafePathOrHome(title, homeCtx) {
+		title = ""
+	}
 	if title == "" {
 		dir := extractFlexibleField(p.Workspace, "current_dir", "project_dir", "name")
 		if dir == "" {
 			dir = strings.TrimSpace(p.CWD)
 		}
 		if dir != "" {
-			base := filepath.Base(dir)
-			if base != "." && base != "/" && base != "" {
-				title = cleanField(base, 32)
-			}
+			title = WorkspaceBaseName(dir)
 		}
 	}
 	if title == "" {
@@ -330,7 +330,10 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 		switch {
 		case nt == "permission_prompt" || nt == "elicitation_dialog" || strings.Contains(msg, "permission") || strings.Contains(msg, "approval"):
 			ev.State = sprite.StateWaitingApproval
-			ev.Label = "approve?"
+			ev.Label = shortToolLabel(p.ToolName)
+			if ev.Label == "" {
+				ev.Label = "approve?"
+			}
 		case nt == "idle_prompt" || strings.Contains(msg, "waiting for input"):
 			ev.State = sprite.StateIdle
 		default:
@@ -414,7 +417,10 @@ func parseGemini(raw []byte, now time.Time) (Event, error) {
 		if strings.Contains(nt, "permission") || strings.Contains(nt, "confirm") || strings.Contains(nt, "approval") ||
 			strings.Contains(msg, "permission") || strings.Contains(msg, "approval") {
 			ev.State = sprite.StateWaitingApproval
-			ev.Label = "approve?"
+			ev.Label = shortToolLabel(p.ToolName)
+			if ev.Label == "" {
+				ev.Label = "approve?"
+			}
 		} else {
 			ev.State = sprite.StateWorking
 		}
@@ -495,7 +501,10 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 			if strings.Contains(nt, "permission") || strings.Contains(nt, "approval") ||
 				strings.Contains(msg, "permission") || strings.Contains(msg, "approval") {
 				ev.State = sprite.StateWaitingApproval
-				ev.Label = "approve?"
+				ev.Label = shortToolLabel(p.ToolName)
+				if ev.Label == "" {
+					ev.Label = "approve?"
+				}
 			} else {
 				ev.State = sprite.StateWorking
 			}
@@ -539,7 +548,13 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 	switch strings.ToLower(strings.TrimSpace(p.Type)) {
 	case "approval-requested", "exec-approval-request", "apply-patch-approval-request":
 		ev.State = sprite.StateWaitingApproval
-		ev.Label = "approve?"
+		ev.Label = shortToolLabel(p.ToolName)
+		if ev.Label == "" {
+			ev.Label = shortToolLabel(extractFlexibleField(p.Command, "command", "cmd"))
+		}
+		if ev.Label == "" {
+			ev.Label = "approve?"
+		}
 	case "error", "turn_failed", "task_failed":
 		ev.State = sprite.StateError
 	case "agent-turn-start", "task_started", "exec_command_begin", "patch_apply_begin":

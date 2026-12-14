@@ -858,6 +858,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.tracker.triggerImmediateTextScan()
             self.reconcileAll(forceOrder: false)
         }
+        watcher.onModelSync = { [weak self] sessions, fallback in
+            guard let self = self else { return }
+            self.allLiveSessions = sessions
+            self.fallbackEvent = fallback
+        }
         watcher.onProfileUpdate = { [weak self] prof in
             guard let self = self else { return }
             self.handleProfileUpdate(prof)
@@ -1649,7 +1654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if isITermTarget && itermAutomation && tracker.itermStatus != .denied {
             tracker.focusITermSession(uuid: ev.terminalSessionID, tty: ev.terminalTTY) { [weak self] matched in
                 guard let self = self else { return }
-                if matched {
+                if matched && self.itermAutomation && self.tracker.itermStatus != .denied {
                     self.showToast(
                         self.t("◈ 已切换：\(tag)", "◈ Focused: \(tag)"),
                         accent: NSColor(hex: "#FFD166") ?? .systemYellow,
@@ -1688,10 +1693,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let key = sender.representedObject as? String else { return }
         if let match = allLiveApprovalSessions().first(where: { $0.sessionIdentityKey == key }) {
             focusSession(match)
-        } else if let first = allLiveApprovalSessions().first {
-            focusSession(first)
         } else {
-            activateTargetTerminal()
+            rebuildStatusMenu()
+            showToast(
+                t("◈ 该待审批会话已结束", "◈ Approval request already cleared"),
+                accent: NSColor(hex: "#94A3B8") ?? .secondaryLabelColor,
+                duration: 2.2
+            )
         }
     }
 
@@ -1718,6 +1726,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let configured = img.withSymbolConfiguration(cfg) ?? img
         configured.isTemplate = true
         return configured
+    }
+
+    private func makePendingApprovalMenuItem(for pending: StateEvent) -> NSMenuItem {
+        let item = NSMenuItem(
+            title: pending.approvalMenuTitle(for: uiLocale),
+            action: #selector(focusPendingApprovalFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        item.image = menuSymbol("exclamationmark.circle.fill")
+        item.representedObject = pending.sessionIdentityKey
+        item.target = self
+        return item
     }
 
     private func buildMenu() -> NSMenu {
@@ -1762,16 +1782,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(statusItemRow)
 
         let pendingApprovals = allLiveApprovalSessions()
-        for pending in pendingApprovals.prefix(5) {
-            let item = NSMenuItem(
-                title: pending.approvalMenuTitle(for: uiLocale),
-                action: #selector(focusPendingApprovalFromMenu(_:)),
+        let maxInlineApprovals = 5
+        for pending in pendingApprovals.prefix(maxInlineApprovals) {
+            menu.addItem(makePendingApprovalMenuItem(for: pending))
+        }
+        if pendingApprovals.count > maxInlineApprovals {
+            let overflow = Array(pendingApprovals.dropFirst(maxInlineApprovals))
+            let moreRoot = NSMenuItem(
+                title: t("更多待审批 (\(overflow.count))", "More Approvals (\(overflow.count))"),
+                action: nil,
                 keyEquivalent: ""
             )
-            item.image = menuSymbol("exclamationmark.circle.fill")
-            item.representedObject = pending.sessionIdentityKey
-            item.target = self
-            menu.addItem(item)
+            moreRoot.image = menuSymbol("ellipsis.circle")
+            let moreMenu = NSMenu()
+            for pending in overflow {
+                moreMenu.addItem(makePendingApprovalMenuItem(for: pending))
+            }
+            moreRoot.submenu = moreMenu
+            menu.addItem(moreRoot)
         }
 
         // Conditional urgent actions only when ready/needed

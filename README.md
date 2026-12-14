@@ -78,7 +78,11 @@ Every real coding turn, tool execution, parallel subagent swarm, approval review
 ### Homebrew (macOS — Recommended)
 
 ```bash
-# 1. Tap (and trust on Homebrew 5+ which enforces third-party Tap Trust)
+# 1. Tap & trust (Homebrew 6.0.0+ enforces third-party Tap Trust; see https://docs.brew.sh/Tap-Trust)
+#    `brew trust 1vk3y/hexmoss` grants whole-tap trust (current & future formulae, casks, and commands).
+#    Prefer narrower per-package trust? Run instead:
+#      brew trust --formula 1vk3y/hexmoss/hexmoss
+#      brew trust --cask 1vk3y/hexmoss/hexmoss-app
 brew tap 1vk3y/hexmoss
 brew trust 1vk3y/hexmoss
 
