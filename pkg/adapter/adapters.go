@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
@@ -645,7 +646,7 @@ func parseOpenCode(raw []byte, now time.Time) (Event, error) {
 		ev.State = sprite.StateWaitingApproval
 		permLabel := tool
 		if permLabel == "" && p.Properties != nil {
-			permLabel = extractFlexibleField(p.Properties.Permission, "type", "tool", "name")
+			permLabel = extractRawFlexibleField(p.Properties.Permission, "type", "tool", "name")
 			if permLabel == "" {
 				permLabel = p.Properties.Title
 			}
@@ -760,6 +761,36 @@ func extractFlexibleField(raw json.RawMessage, keys ...string) string {
 	return ""
 }
 
+// extractRawFlexibleField is like extractFlexibleField except it preserves raw
+// leading/trailing whitespace and control characters so callers such as
+// shortToolLabel can reject malformed tool names before any lossy trimming.
+func extractRawFlexibleField(raw json.RawMessage, keys ...string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return s
+	}
+	var arr []string
+	if json.Unmarshal(trimmed, &arr) == nil && len(arr) > 0 {
+		return arr[0]
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) == nil {
+		for _, k := range keys {
+			if v, ok := obj[k]; ok {
+				var vs string
+				if json.Unmarshal(v, &vs) == nil && vs != "" {
+					return vs
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // hasNonEmptyJSON reports whether raw holds a non-null, non-empty, non-false JSON value.
 func hasNonEmptyJSON(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
@@ -787,17 +818,23 @@ func isUnsafeToolToken(s string) bool {
 }
 
 func shortToolLabel(tool string) string {
-	t := strings.TrimSpace(sprite.SanitizeLine(tool))
-	if t == "" {
+	// Validate the COMPLETE raw input BEFORE any trimming, lossy cleaning (such
+	// as SanitizeLine), namespace stripping, or tokenizing so whitespace or
+	// control characters (\t, \n, \r, ESC, BiDi) can never be stripped and
+	// concatenated into a fake valid token (e.g. "make\ttest" -> "maketest",
+	// "bash\t-c\tDEMO" -> "bash-cDEMO").
+	if tool == "" {
 		return ""
 	}
-	// Validate the complete raw identifier BEFORE MCP namespace trimming or
-	// tokenizing so env assignments (TEST=DEMO__example), relative paths
-	// (./bin/demo, tools/build), tilde names (dev~old), or multi-token command
-	// lines can never be laundered into a tool display label.
-	if isUnsafeToolToken(t) || len(strings.Fields(t)) != 1 {
+	for _, r := range tool {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ""
+		}
+	}
+	if isUnsafeToolToken(tool) {
 		return ""
 	}
+	t := tool
 	// Trim long MCP namespaces like "mcp__github__create_issue" -> "create_issue".
 	if idx := strings.LastIndex(t, "__"); idx >= 0 && idx+2 < len(t) {
 		t = t[idx+2:]
@@ -809,7 +846,12 @@ func shortToolLabel(tool string) string {
 }
 
 func firstSafeCommandToken(rawCmd string) string {
-	fields := strings.Fields(strings.TrimSpace(sprite.SanitizeLine(rawCmd)))
+	for _, r := range rawCmd {
+		if (unicode.IsControl(r) && !unicode.IsSpace(r)) || unicode.Is(unicode.Cf, r) {
+			return ""
+		}
+	}
+	fields := strings.Fields(rawCmd)
 	if len(fields) == 0 {
 		return ""
 	}

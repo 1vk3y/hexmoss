@@ -1118,55 +1118,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.start()
     }
 
-    private func allLiveApprovalSessions(now: Date = Date()) -> [StateEvent] {
-        var out: [StateEvent] = []
-        var seen = Set<String>()
-        for ev in allLiveSessions {
-            let (st, stale) = ev.effectiveState(now: now)
-            if !stale && st == .waitingApproval {
-                let key = ev.sessionIdentityKey
-                if seen.insert(key).inserted {
-                    out.append(ev)
-                }
-            }
-        }
+    private func resolvedLiveSessions() -> [StateEvent] {
+        var combined = allLiveSessions
         if let fb = fallbackEvent {
-            let (st, stale) = fb.effectiveState(now: now)
-            if !stale && st == .waitingApproval {
-                let key = fb.sessionIdentityKey
-                if seen.insert(key).inserted {
-                    out.append(fb)
-                }
-            }
+            combined.append(fb)
         }
-        return out
+        return StateEvent.mergeCanonicalSessions(combined)
+    }
+
+    private func allLiveApprovalSessions(now: Date = Date()) -> [StateEvent] {
+        resolvedLiveSessions().filter { ev in
+            let (st, stale) = ev.effectiveState(now: now)
+            return !stale && st == .waitingApproval
+        }
     }
 
     private func activeApprovalTarget(now: Date = Date()) -> StateEvent? {
-        if let active = activeEvent {
-            let (st, stale) = active.effectiveState(now: now)
-            if !stale && st == .waitingApproval {
-                return active
-            }
+        let approvals = allLiveApprovalSessions(now: now)
+        if let active = activeEvent,
+           let matched = approvals.first(where: { $0.sessionIdentityKey == active.sessionIdentityKey }) {
+            return matched
         }
-        return allLiveApprovalSessions(now: now).first
+        return approvals.first
     }
 
     private func anyLiveUrgentSession() -> StateEvent? {
         let now = Date()
-        for ev in allLiveSessions {
+        return resolvedLiveSessions().first { ev in
             let (st, stale) = ev.effectiveState(now: now)
-            if !stale && st.isUrgent {
-                return ev
-            }
+            return !stale && st.isUrgent
         }
-        if let fb = fallbackEvent {
-            let (st, stale) = fb.effectiveState(now: now)
-            if !stale && st.isUrgent {
-                return fb
-            }
-        }
-        return nil
     }
 
     private func currentCaption() -> String {
@@ -1207,12 +1188,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if let urgent = urgentOverlayEvent {
                 resolvedEvent = urgent
             } else if !terminalOnly {
-                resolvedEvent = allLiveSessions.first ?? fallbackEvent
+                resolvedEvent = resolvedLiveSessions().first
             } else {
                 resolvedEvent = nil
             }
         } else {
-            resolvedEvent = allLiveSessions.first ?? fallbackEvent
+            resolvedEvent = resolvedLiveSessions().first
         }
         activeEvent = resolvedEvent
 

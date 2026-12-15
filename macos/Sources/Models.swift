@@ -581,15 +581,26 @@ struct StateEvent: Decodable, Equatable {
     }
 
     var cleanToolLabel: String? {
-        let raw = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return nil }
+        guard let raw = label, !raw.isEmpty else { return nil }
+        // Validate the COMPLETE raw label BEFORE any trimming or lossy cleaning
+        // so control characters (\t, \n, \r, ESC), Unicode format controls, or
+        // whitespace can never pass through or get concatenated into a tool label.
+        for s in raw.unicodeScalars {
+            let v = s.value
+            if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F) || s.properties.generalCategory == .format {
+                return nil
+            }
+        }
+        if raw.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            return nil
+        }
         // Unified full-string filtering matching Go shortToolLabel: reject env
         // assignments, absolute/relative paths, tilde names, drive/URL colons,
-        // parent traversals, leading dots, or multi-token command lines.
+        // parent traversals, or leading dots.
         if raw.contains("=") || raw.contains("/") || raw.contains("\\") || raw.contains("~") || raw.contains(":") || raw.contains("..") {
             return nil
         }
-        if raw.hasPrefix(".") || raw.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+        if raw.hasPrefix(".") {
             return nil
         }
         switch raw.lowercased() {
@@ -705,11 +716,14 @@ struct StateEvent: Decodable, Equatable {
         if let sk = validatedSessionKey {
             return sk
         }
-        if let sid = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
-            if Self.isUnambiguouslyUntruncatedLegacySessionID(sid) {
-                return Self.canonicalLogicalSessionKey(normalizedSource: normalizedSourceKey, sessionID: sid)
+        if let rawSID = sessionID, !rawSID.isEmpty {
+            let trimmed = rawSID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                if rawSID == trimmed && Self.isUnambiguouslyUntruncatedLegacySessionID(rawSID) {
+                    return Self.canonicalLogicalSessionKey(normalizedSource: normalizedSourceKey, sessionID: rawSID)
+                }
+                return "legacy-lsid:\(normalizedSourceKey):\(rawSID)"
             }
-            return "legacy-lsid:\(normalizedSourceKey):\(sid)"
         }
         if hasInvalidTerminalSessionID {
             if let pid = hostPID, pid > 0 {
@@ -733,6 +747,40 @@ struct StateEvent: Decodable, Equatable {
             return id
         }
         return "src:\(normalizedSourceKey)|\(Int(updatedAt?.timeIntervalSince1970 ?? 0))"
+    }
+
+    /// Precedence order when reconciling primary `state.json`, legacy fallback
+    /// `state.json`, canonical `sessions/`, and legacy `sessions/` for the same
+    /// logical session:
+    ///   1. Strictly newer `updatedAt` wins.
+    ///   2. On exact timestamp tie, canonical schema (`validatedSessionKey != nil`)
+    ///      supersedes legacy records lacking `session_key`.
+    static func isHigherPrecedence(_ lhs: StateEvent, than rhs: StateEvent) -> Bool {
+        let lt = lhs.updatedAt ?? .distantPast
+        let rt = rhs.updatedAt ?? .distantPast
+        if lt != rt { return lt > rt }
+        let lh = (lhs.validatedSessionKey != nil)
+        let rh = (rhs.validatedSessionKey != nil)
+        if lh != rh { return lh }
+        return false
+    }
+
+    /// Reconciles candidate events (mirrors + primary/legacy fallback states)
+    /// uniformly by logical session identity and precedence BEFORE any caller
+    /// filters by state (e.g. `.waitingApproval` or `.isUrgent`), so an older or
+    /// same-timestamp legacy fallback can never resurrect an already-cleared
+    /// approval.
+    static func mergeCanonicalSessions(_ events: [StateEvent]) -> [StateEvent] {
+        let sorted = events.sorted { isHigherPrecedence($0, than: $1) }
+        var out: [StateEvent] = []
+        out.reserveCapacity(sorted.count)
+        var seenIdentities = Set<String>()
+        for ev in sorted {
+            let key = ev.sessionIdentityKey
+            if !seenIdentities.insert(key).inserted { continue }
+            out.append(ev)
+        }
+        return out
     }
 
     func approvalTargetTag(includeTTY: Bool = false) -> String {

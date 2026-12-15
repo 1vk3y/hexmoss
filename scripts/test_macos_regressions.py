@@ -29,6 +29,7 @@ network endpoints, or real osascript / iTerm2.
 """
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -129,6 +130,19 @@ def main() -> int:
             ("k02-abs-tool", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "/Users/Demo/bin/test", "cwd": "/work/demo"}),
             ("k02-ns-env", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "TEST=DEMO__example", "cwd": "/work/demo"}),
             ("k02-ns-path", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "dir/sub__example", "cwd": "/work/demo"}),
+            # L-04 control characters & whitespace in tool_name (modern & legacy Codex)
+            ("l04-mod-sp", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "make test", "cwd": "/work/demo"}),
+            ("l04-mod-tab", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "make\ttest", "cwd": "/work/demo"}),
+            ("l04-mod-lf", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "make\ntest", "cwd": "/work/demo"}),
+            ("l04-mod-crlf", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "make\r\ntest", "cwd": "/work/demo"}),
+            ("l04-mod-cmdtab", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "bash\t-c\tDEMO", "cwd": "/work/demo"}),
+            ("l04-mod-esc", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "\x1b[31mBash\x1b[0m", "cwd": "/work/demo"}),
+            ("l04-mod-leadsp", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": " Bash", "cwd": "/work/demo"}),
+            ("l04-mod-trailsp", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "Bash ", "cwd": "/work/demo"}),
+            ("l04-leg-tab", {"type": "exec-approval-request", "thread-id": "t-1", "tool_name": "make\ttest", "cwd": "/work/demo"}),
+            ("l04-leg-lf", {"type": "exec-approval-request", "thread-id": "t-1", "tool_name": "make\ntest", "cwd": "/work/demo"}),
+            ("l04-leg-crlf", {"type": "exec-approval-request", "thread-id": "t-1", "tool_name": "make\r\ntest", "cwd": "/work/demo"}),
+            ("l04-leg-cmdtab", {"type": "exec-approval-request", "thread-id": "t-1", "tool_name": "bash\t-c\tDEMO", "cwd": "/work/demo"}),
         ]
         j02_files = []
         for name, payload in j02_payloads:
@@ -139,7 +153,7 @@ def main() -> int:
             assert stat.S_IMODE(sp.stat().st_mode) == 0o600
             raw_disk = sp.read_text()
             assert ev.get("label") == "approve?", (name, ev)
-            for forbidden in ("DEMO_KEY", "OX17", "/Users/Example", "/Users/Demo", "./bin/demo", "tools/build", "dev~old", "TEST=DEMO", "example", "make"):
+            for forbidden in ("DEMO_KEY", "OX17", "/Users/Example", "/Users/Demo", "./bin/demo", "tools/build", "dev~old", "TEST=DEMO", "example", "make", "maketest", "bash-cDEMO", "DEMO"):
                 assert forbidden not in raw_disk, (name, forbidden, raw_disk)
             j02_files.append(str(sp))
 
@@ -288,7 +302,99 @@ def main() -> int:
         run_emit(c6 / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "a" * 64 + "1", "tool_name": "Edit", "cwd": "/work/new-1"}, term_sid="w1t1p1:ABC-001")
         run_emit(c6 / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "a" * 64 + "2", "tool_name": "Bash", "cwd": "/work/new-2"}, term_sid="w1t1p1:ABC-001")
 
-        print("  PASS: Go CLI J-02/K-02 (13 cases + 4 trusted), J-03/K-03, J-04/K-04 fixtures verified!")
+        # L-01 / L-02 / L-03 fixtures
+        l_dir = tmp / "l_cases"
+        l_dir.mkdir()
+        ts_t1 = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        ts_t2 = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        def canonical_digest(src: str, raw_sid: str) -> str:
+            return hashlib.sha256(f"{src}\x00{raw_sid}".encode("utf-8")).hexdigest()[:32]
+
+        def make_legacy_ev(sid: str, state: str = "waiting_approval", ts: str = ts_t1, ws: str = "legacy-a") -> str:
+            return json.dumps({
+                "version": 1, "source": "codex", "state": state, "session_id": sid,
+                "terminal_session_id": "ABC-001", "terminal_tty": "/dev/ttys001",
+                "terminal_program": "iTerm.app", "workspace": ws,
+                "label": "Bash" if state == "waiting_approval" else "",
+                "updated_at": ts,
+            })
+
+        def make_canonical_ev(sid: str, state: str, ts: str, ws: str = "demo") -> str:
+            h = canonical_digest("codex", sid)
+            return json.dumps({
+                "version": 1, "source": "codex", "state": state,
+                "session_id": sid.strip()[:64], "session_key": f"lsid:codex:{h}",
+                "terminal_session_id": "ABC-001", "terminal_tty": "/dev/ttys001",
+                "terminal_program": "iTerm.app", "workspace": ws,
+                "label": "Bash" if state == "waiting_approval" else "",
+                "updated_at": ts,
+            })
+
+        # L-01: Display-sanitized ID collision MUST NOT prune distinct legacy A
+        for cname, leg_sid, new_sid in [
+            ("l01-62a-sp-B", "a" * 62, "a" * 62 + "  B"),
+            ("l01-trail-sp", "case-123", "case-123 "),
+            ("l01-62a-BBB", "a" * 62, "a" * 62 + "BBB"),
+        ]:
+            d = l_dir / cname
+            (d / "sessions").mkdir(parents=True)
+            v081_path = d / "sessions" / "ABC-001.json"
+            v15d_path = d / "sessions" / f"codex__{leg_sid}.json"
+            v081_path.write_text(make_legacy_ev(leg_sid, ws="legacy-a"))
+            v15d_path.write_text(make_legacy_ev(leg_sid, ws="legacy-a"))
+            run_emit(d / "state.json", "codex", {"hook_event_name": "Stop", "thread_id": new_sid, "cwd": "/work/new-b"}, term_sid="w1t1p1:ABC-001")
+            assert v081_path.exists() and v15d_path.exists(), (cname, "distinct legacy mirror falsely pruned!")
+
+        # L-02: Canonical mirror write failure MUST preserve existing legacy mirror (both v0.8.1 & 15d4c02)
+        canon_case123 = f"lsid_codex_{canonical_digest('codex', 'case-123')}.json"
+        for cname, leg_fname in [("l02-v081-fail", "ABC-001.json"), ("l02-15d4-fail", "codex__case-123.json")]:
+            d = l_dir / cname
+            (d / "sessions").mkdir(parents=True)
+            leg_path = d / "sessions" / leg_fname
+            leg_path.write_text(make_legacy_ev("case-123", ws="legacy-a"))
+            (d / "state.json").write_text(make_legacy_ev("case-123", ws="legacy-a"))
+            # Block the canonical mirror target with a directory so atomic mirror write fails!
+            (d / "sessions" / canon_case123).mkdir()
+            run_emit(d / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "case-123", "tool_name": "Bash", "cwd": "/work/legacy-a"}, term_sid="w1t1p1:ABC-001")
+            assert leg_path.is_file(), (cname, "legacy mirror deleted despite failed canonical write!")
+            valid_mirrors = [p for p in (d / "sessions").glob("*.json") if p.is_file()]
+            assert len(valid_mirrors) == 1, (cname, valid_mirrors)
+            # Emit second distinct approval B -> overwrites state.json; BOTH A (preserved legacy) and B must remain pending!
+            run_emit(d / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "other-999", "tool_name": "Edit", "cwd": "/work/proj-b"}, term_sid="w1t1p1:ABC-002")
+
+        # L-03: Primary state.json fallback MUST NOT resurrect cleared approvals
+        # L-03 Case 1: old approval -> new Stop
+        l3_1 = l_dir / "l03-old-app-new-stop"
+        (l3_1 / "sessions").mkdir(parents=True)
+        (l3_1 / "sessions" / "ABC-001.json").write_text(make_legacy_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l3_1 / "state.json").write_text(make_legacy_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        run_emit(l3_1 / "state.json", "codex", {"hook_event_name": "Stop", "thread_id": "case-123", "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+        # L-03 Case 2a: new approval (T1) in state.json & canonical mirror + legacy newer Stop (T2 > T1) in sessions/
+        l3_2a = l_dir / "l03-new-app-legacy-stop-same"
+        (l3_2a / "sessions").mkdir(parents=True)
+        (l3_2a / "state.json").write_text(make_canonical_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l3_2a / "sessions" / canon_case123).write_text(make_canonical_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l3_2a / "sessions" / "ABC-001.json").write_text(make_legacy_ev("case-123", "idle", ts_t2, "demo"))
+        # L-03 Case 2b: new approval (T1) in primary dir + legacy newer Stop (T2 > T1) in read-only legacy/ dir
+        l3_2b = l_dir / "l03-new-app-legacy-stop-dir"
+        (l3_2b / "sessions").mkdir(parents=True)
+        (l3_2b / "legacy" / "sessions").mkdir(parents=True)
+        (l3_2b / "state.json").write_text(make_canonical_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l3_2b / "sessions" / canon_case123).write_text(make_canonical_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l3_2b / "legacy" / "sessions" / "ABC-001.json").write_text(make_legacy_ev("case-123", "idle", ts_t2, "demo"))
+        (l3_2b / "legacy" / "state.json").write_text(make_legacy_ev("case-123", "idle", ts_t2, "demo"))
+        # L-03 Case 3: exact same timestamp (T1 == T1), legacy state.json waiting_approval + canonical mirror Stop
+        l3_3 = l_dir / "l03-same-ts-legacy-state-new-stop"
+        (l3_3 / "sessions").mkdir(parents=True)
+        (l3_3 / "state.json").write_text(make_legacy_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l3_3 / "sessions" / canon_case123).write_text(make_canonical_ev("case-123", "idle", ts_t1, "demo"))
+        # Also save a pre-Stop approval snapshot for L-03 stale menu item click verification
+        (l_dir / "pre-stop-approval.json").write_text(make_canonical_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l_dir / "legacy-approval.json").write_text(make_legacy_ev("case-123", "waiting_approval", ts_t1, "demo"))
+        (l_dir / "canonical-stop.json").write_text(make_canonical_ev("case-123", "idle", ts_t1, "demo"))
+
+        print("  PASS: Go CLI J-02/K-02/L-04 (25 cases + 4 trusted), J-03/K-03, J-04/K-04/L-01/L-02/L-03 fixtures verified!")
 
         # ------------------------------------------------------------------
         # Stage B: Swift WindowTracker harness (J-01 cross-queue + J-03 CLI->Swift + I-01/I-02/I-03)
@@ -744,8 +850,10 @@ func check(_ cond: Bool, _ msg: String = "", file: StaticString = #fileID, line:
         (tmp / "StateWatcher.swift").write_text(sw_open)
 
         main_src = (REPO / "macos/Sources/main.swift").read_text()
+        fn_resolved = extract_swift_func(main_src, "private func resolvedLiveSessions(").replace("private func ", "func ")
         fn_live = extract_swift_func(main_src, "private func allLiveApprovalSessions(").replace("private func ", "func ")
         fn_active = extract_swift_func(main_src, "private func activeApprovalTarget(").replace("private func ", "func ")
+        fn_urgent = extract_swift_func(main_src, "private func anyLiveUrgentSession(").replace("private func ", "func ")
         fn_click = extract_swift_func(main_src, "@objc private func focusPendingApprovalFromMenu(").replace("@objc private func ", "func ")
         fn_make = extract_swift_func(main_src, "private func makePendingApprovalMenuItem(").replace("private func ", "func ")
         m_block = re.search(r"(let pendingApprovals = allLiveApprovalSessions\(\).*?menu\.addItem\(moreRoot\)\n        \})", main_src, re.S)
@@ -777,8 +885,10 @@ final class ProbeMenu: NSObject {{
     func rebuildStatusMenu() {{ menuRebuilds += 1 }}
     func showToast(_ msg: String, accent: NSColor, duration: TimeInterval) {{ toasts.append(msg) }}
 
+    {fn_resolved}
     {fn_live}
     {fn_active}
+    {fn_urgent}
     @objc {fn_click}
     {fn_make}
 
@@ -809,6 +919,7 @@ private final class Sink: @unchecked Sendable {{
         let scratchPath = CommandLine.arguments[3]
         let k03DirPath = CommandLine.arguments[4]
         let k04DirPath = CommandLine.arguments[5]
+        let lDirPath = CommandLine.arguments[6]
         let decoder = JSONDecoder.hexmossEventDecoder()
         let sink = Sink()
 
@@ -834,10 +945,11 @@ private final class Sink: @unchecked Sendable {{
                 precondition(!menuTitle.contains(bad) && !pill.contains(bad))
             }}
         }}
-        // Defense-in-depth (K-02): direct Swift decoding rejects relative paths, tilde, env vars, and multi-token labels
-        for badLbl in ["SECRET=1", "./bin/demo", "tools/build", "dev~old", "TEST=DEMO__example", "/Users/Demo/bin/test", "bash -c ok"] {{
-            let rawBad = try decoder.decode(StateEvent.self, from: Data(#"{{"version":1,"source":"codex","state":"waiting_approval","label":"\\#(badLbl)","workspace":"demo"}}"#.utf8))
-            precondition(rawBad.cleanToolLabel == nil, "K-02 Swift cleanToolLabel failed to reject \\(badLbl)")
+        // Defense-in-depth (K-02 / L-04): direct Swift decoding rejects relative paths, tilde, env vars, whitespace, and raw control/BiDi chars
+        for badLbl in ["SECRET=1", "./bin/demo", "tools/build", "dev~old", "TEST=DEMO__example", "/Users/Demo/bin/test", "bash -c ok", "make\\ttest", "make\\ntest", "make\\r\\ntest", "bash\\t-c\\tDEMO", "Bash\\n", "\\tBash", " Bash", "Bash ", "\\u{{001B}}[31mBash\\u{{001B}}[0m", "Bash\\u{{202E}}"] {{
+            let payload: [String: Any] = ["version": 1, "source": "codex", "state": "waiting_approval", "label": badLbl, "workspace": "demo"]
+            let rawBad = try decoder.decode(StateEvent.self, from: try JSONSerialization.data(withJSONObject: payload))
+            precondition(rawBad.cleanToolLabel == nil, "K-02/L-04 Swift cleanToolLabel failed to reject \\(badLbl.debugDescription)")
         }}
 
         // 1b. K-03: invalid-UUID A vs absent-UUID B sharing /dev/ttys001 (no logical session_id)
@@ -878,6 +990,52 @@ private final class Sink: @unchecked Sendable {{
         let truncPending = pendingCount(in: "truncated-legacy")
         let truncWorkspaces = Set(truncPending.compactMap {{ $0.workspace }})
         precondition(truncPending.count == 3 && truncWorkspaces == Set(["legacy", "new-1", "new-2"]), "K-04 truncated legacy falsely merged new 65-char sessions: \\(truncWorkspaces)")
+
+        // 1d. L-01 / L-02 / L-03 end-to-end Swift scanner + menu + zero-focus verification
+        let lDir = URL(fileURLWithPath: lDirPath, isDirectory: true)
+        func scanL(_ sub: String) -> (StateScanSnapshot, ProbeMenu) {{
+            let snap = sink.scan(makeEngine(lDir.appendingPathComponent(sub, isDirectory: true)))
+            let p = ProbeMenu()
+            p.allLiveSessions = snap.aliveSessions
+            p.fallbackEvent = snap.fallbackEvent
+            return (snap, p)
+        }}
+        // L-01: distinct logical IDs with colliding sanitized display IDs preserve legacy A
+        for sub in ["l01-62a-sp-B", "l01-trail-sp", "l01-62a-BBB"] {{
+            let (_, p) = scanL(sub)
+            let pending = p.allLiveApprovalSessions()
+            precondition(pending.count == 1 && pending[0].workspace == "legacy-a", "L-01 \\(sub) expected 1 legacy-a approval, got \\(pending.count)")
+        }}
+        // L-02: failed canonical mirror write preserves legacy A; adding B yields 2 pending approvals
+        for sub in ["l02-v081-fail", "l02-15d4-fail"] {{
+            let (_, p) = scanL(sub)
+            let pending = p.allLiveApprovalSessions()
+            let wsSet = Set(pending.compactMap {{ $0.workspace }})
+            precondition(pending.count == 2 && wsSet == Set(["legacy-a", "proj-b"]), "L-02 \\(sub) expected 2 approvals (legacy-a, proj-b), got \\(wsSet)")
+        }}
+        // L-03: primary state.json fallback MUST NOT resurrect cleared approvals; clicking stale menu row -> 0 focuses
+        let preStopEv = try decoder.decode(StateEvent.self, from: Data(contentsOf: lDir.appendingPathComponent("pre-stop-approval.json")))
+        let legAppEv = try decoder.decode(StateEvent.self, from: Data(contentsOf: lDir.appendingPathComponent("legacy-approval.json")))
+        let canonStopEv = try decoder.decode(StateEvent.self, from: Data(contentsOf: lDir.appendingPathComponent("canonical-stop.json")))
+        let staleMenuOwner = ProbeMenu()
+        staleMenuOwner.allLiveSessions = [preStopEv]
+        let staleRow = staleMenuOwner.buildApprovalMenu().items[0]
+        for sub in ["l03-old-app-new-stop", "l03-new-app-legacy-stop-same", "l03-new-app-legacy-stop-dir", "l03-same-ts-legacy-state-new-stop"] {{
+            let (snap, p) = scanL(sub)
+            precondition(p.allLiveApprovalSessions().isEmpty, "L-03 \\(sub) resurrected approval! alive=\\(snap.aliveSessions) fb=\\(String(describing: snap.fallbackEvent))")
+            precondition(p.activeApprovalTarget() == nil && p.anyLiveUrgentSession() == nil, "L-03 \\(sub) urgent target leaked")
+            p.focusPendingApprovalFromMenu(staleRow)
+            precondition(p.focusedKeys.isEmpty, "L-03 \\(sub) stale menu click triggered focus!")
+        }}
+        // L-03 direct ProbeMenu bypass (without scanner): stale legacy fallback + stale activeEvent must NOT resurrect canonical Stop
+        let directL03 = ProbeMenu()
+        directL03.allLiveSessions = [canonStopEv]
+        directL03.fallbackEvent = legAppEv
+        directL03.activeEvent = legAppEv
+        precondition(directL03.allLiveApprovalSessions().isEmpty, "L-03 direct bypass resurrected approval")
+        precondition(directL03.activeApprovalTarget() == nil && directL03.anyLiveUrgentSession() == nil, "L-03 direct bypass leaked active/urgent")
+        directL03.focusPendingApprovalFromMenu(staleRow)
+        precondition(directL03.focusedKeys.isEmpty, "L-03 direct bypass stale click triggered focus!")
 
         // 2. J-04 End-to-End CLI -> APFS -> Swift scanner, menu, badge & stale click
         let j04Pairs = try JSONDecoder().decode([J04Pair].self, from: Data(contentsOf: URL(fileURLWithPath: j04ManifestPath)))
@@ -969,7 +1127,7 @@ private final class Sink: @unchecked Sendable {{
         let w3 = sink.scan(eSep)
         precondition(w2.signature == w3.signature && !w3.modelDidChange)
 
-        print("  PASS: Swift Menu + StateWatcher J-02 UI (7+1), J-04 APFS (4/4 pairs), I-04..I-06 passed!")
+        print("  PASS: Swift Menu + StateWatcher J-02/K-02/L-04 UI, J-04/K-03/K-04/L-01/L-02/L-03, I-04..I-06 passed!")
     }}
 }}
 """
@@ -989,10 +1147,10 @@ private final class Sink: @unchecked Sendable {{
         scratch = tmp / "scratch"
         scratch.mkdir()
         subprocess.run(
-            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch), str(k03_dir), str(k04_dir)],
+            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch), str(k03_dir), str(k04_dir), str(l_dir)],
             check=True,
         )
-        print("ALL macOS Go-CLI <-> Swift regressions (K-01..K-04, J-01..J-04 & I-01..I-07) PASSED!")
+        print("ALL macOS Go-CLI <-> Swift regressions (L-01..L-04, K-01..K-04, J-01..J-04 & I-01..I-07) PASSED!")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

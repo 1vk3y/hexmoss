@@ -139,7 +139,6 @@ func WriteEventAtomic(path string, ev Event) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("state file path is empty")
 	}
-	rawSessionIDBeforeSanitize := ev.SessionID
 	ev.Sanitize()
 
 	sessionKey := SessionFileKey(ev)
@@ -166,35 +165,29 @@ func WriteEventAtomic(path string, ev Event) error {
 		return err
 	}
 	if sessionPath != "" {
-		// Best-effort mirror, superseded legacy mirror cleanup, & lazy >24h orphan cleanup.
-		_ = writeEventFileAtomic(sessionPath, ev)
-		pruneSupersededLegacyMirrors(SessionsDir(path), sessionPath, ev, rawSessionIDBeforeSanitize)
+		// Best-effort mirror; ONLY prune superseded legacy mirrors after the new
+		// canonical mirror has been atomically persisted (never drop legacy state
+		// if mirror persistence fails).
+		if err := writeEventFileAtomic(sessionPath, ev); err == nil {
+			pruneSupersededLegacyMirrors(SessionsDir(path), sessionPath, ev)
+		}
 		pruneStaleSessions(SessionsDir(path), 24*time.Hour)
 	}
 	return nil
 }
 
 // pruneSupersededLegacyMirrors removes pre-v0.8.2 session mirrors (which lacked
-// `session_key` and used terminal-ID or raw-ID filenames) when a newer canonical
-// mirror has been written for the exact same untruncated `(source, session_id)`.
-// Truncated legacy IDs (display width > 62) are left untouched to avoid merging
-// distinct long sessions.
-func pruneSupersededLegacyMirrors(dir, canonicalPath string, ev Event, rawSessionID string) {
-	if !IsValidSessionKey(ev.SessionKey) || rawSessionID == "" {
-		return
-	}
-	cleanSID := strings.TrimSpace(sprite.SanitizeLine(rawSessionID))
-	if cleanSID == "" || cleanSID != rawSessionID {
-		return
-	}
-	if sprite.TruncateToWidth(cleanSID, 62) != cleanSID {
+// `session_key` and used terminal-ID or raw-ID filenames) ONLY when recomputing
+// CanonicalLogicalSessionKey(legacy.Source, legacy.SessionID) matches ev.SessionKey
+// exactly and the legacy ID was unambiguously untruncated (display width <= 62).
+func pruneSupersededLegacyMirrors(dir, canonicalPath string, ev Event) {
+	if !IsValidSessionKey(ev.SessionKey) {
 		return
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	wantSrc := normalizedSourceForKey(ev.Source)
 	canonicalBase := filepath.Base(canonicalPath)
 	inspected := 0
 	for _, entry := range entries {
@@ -227,10 +220,19 @@ func pruneSupersededLegacyMirrors(dir, canonicalPath string, ev Event, rawSessio
 		if json.Unmarshal(data, &legacy) != nil {
 			continue
 		}
-		if legacy.SessionKey != "" {
+		if legacy.SessionKey != "" || legacy.SessionID == "" {
 			continue
 		}
-		if normalizedSourceForKey(legacy.Source) != wantSrc || legacy.SessionID != cleanSID {
+		// Guard against truncated legacy IDs (width > 62) or control-char differences.
+		if strings.TrimSpace(sprite.SanitizeLine(legacy.SessionID)) != legacy.SessionID {
+			continue
+		}
+		if sprite.TruncateToWidth(legacy.SessionID, 62) != legacy.SessionID {
+			continue
+		}
+		// Cryptographic identity proof: only prune when the legacy ID's recomputed
+		// canonical digest equals the new event's full-length SessionKey.
+		if CanonicalLogicalSessionKey(legacy.Source, legacy.SessionID) != ev.SessionKey {
 			continue
 		}
 		if !legacy.UpdatedAt.IsZero() && !ev.UpdatedAt.IsZero() && legacy.UpdatedAt.After(ev.UpdatedAt) {

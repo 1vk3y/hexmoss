@@ -1236,10 +1236,11 @@ final class WindowTracker {
     }
 
     private func resolveBestTarget(windows: [RawWindow], myWindowIndex: Int?, sessions: [StateEvent], fallback: StateEvent?) -> AnchorTarget? {
-        var allLive = sessions
-        if let fb = fallback, !allLive.contains(where: { sameSession($0, fb) }) {
-            allLive.append(fb)
+        var combined = sessions
+        if let fb = fallback {
+            combined.append(fb)
         }
+        let allLive = StateEvent.mergeCanonicalSessions(combined)
 
         let petSize = petSizeProvider?() ?? CGSize(width: 168, height: 154)
         let minW = petSize.width + 160
@@ -1522,13 +1523,6 @@ final class WindowTracker {
         if prog.contains("alacritty") && o.contains("alacritty") { return true }
         if prog.contains("vscode") && (o == "code" || o.contains("visual studio code") || o.contains("cursor")) { return true }
         if prog.contains("jetbrains") && (o.contains("goland") || o.contains("intellij") || o.contains("webstorm") || o.contains("rustrover")) { return true }
-        return false
-    }
-
-    private func sameSession(_ a: StateEvent, _ b: StateEvent) -> Bool {
-        if let ida = a.logicalSessionIdentity, let idb = b.logicalSessionIdentity {
-            return ida == idb
-        }
         return false
     }
 

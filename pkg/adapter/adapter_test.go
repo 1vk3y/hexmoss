@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -1108,5 +1109,143 @@ func TestUpgradePrunesSupersededLegacyMirrorButPreservesTruncated(t *testing.T) 
 	}
 	if _, err := os.Stat(legacyTrunc); err != nil {
 		t.Fatalf("truncated legacy mirror should be preserved to avoid false merge: %v", err)
+	}
+}
+
+func TestUpgradeLegacyPruneRequiresExactDigestAndSuccessfulMirrorWrite(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+
+	// L-01: Distinct full IDs whose sanitized display SessionID collides must NOT prune legacy A.
+	l01Cases := []struct {
+		name    string
+		legacyA string
+		newB    string
+	}{
+		{"62a vs 62a + two spaces + B", strings.Repeat("a", 62), strings.Repeat("a", 62) + "  B"},
+		{"case-123 vs case-123 + trailing space", "case-123", "case-123 "},
+		{"62a vs 62a + BBB", strings.Repeat("a", 62), strings.Repeat("a", 62) + "BBB"},
+	}
+	for _, tc := range l01Cases {
+		t.Run("L01/"+tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			statePath := filepath.Join(dir, "state.json")
+			sdir := SessionsDir(statePath)
+			if err := os.MkdirAll(sdir, 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			legacyPath := filepath.Join(sdir, "ABC-001.json")
+			legacyJSON := `{"version":1,"source":"codex","state":"waiting_approval","session_id":"` + tc.legacyA + `","terminal_session_id":"ABC-001","workspace":"proj-a","updated_at":"` + now.Format(time.RFC3339Nano) + `"}`
+			if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o600); err != nil {
+				t.Fatalf("write legacy: %v", err)
+			}
+
+			stopB, err := Normalize(SourceCodex, []byte(`{"hook_event_name":"Stop","thread_id":"`+tc.newB+`","cwd":"/work/proj-b"}`), now.Add(time.Second))
+			if err != nil {
+				t.Fatalf("normalize B: %v", err)
+			}
+			if err := WriteEventAtomic(statePath, stopB); err != nil {
+				t.Fatalf("write B: %v", err)
+			}
+			if _, err := os.Stat(legacyPath); err != nil {
+				t.Fatalf("L-01 VIOLATION: legacy A (%q) was mistakenly pruned by distinct B (%q): %v", tc.legacyA, tc.newB, err)
+			}
+		})
+	}
+
+	// L-02: If canonical mirror write fails, existing legacy mirror MUST be preserved.
+	t.Run("L02/preserve_legacy_on_mirror_write_failure", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		sdir := SessionsDir(statePath)
+		if err := os.MkdirAll(sdir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		legacyPath := filepath.Join(sdir, "ABC-001.json")
+		legacyJSON := `{"version":1,"source":"codex","state":"waiting_approval","session_id":"case-123","terminal_session_id":"ABC-001","workspace":"demo","updated_at":"` + now.Format(time.RFC3339Nano) + `"}`
+		if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o600); err != nil {
+			t.Fatalf("write legacy: %v", err)
+		}
+
+		evNew, err := Normalize(SourceCodex, []byte(`{"hook_event_name":"PermissionRequest","thread_id":"case-123","tool_name":"Bash","cwd":"/work/demo"}`), now.Add(time.Second))
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		// Place a non-empty directory at the canonical mirror path so os.Rename fails.
+		canonicalPath := filepath.Join(sdir, SessionFileKey(evNew)+".json")
+		if err := os.MkdirAll(filepath.Join(canonicalPath, "blocker"), 0o700); err != nil {
+			t.Fatalf("mkdir blocker: %v", err)
+		}
+		if err := WriteEventAtomic(statePath, evNew); err != nil {
+			t.Fatalf("WriteEventAtomic should still persist primary state: %v", err)
+		}
+		if _, err := os.Stat(legacyPath); err != nil {
+			t.Fatalf("L-02 VIOLATION: legacy mirror was pruned even though canonical mirror write failed: %v", err)
+		}
+	})
+}
+
+func TestToolNameRejectsControlCharsAndWhitespaceBeforeSanitize(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	badTools := []string{
+		"make test",
+		"make\ttest",
+		"make\ntest",
+		"make\r\ntest",
+		"bash\t-c\tDEMO",
+		"Bash\n",
+		"\tBash",
+		" Bash",
+		"Bash ",
+		"mcp__ns__make\ttest",
+		"\x1b[31mBash\x1b[0m",
+		"Bash\u202e",
+	}
+	for _, rawTool := range badTools {
+		// Modern PermissionRequest
+		b1, _ := json.Marshal(map[string]any{
+			"hook_event_name": "PermissionRequest",
+			"thread_id":       "t-1",
+			"tool_name":       rawTool,
+			"cwd":             "/work/demo",
+		})
+		ev1, err := Normalize(SourceCodex, b1, now)
+		if err != nil {
+			t.Fatalf("modern normalize %q: %v", rawTool, err)
+		}
+		if ev1.State != sprite.StateWaitingApproval || ev1.Label != "approve?" {
+			t.Fatalf("L-04 modern %q leaked label=%q, want approve?", rawTool, ev1.Label)
+		}
+
+		// Legacy exec-approval-request
+		b2, _ := json.Marshal(map[string]any{
+			"type":      "exec-approval-request",
+			"thread-id": "t-1",
+			"tool_name": rawTool,
+			"cwd":       "/work/demo",
+		})
+		ev2, err := Normalize(SourceCodex, b2, now)
+		if err != nil {
+			t.Fatalf("legacy normalize %q: %v", rawTool, err)
+		}
+		if ev2.State != sprite.StateWaitingApproval || ev2.Label != "approve?" {
+			t.Fatalf("L-04 legacy %q leaked label=%q, want approve?", rawTool, ev2.Label)
+		}
+
+		// OpenCode permission.asked (raw permission field without pre-trim)
+		b3, _ := json.Marshal(map[string]any{
+			"type": "permission.asked",
+			"properties": map[string]any{
+				"sessionID":  "o-1",
+				"permission": rawTool,
+				"directory":  "/work/demo",
+			},
+		})
+		ev3, err := Normalize(SourceOpenCode, b3, now)
+		if err != nil {
+			t.Fatalf("opencode normalize %q: %v", rawTool, err)
+		}
+		if ev3.State != sprite.StateWaitingApproval || ev3.Label != "approve?" {
+			t.Fatalf("L-04 opencode %q leaked label=%q, want approve?", rawTool, ev3.Label)
+		}
 	}
 }

@@ -242,37 +242,37 @@ private final class StateScannerEngine: @unchecked Sendable {
             }
         }
 
-        // Sort newest-first before deduplicating by logical session identity so newer
-        // per-session files cleanly supersede stale legacy/old-key mirrors while
-        // concurrent threads sharing one terminal pane remain distinct. On exact
-        // timestamp ties, prefer newer-schema events carrying `session_key`.
-        candidates.sort { lhs, rhs in
-            let lt = lhs.updatedAt ?? .distantPast
-            let rt = rhs.updatedAt ?? .distantPast
-            if lt != rt { return lt > rt }
-            let lh = (lhs.validatedSessionKey != nil)
-            let rh = (rhs.validatedSessionKey != nil)
-            if lh != rh { return lh }
-            return false
-        }
-        var alive: [StateEvent] = []
-        alive.reserveCapacity(candidates.count)
-        var seenKeys = Set<String>()
-        for ev in candidates {
-            if let key = ev.logicalSessionIdentity {
-                if !seenKeys.insert(key).inserted { continue }
-            }
-            alive.append(ev)
-        }
-
         currentPaths.insert(stateURL.path)
-        let fb = readCachedEvent(atPath: stateURL.path)
-        var aliveFallback: StateEvent? = (fb?.isHostAlive == true) ? fb : nil
-        if aliveFallback == nil {
-            currentPaths.insert(legacyStateURL.path)
-            if let lfb = readCachedEvent(atPath: legacyStateURL.path), lfb.isHostAlive {
-                aliveFallback = lfb
-            }
+        let primaryFB = readCachedEvent(atPath: stateURL.path).flatMap { $0.isHostAlive ? $0 : nil }
+        currentPaths.insert(legacyStateURL.path)
+        let legacyFB = readCachedEvent(atPath: legacyStateURL.path).flatMap { $0.isHostAlive ? $0 : nil }
+        if let pfb = primaryFB { candidates.append(pfb) }
+        if let lfb = legacyFB { candidates.append(lfb) }
+
+        // Reconcile primary state, legacy fallback state, and session mirrors
+        // uniformly by logical session identity and precedence BEFORE any
+        // caller filters by state (such as waiting_approval). Strictly newer
+        // updatedAt wins; on exact timestamp ties, canonical schema
+        // (`session_key`) supersedes legacy records.
+        let alive = StateEvent.mergeCanonicalSessions(candidates)
+
+        let rawFallback: StateEvent?
+        switch (primaryFB, legacyFB) {
+        case let (p?, l?):
+            rawFallback = StateEvent.isHigherPrecedence(l, than: p) ? l : p
+        case let (p?, nil):
+            rawFallback = p
+        case let (nil, l?):
+            rawFallback = l
+        case (nil, nil):
+            rawFallback = nil
+        }
+        // Resolve fallback against the reconciled session winner so fallbackEvent
+        // never preserves an obsolete approval superseded by a newer or
+        // same-timestamp canonical Stop/idle record.
+        let aliveFallback: StateEvent? = rawFallback.map { fb in
+            let fbKey = fb.sessionIdentityKey
+            return alive.first(where: { $0.sessionIdentityKey == fbKey }) ?? fb
         }
 
         for key in Array(fileModCache.keys) where !currentPaths.contains(key) {
