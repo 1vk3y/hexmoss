@@ -28,6 +28,7 @@ Uses only synthetic data and in-memory mocks. Never touches real Keychain,
 network endpoints, or real osascript / iTerm2.
 """
 
+import datetime
 import json
 import os
 import re
@@ -121,6 +122,13 @@ def main() -> int:
             ("arr-abs", {"type": "apply-patch-approval-request", "thread-id": "t-1", "command": ["/Users/Example/bin/demo", "--flag"], "cwd": "/work/demo"}),
             ("obj-env", {"type": "exec-approval-request", "thread-id": "t-1", "command": {"command": "DEMO_KEY=OX17 task"}, "cwd": "/work/demo"}),
             ("obj-abs", {"type": "exec-approval-request", "thread-id": "t-1", "command": {"cmd": "/Users/Example/bin/demo"}, "cwd": "/work/demo"}),
+            # K-02 relative path, tilde, and namespace-combination tool_name filters
+            ("k02-rel-dot", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "./bin/demo", "cwd": "/work/demo"}),
+            ("k02-rel-dir", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "tools/build", "cwd": "/work/demo"}),
+            ("k02-tilde", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "dev~old", "cwd": "/work/demo"}),
+            ("k02-abs-tool", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "/Users/Demo/bin/test", "cwd": "/work/demo"}),
+            ("k02-ns-env", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "TEST=DEMO__example", "cwd": "/work/demo"}),
+            ("k02-ns-path", {"hook_event_name": "PermissionRequest", "thread_id": "t-1", "tool_name": "dir/sub__example", "cwd": "/work/demo"}),
         ]
         j02_files = []
         for name, payload in j02_payloads:
@@ -131,7 +139,7 @@ def main() -> int:
             assert stat.S_IMODE(sp.stat().st_mode) == 0o600
             raw_disk = sp.read_text()
             assert ev.get("label") == "approve?", (name, ev)
-            for forbidden in ("DEMO_KEY", "OX17", "/Users/Example", "make"):
+            for forbidden in ("DEMO_KEY", "OX17", "/Users/Example", "/Users/Demo", "./bin/demo", "tools/build", "dev~old", "TEST=DEMO", "example", "make"):
                 assert forbidden not in raw_disk, (name, forbidden, raw_disk)
             j02_files.append(str(sp))
 
@@ -215,7 +223,72 @@ def main() -> int:
             j04_dirs.append({"name": pname, "bothDir": str(both_dir), "afterStopDir": str(pdir)})
         (j04_dir / "manifest.json").write_text(json.dumps(j04_dirs))
 
-        print("  PASS: Go CLI J-02 (7 legacy + 4 trusted), J-03 (8 locator cases), J-04 (4 APFS collision pairs) verified!")
+        # K-03 fixtures: invalid-UUID A vs absent-UUID B sharing /dev/ttys001 (no logical session_id)
+        k03_dir = tmp / "k03"
+        k03_dir.mkdir()
+        ws_a = tmp / "ws" / "proj-a"; ws_a.mkdir(parents=True, exist_ok=True)
+        ws_b = tmp / "ws" / "proj-b"; ws_b.mkdir(parents=True, exist_ok=True)
+        ev_k03_a, _ = run_emit(k03_dir / "seq1-a" / "state.json", "codex", None, term_sid="w1t1p1:AA-\nBB", extra_args=("--state", "approval"), cwd=ws_a)
+        ev_k03_b, _ = run_emit(k03_dir / "seq1-b" / "state.json", "claude", None, term_sid=None, extra_args=("--state", "approval"), cwd=ws_b)
+        ev_k03_a["terminal_tty"] = "/dev/ttys001"
+        ev_k03_b["terminal_tty"] = "/dev/ttys001"
+        (k03_dir / "ev-a.json").write_text(json.dumps(ev_k03_a))
+        (k03_dir / "ev-b.json").write_text(json.dumps(ev_k03_b))
+
+        # K-04 fixtures: fresh (10s-old, actively waiting_approval) v0.8.1 & 15d4c02 legacy mirrors upgraded by new CLI
+        k04_dir = tmp / "k04"
+        k04_dir.mkdir()
+        ts_old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        legacy_json = json.dumps({
+            "version": 1,
+            "source": "codex",
+            "state": "waiting_approval",
+            "session_id": "case-123",
+            "terminal_session_id": "ABC-001",
+            "terminal_tty": "/dev/ttys001",
+            "terminal_program": "iTerm.app",
+            "workspace": "demo",
+            "label": "Bash",
+            "updated_at": ts_old,
+        })
+        # Case 1: v0.8.1 approval + new CLI repeat approval -> must be 1 pending
+        c1 = k04_dir / "v081-repeat"
+        (c1 / "sessions").mkdir(parents=True)
+        (c1 / "sessions" / "ABC-001.json").write_text(legacy_json)
+        run_emit(c1 / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "case-123", "tool_name": "Bash", "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+        # Case 2: v0.8.1 approval + new CLI Stop -> must be 0 pending
+        c2 = k04_dir / "v081-stop"
+        (c2 / "sessions").mkdir(parents=True)
+        (c2 / "sessions" / "ABC-001.json").write_text(legacy_json)
+        run_emit(c2 / "state.json", "codex", {"hook_event_name": "Stop", "thread_id": "case-123", "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+        # Case 3: 15d4c02 approval + new CLI Stop -> must be 0 pending
+        c3 = k04_dir / "15d4-stop"
+        (c3 / "sessions").mkdir(parents=True)
+        (c3 / "sessions" / "codex__case-123.json").write_text(legacy_json)
+        run_emit(c3 / "state.json", "codex", {"hook_event_name": "Stop", "thread_id": "case-123", "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+        # Case 4: Read-only legacy/sessions/ (not pruned by Go) + new CLI Stop -> Swift SHA-256 dedup MUST yield 0 pending!
+        c4 = k04_dir / "readonly-legacy-stop"
+        (c4 / "legacy" / "sessions").mkdir(parents=True)
+        (c4 / "legacy" / "sessions" / "ABC-001.json").write_text(legacy_json)
+        run_emit(c4 / "state.json", "codex", {"hook_event_name": "Stop", "thread_id": "case-123", "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+        # Case 5: Read-only legacy/sessions/ + new CLI repeat approval -> Swift dedup MUST yield 1 pending!
+        c5 = k04_dir / "readonly-legacy-repeat"
+        (c5 / "legacy" / "sessions").mkdir(parents=True)
+        (c5 / "legacy" / "sessions" / "ABC-001.json").write_text(legacy_json)
+        run_emit(c5 / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "case-123", "tool_name": "Bash", "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+        # Case 6: Truncated 64-char legacy mirror + two new 65-char sessions -> neither new session falsely merged!
+        c6 = k04_dir / "truncated-legacy"
+        (c6 / "legacy" / "sessions").mkdir(parents=True)
+        trunc_json = json.dumps({
+            "version": 1, "source": "codex", "state": "waiting_approval",
+            "session_id": "a" * 64, "terminal_session_id": "ABC-001", "workspace": "legacy",
+            "label": "Bash", "updated_at": ts_old,
+        })
+        (c6 / "legacy" / "sessions" / "ABC-001.json").write_text(trunc_json)
+        run_emit(c6 / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "a" * 64 + "1", "tool_name": "Edit", "cwd": "/work/new-1"}, term_sid="w1t1p1:ABC-001")
+        run_emit(c6 / "state.json", "codex", {"hook_event_name": "PermissionRequest", "thread_id": "a" * 64 + "2", "tool_name": "Bash", "cwd": "/work/new-2"}, term_sid="w1t1p1:ABC-001")
+
+        print("  PASS: Go CLI J-02/K-02 (13 cases + 4 trusted), J-03/K-03, J-04/K-04 fixtures verified!")
 
         # ------------------------------------------------------------------
         # Stage B: Swift WindowTracker harness (J-01 cross-queue + J-03 CLI->Swift + I-01/I-02/I-03)
@@ -261,6 +334,7 @@ final class Capture: @unchecked Sendable {
     private var scripts: [String] = []
     private var mode = "ok"
     private var arrivedFlag = false
+    private var completedCount = 0
     private var resumeSem = DispatchSemaphore(value: 0)
     private var firstHeld = false
     private var firstDenied = false
@@ -270,6 +344,7 @@ final class Capture: @unchecked Sendable {
         scripts = []
         mode = m
         arrivedFlag = false
+        completedCount = 0
         firstHeld = false
         firstDenied = false
         resumeSem = DispatchSemaphore(value: 0)
@@ -279,6 +354,11 @@ final class Capture: @unchecked Sendable {
     func hasArrived() -> Bool {
         lock.lock(); defer { lock.unlock() }
         return arrivedFlag
+    }
+
+    func finishedCalls() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return completedCount
     }
 
     func releaseHeld() {
@@ -294,6 +374,11 @@ final class Capture: @unchecked Sendable {
     }
 
     func invoke(_ src: String) -> (String?, String, Int32, Bool) {
+        defer {
+            lock.lock()
+            completedCount += 1
+            lock.unlock()
+        }
         lock.lock()
         scripts.append(src)
         let m = mode
@@ -499,7 +584,7 @@ func check(_ cond: Bool, _ msg: String = "", file: StaticString = #fileID, line:
                     if tr.itermStatus == .denied { break }
                     try await Task.sleep(nanoseconds: 10_000_000)
                 }
-                check(tr.itermStatus == .denied, "round \(round) cross-queue-scan-deny status=\(tr.itermStatus)")
+                check(tr.itermStatus == .denied, "round \(round) cross-queue-scan-deny status=\(tr.itermStatus) calls=\(rec.logs().count) finished=\(rec.finishedCalls())")
                 rec.releaseHeld()
                 for _ in 0..<400 {
                     if completions.count >= 2 { break }
@@ -541,8 +626,95 @@ func check(_ cond: Bool, _ msg: String = "", file: StaticString = #fileID, line:
                 check(third == (kind == "hold-bounce"), "round \(round) \(kind) third=\(third)")
                 check((tr.itermStatus == .denied) == (kind == "hold-deny"), "round \(round) \(kind) status=\(tr.itermStatus)")
             }
+
+            // 4d. K-01 MainActor stale-delivery window (worker completed & enqueued @MainActor callback,
+            //     user disables + re-enables BEFORE @MainActor consumes the stale callback!).
+            //     Holding @MainActor synchronously while polling `rec.finishedCalls()` deterministically
+            //     guarantees the stale @MainActor Task cannot run until after we toggle off/on!
+            func spinUntilWorkerDone(minCalls: Int = 1) {
+                let deadline = Date().addingTimeInterval(3.0)
+                while rec.finishedCalls() < minCalls && Date() < deadline {
+                    usleep(2_000)
+                }
+                // Give worker 15ms after `invoke` returns to finish post-exec check and enqueue `Task { @MainActor }`
+                usleep(15_000)
+            }
+
+            // K-01 Case 1: Stale select success must return false after toggle off/on
+            do {
+                let tr = WindowTracker()
+                tr.itermAutomationEnabled = true
+                rec.reset("ok")
+                var resultVal: Bool? = nil
+                tr.focusITermSession(uuid: "AA-BB", tty: nil) { resultVal = $0 }
+                spinUntilWorkerDone()
+                tr.itermAutomationEnabled = false
+                tr.itermAutomationEnabled = true
+                for _ in 0..<200 {
+                    if resultVal != nil { break }
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                check(resultVal == false, "K-01 round \(round) stale select success returned \(String(describing: resultVal))")
+            }
+
+            // K-01 Case 2: Stale query success must NOT restore .connected after toggle off/on
+            do {
+                let tr = WindowTracker()
+                tr.itermAutomationEnabled = true
+                tr.allowPreviewAnchor = true
+                rec.reset("ok")
+                tr.refreshITermTabsIfRunning()
+                spinUntilWorkerDone()
+                tr.itermAutomationEnabled = false
+                tr.itermAutomationEnabled = true
+                try await Task.sleep(nanoseconds: 60_000_000)
+                check(tr.itermStatus == .idle, "K-01 round \(round) stale query restored status=\(tr.itermStatus)")
+            }
+
+            // K-01 Case 3: Stale scan success must NOT restore cleared terrain after toggle off/on
+            do {
+                let tr = WindowTracker()
+                seedConnected(tr)
+                var terrainsAfterToggle = 0
+                var armed = false
+                tr.onTerrainUpdated = { t in
+                    if armed && t != nil { terrainsAfterToggle += 1 }
+                }
+                rec.reset("ok")
+                tr.triggerImmediateTextScan()
+                spinUntilWorkerDone()
+                tr.itermAutomationEnabled = false
+                armed = true
+                tr.itermAutomationEnabled = true
+                try await Task.sleep(nanoseconds: 60_000_000)
+                check(terrainsAfterToggle == 0, "K-01 round \(round) stale scan restored cleared terrain!")
+            }
+
+            // K-01 Case 4: Floating mode (isAttachedMode=false) stale select -1743 denial must NOT poison re-enabled generation
+            do {
+                let tr = WindowTracker()
+                tr.isAttachedMode = false
+                tr.start()
+                tr.itermAutomationEnabled = true
+                rec.reset("deny-first")
+                var staleResult: Bool? = nil
+                tr.focusITermSession(uuid: "AA-BB", tty: nil) { staleResult = $0 }
+                spinUntilWorkerDone()
+                tr.itermAutomationEnabled = false
+                tr.itermAutomationEnabled = true
+                for _ in 0..<200 {
+                    if staleResult != nil { break }
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                check(staleResult == false, "K-01 round \(round) stale floating denial returned \(String(describing: staleResult))")
+                check(tr.itermStatus == .idle, "K-01 round \(round) stale floating denial poisoned status=\(tr.itermStatus)")
+                rec.reset("ok")
+                let freshOK = await request(tr, "AA-BB", nil)
+                check(freshOK && tr.itermStatus != .denied, "K-01 round \(round) fresh select blocked after stale floating denial")
+                tr.stop()
+            }
         }
-        print("  PASS: Swift WindowTracker J-01 (5 rounds x cross-queue/retry/race/hold), J-03 (CLI->Swift 8x2), I-02 passed!")
+        print("  PASS: Swift WindowTracker J-01 + K-01 (5 rounds x stale-MainActor/cross-queue/retry/race/hold), J-03 (CLI->Swift 8x2), I-02 passed!")
     }
 }
 """
@@ -635,6 +807,8 @@ private final class Sink: @unchecked Sendable {{
         let j02ListPath = CommandLine.arguments[1]
         let j04ManifestPath = CommandLine.arguments[2]
         let scratchPath = CommandLine.arguments[3]
+        let k03DirPath = CommandLine.arguments[4]
+        let k04DirPath = CommandLine.arguments[5]
         let decoder = JSONDecoder.hexmossEventDecoder()
         let sink = Sink()
 
@@ -660,9 +834,50 @@ private final class Sink: @unchecked Sendable {{
                 precondition(!menuTitle.contains(bad) && !pill.contains(bad))
             }}
         }}
-        // Defense-in-depth: even hand-crafted JSON with KEY=VAL or /path in label is suppressed in cleanToolLabel
-        let rawBadLabel = try decoder.decode(StateEvent.self, from: Data(#"{{"version":1,"source":"codex","state":"waiting_approval","label":"SECRET=1","workspace":"demo"}}"#.utf8))
-        precondition(rawBadLabel.cleanToolLabel == nil)
+        // Defense-in-depth (K-02): direct Swift decoding rejects relative paths, tilde, env vars, and multi-token labels
+        for badLbl in ["SECRET=1", "./bin/demo", "tools/build", "dev~old", "TEST=DEMO__example", "/Users/Demo/bin/test", "bash -c ok"] {{
+            let rawBad = try decoder.decode(StateEvent.self, from: Data(#"{{"version":1,"source":"codex","state":"waiting_approval","label":"\\#(badLbl)","workspace":"demo"}}"#.utf8))
+            precondition(rawBad.cleanToolLabel == nil, "K-02 Swift cleanToolLabel failed to reject \\(badLbl)")
+        }}
+
+        // 1b. K-03: invalid-UUID A vs absent-UUID B sharing /dev/ttys001 (no logical session_id)
+        let k03Dir = URL(fileURLWithPath: k03DirPath, isDirectory: true)
+        let evA = try decoder.decode(StateEvent.self, from: Data(contentsOf: k03Dir.appendingPathComponent("ev-a.json")))
+        let evB = try decoder.decode(StateEvent.self, from: Data(contentsOf: k03Dir.appendingPathComponent("ev-b.json")))
+        precondition(evA.hasInvalidTerminalSessionID && !evB.hasInvalidTerminalSessionID)
+        precondition(evA.sessionIdentityKey != evB.sessionIdentityKey, "K-03 invalid-UUID A and absent-UUID B collided in Swift identity!")
+        // Sequence 1: A approval -> Stop(A) -> B approval -> click A's old menu item must NOT select B!
+        let k03Probe = ProbeMenu()
+        k03Probe.allLiveSessions = [evA]
+        let menuWithA = k03Probe.buildApprovalMenu()
+        precondition(menuWithA.items.count == 1)
+        let rowA = menuWithA.items[0]
+        // Now A stops and B starts approval on the same /dev/ttys001
+        k03Probe.allLiveSessions = [evB]
+        k03Probe.focusPendingApprovalFromMenu(rowA)
+        precondition(k03Probe.focusedKeys.isEmpty, "K-03 Seq1 VIOLATION: stale A menu row selected B!")
+        precondition(k03Probe.menuRebuilds == 1 && k03Probe.toasts.count == 1)
+        // Sequence 2: Both A and B active simultaneously -> both visible and distinct
+        k03Probe.allLiveSessions = [evA, evB]
+        precondition(k03Probe.allLiveApprovalSessions().count == 2, "K-03 Seq2 expected 2 distinct sessions")
+
+        // 1c. K-04: Pre-v0.8.2 upgrade compatibility (v0.8.1, 15d4c02, read-only legacy dir, truncated 64-char isolation)
+        let k04Dir = URL(fileURLWithPath: k04DirPath, isDirectory: true)
+        func pendingCount(in sub: String) -> [StateEvent] {{
+            let snap = sink.scan(makeEngine(k04Dir.appendingPathComponent(sub, isDirectory: true)))
+            let p = ProbeMenu()
+            p.allLiveSessions = snap.aliveSessions
+            p.fallbackEvent = snap.fallbackEvent
+            return p.allLiveApprovalSessions()
+        }}
+        precondition(pendingCount(in: "v081-repeat").count == 1, "K-04 v0.8.1 + repeat approval must dedup to 1")
+        precondition(pendingCount(in: "v081-stop").count == 0, "K-04 v0.8.1 + Stop must clear to 0")
+        precondition(pendingCount(in: "15d4-stop").count == 0, "K-04 15d4c02 + Stop must clear to 0")
+        precondition(pendingCount(in: "readonly-legacy-stop").count == 0, "K-04 read-only legacy + Stop must dedup to 0 via SHA-256")
+        precondition(pendingCount(in: "readonly-legacy-repeat").count == 1, "K-04 read-only legacy + repeat must dedup to 1 via SHA-256")
+        let truncPending = pendingCount(in: "truncated-legacy")
+        let truncWorkspaces = Set(truncPending.compactMap {{ $0.workspace }})
+        precondition(truncPending.count == 3 && truncWorkspaces == Set(["legacy", "new-1", "new-2"]), "K-04 truncated legacy falsely merged new 65-char sessions: \\(truncWorkspaces)")
 
         // 2. J-04 End-to-End CLI -> APFS -> Swift scanner, menu, badge & stale click
         let j04Pairs = try JSONDecoder().decode([J04Pair].self, from: Data(contentsOf: URL(fileURLWithPath: j04ManifestPath)))
@@ -774,10 +989,10 @@ private final class Sink: @unchecked Sendable {{
         scratch = tmp / "scratch"
         scratch.mkdir()
         subprocess.run(
-            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch)],
+            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch), str(k03_dir), str(k04_dir)],
             check=True,
         )
-        print("ALL macOS Go-CLI <-> Swift regressions (J-01..J-04 & I-01..I-07) PASSED!")
+        print("ALL macOS Go-CLI <-> Swift regressions (K-01..K-04, J-01..J-04 & I-01..I-07) PASSED!")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

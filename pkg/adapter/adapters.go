@@ -324,6 +324,9 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 	case "PermissionRequest":
 		ev.State = sprite.StateWaitingApproval
 		ev.Label = shortToolLabel(p.ToolName)
+		if ev.Label == "" {
+			ev.Label = "approve?"
+		}
 	case "Notification":
 		nt := strings.ToLower(strings.TrimSpace(p.NotificationType))
 		msg := strings.ToLower(p.Message)
@@ -495,6 +498,9 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 		case "PermissionRequest":
 			ev.State = sprite.StateWaitingApproval
 			ev.Label = shortToolLabel(p.ToolName)
+			if ev.Label == "" {
+				ev.Label = "approve?"
+			}
 		case "Notification":
 			nt := strings.ToLower(strings.TrimSpace(p.NotificationType))
 			msg := strings.ToLower(p.Message)
@@ -520,11 +526,11 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 			} else {
 				ev.State = sprite.StateWorking
 			}
-			lbl := p.ToolName
-			if lbl == "" && p.ToolInput != nil {
-				lbl = extractFlexibleField(p.ToolInput.Command, "command", "cmd")
+			if lbl := shortToolLabel(p.ToolName); lbl != "" {
+				ev.Label = lbl
+			} else if p.ToolInput != nil {
+				ev.Label = firstSafeCommandToken(extractFlexibleField(p.ToolInput.Command, "command", "cmd"))
 			}
-			ev.Label = shortToolLabel(lbl)
 		case "SubagentStart":
 			ev.State = sprite.StateSubagentsRunning
 			ev.SubagentCount = 1
@@ -558,7 +564,7 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 		ev.State = sprite.StateError
 	case "agent-turn-start", "task_started", "exec_command_begin", "patch_apply_begin":
 		ev.State = sprite.StateWorking
-		ev.Label = shortToolLabel(extractFlexibleField(p.Command, "command", "cmd"))
+		ev.Label = firstSafeCommandToken(extractFlexibleField(p.Command, "command", "cmd"))
 	case "subagent-start", "subagents_running":
 		ev.State = sprite.StateSubagentsRunning
 		ev.SubagentCount = 1
@@ -768,27 +774,44 @@ func hasNonEmptyJSON(raw json.RawMessage) bool {
 	return true
 }
 
+func isUnsafeToolToken(s string) bool {
+	if s == "" {
+		return true
+	}
+	// Reject env assignments ('='), absolute/relative paths ('/', '\', '..'),
+	// tilde paths/backups ('~'), Windows drive/URL colons (':'), or leading dot.
+	if strings.ContainsAny(s, "=/\\~:") || strings.Contains(s, "..") || strings.HasPrefix(s, ".") {
+		return true
+	}
+	return false
+}
+
 func shortToolLabel(tool string) string {
 	t := strings.TrimSpace(sprite.SanitizeLine(tool))
 	if t == "" {
+		return ""
+	}
+	// Validate the complete raw identifier BEFORE MCP namespace trimming or
+	// tokenizing so env assignments (TEST=DEMO__example), relative paths
+	// (./bin/demo, tools/build), tilde names (dev~old), or multi-token command
+	// lines can never be laundered into a tool display label.
+	if isUnsafeToolToken(t) || len(strings.Fields(t)) != 1 {
 		return ""
 	}
 	// Trim long MCP namespaces like "mcp__github__create_issue" -> "create_issue".
 	if idx := strings.LastIndex(t, "__"); idx >= 0 && idx+2 < len(t) {
 		t = t[idx+2:]
 	}
-	if fields := strings.Fields(t); len(fields) > 0 {
-		t = fields[0]
-	}
-	// Never treat env-var assignments (KEY=VAL), filesystem paths, or Windows
-	// drive prefixes as a safe tool display name.
-	if strings.Contains(t, "=") ||
-		strings.HasPrefix(t, "/") ||
-		strings.HasPrefix(t, "\\") ||
-		strings.HasPrefix(t, "~") ||
-		strings.Contains(t, "\\") ||
-		(len(t) >= 2 && isASCIIAlpha(t[0]) && t[1] == ':') {
+	if isUnsafeToolToken(t) {
 		return ""
 	}
 	return sprite.TruncateToWidth(t, 18)
+}
+
+func firstSafeCommandToken(rawCmd string) string {
+	fields := strings.Fields(strings.TrimSpace(sprite.SanitizeLine(rawCmd)))
+	if len(fields) == 0 {
+		return ""
+	}
+	return shortToolLabel(fields[0])
 }

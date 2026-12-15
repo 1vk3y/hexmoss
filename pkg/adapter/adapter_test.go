@@ -951,3 +951,162 @@ func TestLogicalSessionKeyCollisionFreeOnAPFS(t *testing.T) {
 		})
 	}
 }
+
+func TestToolNameFullStringFilteringBeforeNamespaceTrim(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	rejected := []string{
+		"./bin/demo",
+		"tools/build",
+		"dev~old",
+		"/Users/Demo/bin/test",
+		"TEST=DEMO__example",
+		"dir/sub__example",
+		"a~b__example",
+		"../escape",
+		"C:demo",
+		"bash -c secret",
+	}
+	for _, tool := range rejected {
+		ev, err := Normalize(SourceCodex, []byte(`{"hook_event_name":"PermissionRequest","thread_id":"t-1","tool_name":"`+tool+`","cwd":"/work/demo"}`), now)
+		if err != nil {
+			t.Fatalf("Normalize(%q): %v", tool, err)
+		}
+		if ev.State != sprite.StateWaitingApproval || ev.Label != "approve?" {
+			t.Fatalf("unsafe tool_name %q was not rejected: label=%q", tool, ev.Label)
+		}
+	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"Bash", "Bash"},
+		{"Write", "Write"},
+		{"mcp__github__create_issue", "create_issue"},
+		{"run_shell_command", "run_shell_command"},
+	} {
+		ev, err := Normalize(SourceCodex, []byte(`{"hook_event_name":"PermissionRequest","thread_id":"t-1","tool_name":"`+tc.raw+`","cwd":"/work/demo"}`), now)
+		if err != nil || ev.Label != tc.want {
+			t.Fatalf("safe tool_name %q = (%q, %v), want %q", tc.raw, ev.Label, err, tc.want)
+		}
+	}
+}
+
+func TestInvalidUUIDDoesNotCollideWithAbsentUUIDViaSharedTTY(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	evA := Event{
+		Version:           SchemaVersion,
+		Source:            SourceCodex,
+		State:             sprite.StateWaitingApproval,
+		Workspace:         "proj-a",
+		TerminalProgram:   "iTerm.app",
+		TerminalSessionID: "AA-\nBB", // malformed non-empty UUID
+		TerminalTTY:       "/dev/ttys001",
+		HostPID:           10001,
+		UpdatedAt:         now,
+	}
+	evB := Event{
+		Version:           SchemaVersion,
+		Source:            SourceClaude,
+		State:             sprite.StateWaitingApproval,
+		Workspace:         "proj-b",
+		TerminalProgram:   "iTerm.app",
+		TerminalSessionID: "", // genuinely absent UUID
+		TerminalTTY:       "/dev/ttys001",
+		HostPID:           10002,
+		UpdatedAt:         now.Add(time.Second),
+	}
+	if err := WriteEventAtomic(statePath, evA); err != nil {
+		t.Fatalf("write A: %v", err)
+	}
+	if err := WriteEventAtomic(statePath, evB); err != nil {
+		t.Fatalf("write B: %v", err)
+	}
+	entries, err := os.ReadDir(SessionsDir(statePath))
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("invalid-UUID A and absent-UUID B collided on shared TTY: got %d files", len(entries))
+	}
+
+	// Stop(A) must clear ONLY A, leaving B waiting_approval.
+	stopA := evA
+	stopA.State = sprite.StateIdle
+	stopA.UpdatedAt = now.Add(2 * time.Second)
+	if err := WriteEventAtomic(statePath, stopA); err != nil {
+		t.Fatalf("write Stop(A): %v", err)
+	}
+	evA.Sanitize()
+	evB.Sanitize()
+	gotA, err := ReadEvent(filepath.Join(SessionsDir(statePath), SessionFileKey(evA)+".json"))
+	if err != nil {
+		t.Fatalf("read A: %v", err)
+	}
+	gotB, err := ReadEvent(filepath.Join(SessionsDir(statePath), SessionFileKey(evB)+".json"))
+	if err != nil {
+		t.Fatalf("read B: %v", err)
+	}
+	if gotA.State != sprite.StateIdle {
+		t.Fatalf("A should be idle after Stop(A), got %q", gotA.State)
+	}
+	if gotB.State != sprite.StateWaitingApproval || gotB.Workspace != "proj-b" {
+		t.Fatalf("B should remain waiting_approval after Stop(A), got %+v", gotB)
+	}
+}
+
+func TestUpgradePrunesSupersededLegacyMirrorButPreservesTruncated(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	sdir := SessionsDir(statePath)
+	if err := os.MkdirAll(sdir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	// Simulate pre-v0.8.2 (v0.8.1 & 15d4c02) mirror files without session_key for "case-123".
+	legacyV081 := filepath.Join(sdir, "ABC-001.json")
+	legacy15d4 := filepath.Join(sdir, "codex__case-123.json")
+	legacyPayload := `{"version":1,"source":"codex","state":"waiting_approval","session_id":"case-123","terminal_session_id":"ABC-001","workspace":"demo","updated_at":"` + now.Format(time.RFC3339Nano) + `"}`
+	if err := os.WriteFile(legacyV081, []byte(legacyPayload), 0o600); err != nil {
+		t.Fatalf("write legacy v081: %v", err)
+	}
+	if err := os.WriteFile(legacy15d4, []byte(legacyPayload), 0o600); err != nil {
+		t.Fatalf("write legacy 15d4: %v", err)
+	}
+
+	// New Stop event for "case-123" supersedes both untruncated legacy mirrors.
+	stopEv, err := Normalize(SourceCodex, []byte(`{"hook_event_name":"Stop","thread_id":"case-123","cwd":"/work/demo"}`), now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("normalize stop: %v", err)
+	}
+	if err := WriteEventAtomic(statePath, stopEv); err != nil {
+		t.Fatalf("write stop: %v", err)
+	}
+	if _, err := os.Stat(legacyV081); !os.IsNotExist(err) {
+		t.Fatalf("expected superseded v0.8.1 legacy mirror to be removed")
+	}
+	if _, err := os.Stat(legacy15d4); !os.IsNotExist(err) {
+		t.Fatalf("expected superseded 15d4c02 legacy mirror to be removed")
+	}
+
+	// Truncated 64-char legacy mirror must NOT be pruned by a 65-char new event.
+	trunc64 := strings.Repeat("a", 64)
+	legacyTrunc := filepath.Join(sdir, "legacy-trunc.json")
+	truncPayload := `{"version":1,"source":"codex","state":"waiting_approval","session_id":"` + trunc64 + `","workspace":"demo","updated_at":"` + now.Format(time.RFC3339Nano) + `"}`
+	if err := os.WriteFile(legacyTrunc, []byte(truncPayload), 0o600); err != nil {
+		t.Fatalf("write legacy trunc: %v", err)
+	}
+	longEv, err := Normalize(SourceCodex, []byte(`{"hook_event_name":"Stop","thread_id":"`+trunc64+`1","cwd":"/work/demo"}`), now.Add(3*time.Second))
+	if err != nil {
+		t.Fatalf("normalize long: %v", err)
+	}
+	if err := WriteEventAtomic(statePath, longEv); err != nil {
+		t.Fatalf("write long: %v", err)
+	}
+	if _, err := os.Stat(legacyTrunc); err != nil {
+		t.Fatalf("truncated legacy mirror should be preserved to avoid false merge: %v", err)
+	}
+}

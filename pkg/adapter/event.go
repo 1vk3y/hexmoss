@@ -129,6 +129,15 @@ type Event struct {
 	subagentDelta int
 }
 
+// HasInvalidTerminalSessionID reports whether the event carried a malformed
+// non-empty terminal session UUID (distinct from genuinely absent "").
+func (e Event) HasInvalidTerminalSessionID() bool {
+	if e.TerminalSessionIDInvalid {
+		return true
+	}
+	return e.TerminalSessionID != "" && !IsValidTerminalSessionID(e.TerminalSessionID)
+}
+
 // IsValidTerminalSessionID enforces the exact whole-string ASCII format
 // expected by the macOS iTerm2 locator (1..96 bytes, leading ASCII alnum,
 // body in [A-Za-z0-9._:-]) before any lossy cleaning or truncation.

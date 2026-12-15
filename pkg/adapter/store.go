@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // EnvStatePath allows overriding the default state file path across hooks and watchers.
@@ -80,6 +82,9 @@ func SessionsDir(statePath string) string {
 // canonical full-length, case-sensitive logical session key (source + session_id)
 // so threads sharing a terminal pane, differing after char 64, differing by
 // trailing punctuation, or differing only by case on APFS never collide.
+// When logical session ID is absent and TerminalSessionID is invalid, the session
+// is isolated in its own `invtsid_` namespace so it never collides with an
+// absent-UUID session sharing the same TTY.
 func SessionFileKey(ev Event) string {
 	// 1. Canonical logical session key (source + full untruncated session_id).
 	sk := ev.SessionKey
@@ -91,19 +96,35 @@ func SessionFileKey(ev Event) string {
 		return strings.ReplaceAll(sk, ":", "_")
 	}
 
-	// 2. Fallback: valid terminal session ID (case-insensitive UUID).
-	if !ev.TerminalSessionIDInvalid && IsValidTerminalSessionID(ev.TerminalSessionID) {
+	// 2. Invalid non-empty terminal UUID (no logical session ID): isolate away
+	//    from valid-UUID and absent-UUID/TTY namespaces.
+	if ev.HasInvalidTerminalSessionID() {
+		src := normalizedSourceForKey(ev.Source)
+		var material string
+		if ev.HostPID > 0 {
+			material = fmt.Sprintf("invtsid\x00%s\x00pid:%d", src, ev.HostPID)
+		} else if !ev.TerminalTTYInvalid && IsValidTerminalTTY(ev.TerminalTTY) {
+			material = fmt.Sprintf("invtsid\x00%s\x00tty:%s", src, ev.TerminalTTY)
+		} else {
+			material = fmt.Sprintf("invtsid\x00%s", src)
+		}
+		sum := sha256.Sum256([]byte(material))
+		return fmt.Sprintf("invtsid_%x", sum[:16])
+	}
+
+	// 3. Fallback: valid terminal session ID (case-insensitive UUID).
+	if IsValidTerminalSessionID(ev.TerminalSessionID) {
 		sum := sha256.Sum256([]byte("tsid\x00" + strings.ToLower(ev.TerminalSessionID)))
 		return fmt.Sprintf("tsid_%x", sum[:16])
 	}
 
-	// 3. Fallback: valid terminal TTY.
+	// 4. Fallback: valid terminal TTY (only when terminal UUID is genuinely absent).
 	if !ev.TerminalTTYInvalid && IsValidTerminalTTY(ev.TerminalTTY) {
 		sum := sha256.Sum256([]byte("tty\x00" + ev.TerminalTTY))
 		return fmt.Sprintf("tty_%x", sum[:16])
 	}
 
-	// 4. Fallback: host PID.
+	// 5. Fallback: host PID.
 	if ev.HostPID > 0 {
 		return fmt.Sprintf("pid-%d", ev.HostPID)
 	}
@@ -118,6 +139,7 @@ func WriteEventAtomic(path string, ev Event) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("state file path is empty")
 	}
+	rawSessionIDBeforeSanitize := ev.SessionID
 	ev.Sanitize()
 
 	sessionKey := SessionFileKey(ev)
@@ -144,11 +166,78 @@ func WriteEventAtomic(path string, ev Event) error {
 		return err
 	}
 	if sessionPath != "" {
-		// Best-effort mirror & lazy cleanup of >24h orphaned session files.
+		// Best-effort mirror, superseded legacy mirror cleanup, & lazy >24h orphan cleanup.
 		_ = writeEventFileAtomic(sessionPath, ev)
+		pruneSupersededLegacyMirrors(SessionsDir(path), sessionPath, ev, rawSessionIDBeforeSanitize)
 		pruneStaleSessions(SessionsDir(path), 24*time.Hour)
 	}
 	return nil
+}
+
+// pruneSupersededLegacyMirrors removes pre-v0.8.2 session mirrors (which lacked
+// `session_key` and used terminal-ID or raw-ID filenames) when a newer canonical
+// mirror has been written for the exact same untruncated `(source, session_id)`.
+// Truncated legacy IDs (display width > 62) are left untouched to avoid merging
+// distinct long sessions.
+func pruneSupersededLegacyMirrors(dir, canonicalPath string, ev Event, rawSessionID string) {
+	if !IsValidSessionKey(ev.SessionKey) || rawSessionID == "" {
+		return
+	}
+	cleanSID := strings.TrimSpace(sprite.SanitizeLine(rawSessionID))
+	if cleanSID == "" || cleanSID != rawSessionID {
+		return
+	}
+	if sprite.TruncateToWidth(cleanSID, 62) != cleanSID {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	wantSrc := normalizedSourceForKey(ev.Source)
+	canonicalBase := filepath.Base(canonicalPath)
+	inspected := 0
+	for _, entry := range entries {
+		if inspected >= 256 {
+			break
+		}
+		inspected++
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+			continue
+		}
+		if name == canonicalBase || strings.HasPrefix(name, "lsid_") {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		info, lerr := os.Lstat(candidate)
+		if lerr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxStateFileBytes {
+			continue
+		}
+		f, oerr := os.Open(candidate)
+		if oerr != nil {
+			continue
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, MaxStateFileBytes+1))
+		_ = f.Close()
+		if rerr != nil || len(data) > MaxStateFileBytes {
+			continue
+		}
+		var legacy Event
+		if json.Unmarshal(data, &legacy) != nil {
+			continue
+		}
+		if legacy.SessionKey != "" {
+			continue
+		}
+		if normalizedSourceForKey(legacy.Source) != wantSrc || legacy.SessionID != cleanSID {
+			continue
+		}
+		if !legacy.UpdatedAt.IsZero() && !ev.UpdatedAt.IsZero() && legacy.UpdatedAt.After(ev.UpdatedAt) {
+			continue
+		}
+		_ = os.Remove(candidate)
+	}
 }
 
 func writeEventFileAtomic(path string, ev Event) error {

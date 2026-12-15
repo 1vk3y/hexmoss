@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -582,18 +583,14 @@ struct StateEvent: Decodable, Equatable {
     var cleanToolLabel: String? {
         let raw = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
-        // Defense-in-depth: never render env assignments or filesystem paths as tool labels.
-        if raw.contains("=") || raw.hasPrefix("/") || raw.hasPrefix("\\") || raw.hasPrefix("~") || raw.contains("\\") {
+        // Unified full-string filtering matching Go shortToolLabel: reject env
+        // assignments, absolute/relative paths, tilde names, drive/URL colons,
+        // parent traversals, leading dots, or multi-token command lines.
+        if raw.contains("=") || raw.contains("/") || raw.contains("\\") || raw.contains("~") || raw.contains(":") || raw.contains("..") {
             return nil
         }
-        let scalars = raw.unicodeScalars
-        if scalars.count >= 2 {
-            let first = scalars[scalars.startIndex].value
-            let second = scalars[scalars.index(after: scalars.startIndex)].value
-            let isAlpha = (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A)
-            if isAlpha && second == 0x3A {
-                return nil
-            }
+        if raw.hasPrefix(".") || raw.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            return nil
         }
         switch raw.lowercased() {
         case "approve?", "approval?", "waiting_approval", "working", "thinking", "idle", "error":
@@ -605,7 +602,46 @@ struct StateEvent: Decodable, Equatable {
 
     var normalizedSourceKey: String {
         let raw = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return raw.isEmpty ? "generic" : raw
+        guard !raw.isEmpty else { return "generic" }
+        var out = ""
+        out.reserveCapacity(min(raw.count, 32))
+        for s in raw.unicodeScalars {
+            let v = s.value
+            if (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39) || v == 0x2D || v == 0x5F {
+                out.unicodeScalars.append(s)
+                if out.utf8.count >= 32 { break }
+            }
+        }
+        return out.isEmpty ? "generic" : out
+    }
+
+    /// Computes the exact same 128-bit SHA-256 logical session key as Go's
+    /// `adapter.CanonicalLogicalSessionKey(source, rawSessionID)` so untruncated
+    /// pre-v0.8.2 mirrors deduplicate cleanly against newer canonical mirrors.
+    static func canonicalLogicalSessionKey(normalizedSource: String, sessionID: String) -> String {
+        var data = Data(normalizedSource.utf8)
+        data.append(0)
+        data.append(contentsOf: sessionID.utf8)
+        let digest = SHA256.hash(data: data)
+        let hex = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return "lsid:\(normalizedSource):\(hex)"
+    }
+
+    /// Reports whether a legacy `session_id` (lacking `session_key`) is safely
+    /// below Go's 64-cell display truncation boundary (<= 62 estimated display
+    /// cells, strictly avoiding any ambiguity for truncated 63-64 cell IDs).
+    private static func isUnambiguouslyUntruncatedLegacySessionID(_ sid: String) -> Bool {
+        guard !sid.isEmpty else { return false }
+        var width = 0
+        for scalar in sid.unicodeScalars {
+            let v = scalar.value
+            if v < 0x20 || v == 0x7F { return false }
+            // Conservative upper bound: any non-ASCII scalar counts as 2 cells so
+            // potentially truncated CJK/emoji legacy IDs never falsely merge.
+            width += (v <= 0x7E) ? 1 : 2
+            if width > 62 { return false }
+        }
+        return true
     }
 
     /// Validated canonical logical session digest (`lsid:<source>:<32hex>`) produced
@@ -650,16 +686,39 @@ struct StateEvent: Decodable, Equatable {
         return raw
     }
 
+    /// True when the event carried a malformed non-empty terminal UUID (distinct
+    /// from genuinely absent UUID so storage & UI identity never merge it into TTY).
+    var hasInvalidTerminalSessionID: Bool {
+        if terminalSessionIDInvalid == true { return true }
+        if let raw = terminalSessionID, !raw.isEmpty, validTerminalSessionID == nil {
+            return true
+        }
+        return false
+    }
+
     /// Logical session identity prioritizing the full-length canonical `session_key`
-    /// digest (falling back to `(source, session_id)` for legacy state files), so
-    /// concurrent threads sharing a terminal pane, differing past char 64, differing
-    /// by trailing punctuation, or differing by case never collide.
+    /// digest (and computing the identical canonical SHA-256 digest for untruncated
+    /// legacy `session_id`s while keeping potentially truncated legacy IDs isolated).
+    /// When logical ID is absent and terminal UUID is invalid, isolates into an
+    /// `invtsid:` namespace rather than falling back to shared `tty:`.
     var logicalSessionIdentity: String? {
         if let sk = validatedSessionKey {
             return sk
         }
         if let sid = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
-            return "lsid:\(normalizedSourceKey):\(sid)"
+            if Self.isUnambiguouslyUntruncatedLegacySessionID(sid) {
+                return Self.canonicalLogicalSessionKey(normalizedSource: normalizedSourceKey, sessionID: sid)
+            }
+            return "legacy-lsid:\(normalizedSourceKey):\(sid)"
+        }
+        if hasInvalidTerminalSessionID {
+            if let pid = hostPID, pid > 0 {
+                return "invtsid:\(normalizedSourceKey):pid:\(pid)"
+            }
+            if let tty = shortTTYName {
+                return "invtsid:\(normalizedSourceKey):tty:\(tty.lowercased())"
+            }
+            return "invtsid:\(normalizedSourceKey)"
         }
         if let tsid = validTerminalSessionID {
             return "tsid:\(tsid.lowercased())"

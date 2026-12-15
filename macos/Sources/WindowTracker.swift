@@ -168,24 +168,41 @@ private final class ITermAuthorizationGate: @unchecked Sendable {
         return (enabled && !denied, denied, generation)
     }
 
-    func isValid(generation gen: UInt64) -> (valid: Bool, enabled: Bool, denied: Bool) {
+    func isValid(generation gen: UInt64) -> (valid: Bool, enabled: Bool, denied: Bool, currentGeneration: UInt64) {
         lock.lock()
         defer { lock.unlock() }
-        return (enabled && !denied && generation == gen, enabled, denied)
+        return (enabled && !denied && generation == gen, enabled, denied, generation)
+    }
+
+    /// Re-verifies on `@MainActor` right before applying a successful result that
+    /// `gen` is STILL the active, enabled, non-denied generation.
+    func isActiveSuccess(generation gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled && !denied && generation == gen
+    }
+
+    /// Re-verifies on `@MainActor` right before applying `.denied` UI state that
+    /// `deniedGen` is STILL the active, enabled, denied generation (not superseded
+    /// by a subsequent toggle off/on or explicit user retry).
+    func isActiveDenial(deniedGeneration deniedGen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled && denied && generation == deniedGen
     }
 
     /// Records a `-1743` denial from any queue, bumping `generation` so all queued
-    /// tasks across every queue are invalidated immediately. Returns true iff this
-    /// denial belonged to the active generation.
-    func recordDenied(forGeneration gen: UInt64) -> Bool {
+    /// tasks across every queue are invalidated immediately. Returns the resulting
+    /// denied generation token iff this denial belonged to the active generation.
+    func recordDenied(forGeneration gen: UInt64) -> UInt64? {
         lock.lock()
         defer { lock.unlock() }
         guard enabled, generation == gen else {
-            return false
+            return nil
         }
         denied = true
         generation &+= 1
-        return true
+        return generation
     }
 
     static func isAuthorizationDeniedStderr(_ stderr: String) -> Bool {
@@ -273,10 +290,10 @@ private final class ITermScriptRunner: @unchecked Sendable {
         return .valid(raw)
     }
 
-    func query(completion: @escaping @Sendable ([CGWindowID: ITermVisibleTab], ITermBridgeStatus) -> Void) {
+    func query(completion: @escaping @Sendable ([CGWindowID: ITermVisibleTab], ITermBridgeStatus, UInt64) -> Void) {
         let ticket = authGate.acquireTicket()
         guard ticket.allowed else {
-            completion([:], ticket.denied ? .denied : .idle)
+            completion([:], ticket.denied ? .denied : .idle, ticket.generation)
             return
         }
         inFlightLock.lock()
@@ -298,7 +315,7 @@ private final class ITermScriptRunner: @unchecked Sendable {
             let pre = self.authGate.isValid(generation: gen)
             guard pre.valid else {
                 if pre.enabled && pre.denied {
-                    completion([:], .denied)
+                    completion([:], .denied, pre.currentGeneration)
                 }
                 return
             }
@@ -306,11 +323,11 @@ private final class ITermScriptRunner: @unchecked Sendable {
             let res = runIsolatedOSAScript(Self.scriptSource, timeoutSeconds: 2.5)
             guard !res.timedOut, res.exitCode == 0, let raw = res.stdout else {
                 if ITermAuthorizationGate.isAuthorizationDeniedStderr(res.stderr) {
-                    if self.authGate.recordDenied(forGeneration: gen) {
-                        completion([:], .denied)
+                    if let deniedGen = self.authGate.recordDenied(forGeneration: gen) {
+                        completion([:], .denied, deniedGen)
                     }
                 } else if self.authGate.isValid(generation: gen).valid {
-                    completion([:], .unavailable)
+                    completion([:], .unavailable, gen)
                 }
                 return
             }
@@ -336,7 +353,7 @@ private final class ITermScriptRunner: @unchecked Sendable {
                 }
                 result[wid] = ITermVisibleTab(windowID: wid, activeSessionID: activeUUID, sessions: sessions)
             }
-            completion(result, .connected)
+            completion(result, .connected, gen)
         }
     }
 
@@ -344,12 +361,12 @@ private final class ITermScriptRunner: @unchecked Sendable {
     /// `/usr/bin/osascript`. Validates every non-empty identifier as a whole ASCII
     /// string, enforces strict UUID-only precedence when a UUID is provided (never
     /// allowing a reused TTY to hijack focus), and re-checks synchronized enabled,
-    /// denied, and generation state immediately before and after execution.
-    func selectSession(uuid: String?, tty: String?, completion: @escaping @Sendable (SelectSessionResult) -> Void) {
+    /// denied, and generation state immediately before, after, and on `@MainActor`.
+    func selectSession(uuid: String?, tty: String?, completion: @escaping @Sendable (SelectSessionResult, UInt64) -> Void) {
         let parsedUUID = Self.validateSessionUUID(uuid)
         let parsedTTY = Self.validateSessionTTY(tty)
         guard parsedUUID != .invalid, parsedTTY != .invalid else {
-            completion(.cancelled)
+            completion(.cancelled, 0)
             return
         }
 
@@ -394,13 +411,13 @@ private final class ITermScriptRunner: @unchecked Sendable {
             end tell
             """
         default:
-            completion(.cancelled)
+            completion(.cancelled, 0)
             return
         }
 
         let ticket = authGate.acquireTicket()
         guard ticket.allowed else {
-            completion(ticket.denied ? .denied : .cancelled)
+            completion(ticket.denied ? .denied : .cancelled, ticket.generation)
             return
         }
         let gen = ticket.generation
@@ -408,7 +425,7 @@ private final class ITermScriptRunner: @unchecked Sendable {
         queue.async {
             let pre = self.authGate.isValid(generation: gen)
             guard pre.valid else {
-                completion(pre.denied ? .denied : .cancelled)
+                completion(pre.denied ? .denied : .cancelled, pre.currentGeneration)
                 return
             }
 
@@ -417,15 +434,18 @@ private final class ITermScriptRunner: @unchecked Sendable {
                   let out = res.stdout?.trimmingCharacters(in: .whitespacesAndNewlines),
                   out == "OK" else {
                 if ITermAuthorizationGate.isAuthorizationDeniedStderr(res.stderr) {
-                    let accepted = self.authGate.recordDenied(forGeneration: gen)
-                    completion(accepted ? .denied : .cancelled)
+                    if let deniedGen = self.authGate.recordDenied(forGeneration: gen) {
+                        completion(.denied, deniedGen)
+                    } else {
+                        completion(.cancelled, gen)
+                    }
                     return
                 }
-                completion(self.authGate.isValid(generation: gen).valid ? .notFound : .cancelled)
+                completion(self.authGate.isValid(generation: gen).valid ? .notFound : .cancelled, gen)
                 return
             }
 
-            completion(self.authGate.isValid(generation: gen).valid ? .focused : .cancelled)
+            completion(self.authGate.isValid(generation: gen).valid ? .focused : .cancelled, gen)
         }
     }
 }
@@ -436,7 +456,7 @@ private final class ITermScriptRunner: @unchecked Sendable {
 /// fills the entire right edge.
 private final class ITermTextDodgeScanner: @unchecked Sendable {
     private let authGate: ITermAuthorizationGate
-    private let queue = DispatchQueue(label: "dev.hexmoss.text-dodge", qos: .background)
+    private let queue = DispatchQueue(label: "dev.hexmoss.text-dodge", qos: .utility)
     private let stateLock = NSLock()
     private var inFlight = false
     private var lastSlot: Int = 0
@@ -503,7 +523,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
         preferredRightInset: CGFloat,
         preferredBottomInset: CGFloat,
         forceNow: Bool = false,
-        completion: @escaping @Sendable (TextAvoidanceResult?, TextTerrainMap?, Bool) -> Void
+        completion: @escaping @Sendable (TextAvoidanceResult?, TextTerrainMap?, Bool, UInt64) -> Void
     ) {
         guard let scriptSrc = buildScriptSource(targetSID: expectedSessionUUID) else {
             return
@@ -511,7 +531,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
         let ticket = authGate.acquireTicket()
         guard ticket.allowed else {
             if ticket.denied {
-                completion(nil, nil, true)
+                completion(nil, nil, true, ticket.generation)
             }
             return
         }
@@ -535,7 +555,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             let pre = self.authGate.isValid(generation: gen)
             guard pre.valid else {
                 if pre.enabled && pre.denied {
-                    completion(nil, nil, true)
+                    completion(nil, nil, true, pre.currentGeneration)
                 }
                 return
             }
@@ -556,8 +576,8 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             self.stateLock.unlock()
 
             if ITermAuthorizationGate.isAuthorizationDeniedStderr(res.stderr) {
-                if self.authGate.recordDenied(forGeneration: gen) {
-                    completion(nil, nil, true)
+                if let deniedGen = self.authGate.recordDenied(forGeneration: gen) {
+                    completion(nil, nil, true, deniedGen)
                 }
                 return
             }
@@ -565,7 +585,7 @@ private final class ITermTextDodgeScanner: @unchecked Sendable {
             guard self.authGate.isValid(generation: gen).valid else { return }
 
             let finish: (TextAvoidanceResult?, TextTerrainMap?) -> Void = { dec, ter in
-                completion(dec, ter, false)
+                completion(dec, ter, false, gen)
             }
 
             guard !res.timedOut, res.exitCode == 0, let raw = res.stdout, !raw.isEmpty else {
@@ -858,6 +878,7 @@ final class WindowTracker {
     private var lastEmittedTarget: AnchorTarget?
     private var lastTextDecision: TextAvoidanceResult?
     private var lastTerrainMap: TextTerrainMap?
+    private var textScanEpoch: UInt64 = 0
 
     func start() {
         isStarted = true
@@ -907,6 +928,7 @@ final class WindowTracker {
     }
 
     private func clearTextScanState() {
+        textScanEpoch &+= 1
         textScanner.reset()
         if lastTextDecision != nil {
             lastTextDecision = nil
@@ -988,17 +1010,26 @@ final class WindowTracker {
             completion(false)
             return
         }
-        itermRunner.selectSession(uuid: uuid, tty: tty) { [weak self] result in
+        itermRunner.selectSession(uuid: uuid, tty: tty) { [weak self] result, resultGen in
             Task { @MainActor [weak self] in
                 guard let self else {
                     completion(false)
                     return
                 }
-                if result == .denied {
-                    self.handleAutomationDenied()
+                switch result {
+                case .denied:
+                    if self.authGate.isActiveDenial(deniedGeneration: resultGen) {
+                        self.handleAutomationDenied()
+                    }
+                    completion(false)
+                case .focused:
+                    let ok = self.itermAutomationEnabled
+                        && self.itermStatus != .denied
+                        && self.authGate.isActiveSuccess(generation: resultGen)
+                    completion(ok)
+                case .notFound, .cancelled:
+                    completion(false)
                 }
-                let ok = (result == .focused) && self.itermAutomationEnabled && self.itermStatus != .denied
-                completion(ok)
             }
         }
     }
@@ -1043,13 +1074,15 @@ final class WindowTracker {
         // until the user switches back to iTerm2 (didActivate triggers immediate refresh).
         guard isITermFrontmost() else { return }
 
-        itermRunner.query { [weak self] tabs, status in
+        itermRunner.query { [weak self] tabs, status, resultGen in
             Task { @MainActor in
                 guard let self = self, self.itermAutomationEnabled else { return }
                 if status == .denied {
+                    guard self.authGate.isActiveDenial(deniedGeneration: resultGen) else { return }
                     self.handleAutomationDenied()
                     return
                 }
+                guard self.authGate.isActiveSuccess(generation: resultGen) else { return }
                 let statusChanged = (self.itermStatus != status)
                 let tabsChanged = (self.itermTabs != tabs)
                 self.itermStatus = status
@@ -1088,6 +1121,7 @@ final class WindowTracker {
         let petSize = petSizeProvider?() ?? CGSize(width: 148, height: 122)
         let prefRight = preferredRightInsetProvider?() ?? 24
         let prefBottom = preferredBottomInsetProvider?() ?? 78
+        let scanEpoch = textScanEpoch
         textScanner.scan(
             expectedSessionUUID: target.matchedITermUUID,
             paneSize: target.anchorFrame.size,
@@ -1095,14 +1129,20 @@ final class WindowTracker {
             preferredRightInset: prefRight,
             preferredBottomInset: prefBottom,
             forceNow: forceNow
-        ) { [weak self] decision, terrain, wasDenied in
+        ) { [weak self] decision, terrain, wasDenied, resultGen in
             Task { @MainActor in
                 guard let self = self, self.itermAutomationEnabled else { return }
                 if wasDenied {
+                    guard self.authGate.isActiveDenial(deniedGeneration: resultGen) else { return }
                     self.handleAutomationDenied()
                     return
                 }
-                guard self.textAvoidanceEnabled, self.itermStatus != .denied else { return }
+                guard self.textAvoidanceEnabled,
+                      self.itermStatus != .denied,
+                      self.textScanEpoch == scanEpoch,
+                      self.authGate.isActiveSuccess(generation: resultGen) else {
+                    return
+                }
                 if decision != self.lastTextDecision {
                     self.lastTextDecision = decision
                     self.onTextAvoidanceChanged?(decision)

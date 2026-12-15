@@ -218,7 +218,7 @@ private final class StateScannerEngine: @unchecked Sendable {
     private static func eventSignaturePart(_ ev: StateEvent, prefix: String, now: Date) -> String {
         let (eff, stale) = ev.effectiveState(now: now)
         let bucket = validityBucket(for: ev, effectiveState: eff)
-        return "\(prefix)\(ev.normalizedSourceKey)|\(ev.sessionKey ?? "")|\(ev.sessionID ?? "")|\(ev.terminalProgram ?? "")|\(ev.terminalSessionID ?? "")|\(ev.terminalSessionIDInvalid == true)|\(ev.terminalTTY ?? "")|\(ev.terminalTTYInvalid == true)|\(ev.hostPID ?? 0)|\(ev.workspace ?? "")|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)|\(bucket)"
+        return "\(prefix)\(ev.normalizedSourceKey)|\(ev.logicalSessionIdentity ?? "")|\(ev.sessionID ?? "")|\(ev.terminalProgram ?? "")|\(ev.terminalSessionID ?? "")|\(ev.terminalSessionIDInvalid == true)|\(ev.terminalTTY ?? "")|\(ev.terminalTTYInvalid == true)|\(ev.hostPID ?? 0)|\(ev.workspace ?? "")|\(eff.rawValue)|\(stale)|\(ev.label ?? "")|\(ev.subagentCount ?? 0)|\(bucket)"
     }
 
     private func performScan(forceEmit: Bool, invalidateProfileCache: Bool) -> StateScanSnapshot {
@@ -244,8 +244,17 @@ private final class StateScannerEngine: @unchecked Sendable {
 
         // Sort newest-first before deduplicating by logical session identity so newer
         // per-session files cleanly supersede stale legacy/old-key mirrors while
-        // concurrent threads sharing one terminal pane remain distinct.
-        candidates.sort { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        // concurrent threads sharing one terminal pane remain distinct. On exact
+        // timestamp ties, prefer newer-schema events carrying `session_key`.
+        candidates.sort { lhs, rhs in
+            let lt = lhs.updatedAt ?? .distantPast
+            let rt = rhs.updatedAt ?? .distantPast
+            if lt != rt { return lt > rt }
+            let lh = (lhs.validatedSessionKey != nil)
+            let rh = (rhs.validatedSessionKey != nil)
+            if lh != rh { return lh }
+            return false
+        }
         var alive: [StateEvent] = []
         alive.reserveCapacity(candidates.count)
         var seenKeys = Set<String>()
