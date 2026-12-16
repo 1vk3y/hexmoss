@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
 
 // EnvStatePath allows overriding the default state file path across hooks and watchers.
@@ -223,11 +221,9 @@ func pruneSupersededLegacyMirrors(dir, canonicalPath string, ev Event) {
 		if legacy.SessionKey != "" || legacy.SessionID == "" {
 			continue
 		}
-		// Guard against truncated legacy IDs (width > 62) or control-char differences.
-		if strings.TrimSpace(sprite.SanitizeLine(legacy.SessionID)) != legacy.SessionID {
-			continue
-		}
-		if sprite.TruncateToWidth(legacy.SessionID, 62) != legacy.SessionID {
+		// Guard against truncated legacy IDs (width > 62) or control-char differences
+		// using the exact shared Go/Swift recoverability specification.
+		if !IsRecoverableLegacySessionID(legacy.SessionID) {
 			continue
 		}
 		// Cryptographic identity proof: only prune when the legacy ID's recomputed

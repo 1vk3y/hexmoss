@@ -459,6 +459,130 @@ enum ScreenCorner: String, CaseIterable {
     }
 }
 
+/// Lossless UTC timestamp (`seconds` since Unix epoch + `nanoseconds` in 0..<1_000_000_000)
+/// parsed directly from RFC3339 / ISO-8601 strings so microsecond and nanosecond
+/// ordering is never lost to `ISO8601DateFormatter`'s millisecond truncation or
+/// `Double`-backed `Date` rounding.
+struct PreciseTimestamp: Equatable, Comparable, Hashable {
+    let seconds: Int64
+    let nanoseconds: Int32
+
+    static let distantPast = PreciseTimestamp(seconds: Int64.min, nanoseconds: 0)
+
+    static func < (lhs: PreciseTimestamp, rhs: PreciseTimestamp) -> Bool {
+        if lhs.seconds != rhs.seconds { return lhs.seconds < rhs.seconds }
+        return lhs.nanoseconds < rhs.nanoseconds
+    }
+
+    var date: Date {
+        Date(timeIntervalSince1970: Double(seconds) + Double(nanoseconds) / 1_000_000_000.0)
+    }
+
+    static func parseRFC3339(_ raw: String) -> PreciseTimestamp? {
+        let b = Array(raw.utf8)
+        let n = b.count
+        // Minimum valid RFC3339 string: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
+        guard n >= 20 else { return nil }
+
+        func digit(_ idx: Int) -> Int? {
+            guard idx < n else { return nil }
+            let c = b[idx]
+            guard c >= 0x30 && c <= 0x39 else { return nil }
+            return Int(c - 0x30)
+        }
+        func readInt(_ start: Int, _ count: Int) -> Int? {
+            var val = 0
+            for k in 0..<count {
+                guard let d = digit(start + k) else { return nil }
+                val = val * 10 + d
+            }
+            return val
+        }
+
+        guard let year = readInt(0, 4),
+              b[4] == 0x2D, // '-'
+              let month = readInt(5, 2),
+              b[7] == 0x2D, // '-'
+              let day = readInt(8, 2),
+              b[10] == 0x54 || b[10] == 0x74 || b[10] == 0x20, // 'T', 't', or ' '
+              let hour = readInt(11, 2),
+              b[13] == 0x3A, // ':'
+              let minute = readInt(14, 2),
+              b[16] == 0x3A, // ':'
+              let second = readInt(17, 2) else {
+            return nil
+        }
+
+        guard month >= 1 && month <= 12,
+              hour >= 0 && hour <= 23,
+              minute >= 0 && minute <= 59,
+              second >= 0 && second <= 59 else {
+            return nil
+        }
+        let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+        let maxDay: Int
+        switch month {
+        case 2: maxDay = isLeap ? 29 : 28
+        case 4, 6, 9, 11: maxDay = 30
+        default: maxDay = 31
+        }
+        guard day >= 1 && day <= maxDay else { return nil }
+
+        var idx = 19
+        var nanos: Int32 = 0
+        if idx < n && (b[idx] == 0x2E || b[idx] == 0x2C) { // '.' or ','
+            idx += 1
+            var fracDigits = 0
+            while idx < n, let d = digit(idx) {
+                if fracDigits < 9 {
+                    nanos = nanos * 10 + Int32(d)
+                }
+                fracDigits += 1
+                idx += 1
+            }
+            guard fracDigits >= 1 else { return nil }
+            var pad = fracDigits
+            while pad < 9 {
+                nanos *= 10
+                pad += 1
+            }
+        }
+
+        guard idx < n else { return nil }
+        let offsetSeconds: Int64
+        if b[idx] == 0x5A || b[idx] == 0x7A { // 'Z' or 'z'
+            idx += 1
+            offsetSeconds = 0
+        } else if b[idx] == 0x2B || b[idx] == 0x2D { // '+' or '-'
+            let sign: Int64 = (b[idx] == 0x2B) ? 1 : -1
+            idx += 1
+            guard let tzH = readInt(idx, 2) else { return nil }
+            idx += 2
+            if idx < n && b[idx] == 0x3A { // optional ':'
+                idx += 1
+            }
+            guard let tzM = readInt(idx, 2) else { return nil }
+            idx += 2
+            guard tzH >= 0 && tzH <= 23 && tzM >= 0 && tzM <= 59 else { return nil }
+            offsetSeconds = sign * Int64(tzH * 3600 + tzM * 60)
+        } else {
+            return nil
+        }
+        guard idx == n else { return nil }
+
+        // Howard Hinnant's exact civil-from-days formula -> days since 1970-01-01.
+        let y = Int64(year) - (month <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let mp = Int64(month) + (month > 2 ? -3 : 9)
+        let doy = (153 * mp + 2) / 5 + Int64(day) - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = era * 146097 + doe - 719468
+        let utcSeconds = days * 86400 + Int64(hour) * 3600 + Int64(minute) * 60 + Int64(second) - offsetSeconds
+        return PreciseTimestamp(seconds: utcSeconds, nanoseconds: nanos)
+    }
+}
+
 struct StateEvent: Decodable, Equatable {
     let version: Int?
     let source: String?
@@ -478,7 +602,88 @@ struct StateEvent: Decodable, Equatable {
     let terminalTTYInvalid: Bool?
     let hostPID: Int?
     let updatedAt: Date?
+    let updatedAtPrecise: PreciseTimestamp?
     let rawEvent: String?
+
+    init(
+        version: Int?,
+        source: String?,
+        state: String?,
+        subagentCount: Int?,
+        label: String?,
+        model: String?,
+        branch: String?,
+        workspace: String?,
+        contextPercent: Int?,
+        sessionID: String?,
+        sessionKey: String?,
+        terminalProgram: String?,
+        terminalSessionID: String?,
+        terminalSessionIDInvalid: Bool?,
+        terminalTTY: String?,
+        terminalTTYInvalid: Bool?,
+        hostPID: Int?,
+        updatedAt: Date?,
+        updatedAtPrecise: PreciseTimestamp? = nil,
+        rawEvent: String?
+    ) {
+        self.version = version
+        self.source = source
+        self.state = state
+        self.subagentCount = subagentCount
+        self.label = label
+        self.model = model
+        self.branch = branch
+        self.workspace = workspace
+        self.contextPercent = contextPercent
+        self.sessionID = sessionID
+        self.sessionKey = sessionKey
+        self.terminalProgram = terminalProgram
+        self.terminalSessionID = terminalSessionID
+        self.terminalSessionIDInvalid = terminalSessionIDInvalid
+        self.terminalTTY = terminalTTY
+        self.terminalTTYInvalid = terminalTTYInvalid
+        self.hostPID = hostPID
+        self.updatedAt = updatedAt
+        self.updatedAtPrecise = updatedAtPrecise
+        self.rawEvent = rawEvent
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        state = try c.decodeIfPresent(String.self, forKey: .state)
+        subagentCount = try c.decodeIfPresent(Int.self, forKey: .subagentCount)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        workspace = try c.decodeIfPresent(String.self, forKey: .workspace)
+        contextPercent = try c.decodeIfPresent(Int.self, forKey: .contextPercent)
+        sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID)
+        sessionKey = try c.decodeIfPresent(String.self, forKey: .sessionKey)
+        terminalProgram = try c.decodeIfPresent(String.self, forKey: .terminalProgram)
+        terminalSessionID = try c.decodeIfPresent(String.self, forKey: .terminalSessionID)
+        terminalSessionIDInvalid = try c.decodeIfPresent(Bool.self, forKey: .terminalSessionIDInvalid)
+        terminalTTY = try c.decodeIfPresent(String.self, forKey: .terminalTTY)
+        terminalTTYInvalid = try c.decodeIfPresent(Bool.self, forKey: .terminalTTYInvalid)
+        hostPID = try c.decodeIfPresent(Int.self, forKey: .hostPID)
+        rawEvent = try c.decodeIfPresent(String.self, forKey: .rawEvent)
+
+        if let rawTS = try c.decodeIfPresent(String.self, forKey: .updatedAt) {
+            if let pt = PreciseTimestamp.parseRFC3339(rawTS) {
+                updatedAtPrecise = pt
+                updatedAt = pt.date
+            } else {
+                let d = try c.decode(Date.self, forKey: .updatedAt)
+                updatedAt = d
+                updatedAtPrecise = nil
+            }
+        } else {
+            updatedAt = nil
+            updatedAtPrecise = nil
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
         case version
@@ -638,21 +843,64 @@ struct StateEvent: Decodable, Equatable {
         return "lsid:\(normalizedSource):\(hex)"
     }
 
-    /// Reports whether a legacy `session_id` (lacking `session_key`) is safely
-    /// below Go's 64-cell display truncation boundary (<= 62 estimated display
-    /// cells, strictly avoiding any ambiguity for truncated 63-64 cell IDs).
-    private static func isUnambiguouslyUntruncatedLegacySessionID(_ sid: String) -> Bool {
-        guard !sid.isEmpty else { return false }
+    /// Shared cross-language display-cell upper bound matching Go's
+    /// `adapter.IsRecoverableLegacySessionID` in `pkg/adapter/event.go`
+    /// byte-for-byte across ASCII, accented Latin, combining marks, CJK,
+    /// Emoji, and the 62-65 cell truncation boundary.
+    static let legacySessionIDMaxWidth = 62
+
+    private static func isLegacySpaceScalar(_ v: UInt32) -> Bool {
+        if v == 0x20 || (v >= 0x09 && v <= 0x0D) { return true }
+        if v == 0x85 || v == 0xA0 || v == 0x1680 { return true }
+        if v >= 0x2000 && v <= 0x200A { return true }
+        if v == 0x2028 || v == 0x2029 || v == 0x202F || v == 0x205F || v == 0x3000 { return true }
+        return false
+    }
+
+    private static func isLegacyForbiddenScalar(_ v: UInt32) -> Bool {
+        if v <= 0x1F || v == 0x7F || (v >= 0x80 && v <= 0x9F) { return true }
+        if v >= 0x202A && v <= 0x202E { return true }
+        if v >= 0x2066 && v <= 0x2069 { return true }
+        if v == 0x200E || v == 0x200F || v == 0x061C || v == 0x200B || v == 0xFEFF { return true }
+        return false
+    }
+
+    private static func legacySessionIDScalarWidth(_ v: UInt32) -> Int {
+        if (v >= 0x0300 && v <= 0x036F)
+            || (v >= 0xFE20 && v <= 0xFE2F) {
+            return 0
+        }
+        if (v >= 0x0020 && v <= 0x007E)
+            || (v >= 0x00A0 && v <= 0x02FF)
+            || (v >= 0x0370 && v <= 0x052F)
+            || (v >= 0x1E00 && v <= 0x1FFF)
+            || (v >= 0x2010 && v <= 0x2027)
+            || (v >= 0x2030 && v <= 0x205E) {
+            return 1
+        }
+        return 2
+    }
+
+    static func legacySessionIDCellWidth(_ sid: String) -> Int {
+        guard !sid.isEmpty else { return -1 }
+        var firstV: UInt32?
+        var lastV: UInt32?
         var width = 0
         for scalar in sid.unicodeScalars {
             let v = scalar.value
-            if v < 0x20 || v == 0x7F { return false }
-            // Conservative upper bound: any non-ASCII scalar counts as 2 cells so
-            // potentially truncated CJK/emoji legacy IDs never falsely merge.
-            width += (v <= 0x7E) ? 1 : 2
-            if width > 62 { return false }
+            if firstV == nil { firstV = v }
+            lastV = v
+            if isLegacyForbiddenScalar(v) { return -1 }
+            width += legacySessionIDScalarWidth(v)
         }
-        return true
+        guard let f = firstV, let l = lastV else { return -1 }
+        if isLegacySpaceScalar(f) || isLegacySpaceScalar(l) { return -1 }
+        return width
+    }
+
+    static func isRecoverableLegacySessionID(_ sid: String) -> Bool {
+        let w = legacySessionIDCellWidth(sid)
+        return w >= 0 && w <= legacySessionIDMaxWidth
     }
 
     /// Validated canonical logical session digest (`lsid:<source>:<32hex>`) produced
@@ -719,7 +967,7 @@ struct StateEvent: Decodable, Equatable {
         if let rawSID = sessionID, !rawSID.isEmpty {
             let trimmed = rawSID.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                if rawSID == trimmed && Self.isUnambiguouslyUntruncatedLegacySessionID(rawSID) {
+                if Self.isRecoverableLegacySessionID(rawSID) {
                     return Self.canonicalLogicalSessionKey(normalizedSource: normalizedSourceKey, sessionID: rawSID)
                 }
                 return "legacy-lsid:\(normalizedSourceKey):\(rawSID)"
@@ -749,15 +997,25 @@ struct StateEvent: Decodable, Equatable {
         return "src:\(normalizedSourceKey)|\(Int(updatedAt?.timeIntervalSince1970 ?? 0))"
     }
 
+    /// Exact UTC timestamp with nanosecond precision for strict precedence ordering.
+    var preciseTimestamp: PreciseTimestamp {
+        if let pt = updatedAtPrecise { return pt }
+        guard let d = updatedAt else { return .distantPast }
+        let ti = d.timeIntervalSince1970
+        let sec = Int64(floor(ti))
+        let ns = Int32(max(0, min(999_999_999, Int64(((ti - Double(sec)) * 1_000_000_000.0).rounded()))))
+        return PreciseTimestamp(seconds: sec, nanoseconds: ns)
+    }
+
     /// Precedence order when reconciling primary `state.json`, legacy fallback
     /// `state.json`, canonical `sessions/`, and legacy `sessions/` for the same
     /// logical session:
-    ///   1. Strictly newer `updatedAt` wins.
-    ///   2. On exact timestamp tie, canonical schema (`validatedSessionKey != nil`)
+    ///   1. Strictly newer lossless UTC timestamp (seconds + nanoseconds) wins.
+    ///   2. On exact nanosecond tie, canonical schema (`validatedSessionKey != nil`)
     ///      supersedes legacy records lacking `session_key`.
     static func isHigherPrecedence(_ lhs: StateEvent, than rhs: StateEvent) -> Bool {
-        let lt = lhs.updatedAt ?? .distantPast
-        let rt = rhs.updatedAt ?? .distantPast
+        let lt = lhs.preciseTimestamp
+        let rt = rhs.preciseTimestamp
         if lt != rt { return lt > rt }
         let lh = (lhs.validatedSessionKey != nil)
         let rh = (rhs.validatedSessionKey != nil)
@@ -1939,6 +2197,7 @@ extension JSONDecoder {
         decoder.dateDecodingStrategy = .custom { dec in
             let container = try dec.singleValueContainer()
             let str = try container.decode(String.self)
+            if let pt = PreciseTimestamp.parseRFC3339(str) { return pt.date }
             if let d = isoFrac.date(from: str) { return d }
             if let d = isoPlain.date(from: str) { return d }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(str)")

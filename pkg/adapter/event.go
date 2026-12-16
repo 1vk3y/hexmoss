@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
@@ -235,6 +236,110 @@ func CanonicalLogicalSessionKey(source Source, rawSessionID string) string {
 	src := normalizedSourceForKey(source)
 	sum := sha256.Sum256([]byte(src + "\x00" + rawSessionID))
 	return fmt.Sprintf("lsid:%s:%x", src, sum[:16])
+}
+
+// LegacySessionIDMaxWidth is the shared cross-language display-cell upper bound
+// below Go's historical 64-cell truncation boundary (<= 62 cells) for safely
+// recovering pre-v0.8.2 session_id mirrors without merging truncated 63-64 cell IDs.
+//
+// IMPORTANT: Keep isLegacySpaceRune, isLegacyForbiddenRune, legacySessionIDRuneWidth,
+// and IsRecoverableLegacySessionID byte-for-byte semantically identical to Swift's
+// StateEvent.isRecoverableLegacySessionID in macos/Sources/Models.swift.
+const LegacySessionIDMaxWidth = 62
+
+func isLegacySpaceRune(r rune) bool {
+	switch {
+	case r == 0x20 || (r >= 0x09 && r <= 0x0D):
+		return true
+	case r == 0x85 || r == 0xA0 || r == 0x1680:
+		return true
+	case r >= 0x2000 && r <= 0x200A:
+		return true
+	case r == 0x2028 || r == 0x2029 || r == 0x202F || r == 0x205F || r == 0x3000:
+		return true
+	default:
+		return false
+	}
+}
+
+func isLegacyForbiddenRune(r rune) bool {
+	if r <= 0x1F || r == 0x7F || (r >= 0x80 && r <= 0x9F) {
+		return true
+	}
+	switch {
+	case r >= 0x202A && r <= 0x202E:
+		return true
+	case r >= 0x2066 && r <= 0x2069:
+		return true
+	case r == 0x200E || r == 0x200F || r == 0x061C || r == 0x200B || r == 0xFEFF:
+		return true
+	default:
+		return false
+	}
+}
+
+// legacySessionIDRuneWidth returns a deterministic, Unicode-version-independent
+// conservative cell width upper bound (>= sprite.DisplayWidth(string(r))) for
+// every non-forbidden Unicode scalar so Go and Swift produce 100% identical
+// recoverability decisions across ASCII, accented Latin, combining marks, CJK,
+// and Emoji while never falsely merging truncated legacy IDs.
+func legacySessionIDRuneWidth(r rune) int {
+	// Zero-width combining diacritical marks (fully allocated Unicode 1.1+ blocks).
+	switch {
+	case r >= 0x0300 && r <= 0x036F: // Combining Diacritical Marks
+		return 0
+	case r >= 0xFE20 && r <= 0xFE2F: // Combining Half Marks
+		return 0
+	}
+	// Narrow 1-cell scripts (ASCII, Latin-1/Ext-A/B/Add, IPA, Greek, Cyrillic, narrow punctuation).
+	switch {
+	case r >= 0x0020 && r <= 0x007E:
+		return 1
+	case r >= 0x00A0 && r <= 0x02FF:
+		return 1
+	case r >= 0x0370 && r <= 0x052F:
+		return 1
+	case r >= 0x1E00 && r <= 0x1FFF:
+		return 1
+	case (r >= 0x2010 && r <= 0x2027) || (r >= 0x2030 && r <= 0x205E):
+		return 1
+	}
+	// Conservative upper bound for CJK, Hangul, Fullwidth, Emoji, and all other scalars.
+	return 2
+}
+
+// LegacySessionIDCellWidth computes the shared deterministic conservative cell
+// width of sid. Returns -1 if sid is empty, invalid UTF-8, contains forbidden
+// control/bidi scalars, or has leading/trailing whitespace.
+func LegacySessionIDCellWidth(sid string) int {
+	if sid == "" || !utf8.ValidString(sid) {
+		return -1
+	}
+	firstRune := rune(-1)
+	lastRune := rune(-1)
+	width := 0
+	for _, r := range sid {
+		if firstRune == -1 {
+			firstRune = r
+		}
+		lastRune = r
+		if isLegacyForbiddenRune(r) {
+			return -1
+		}
+		width += legacySessionIDRuneWidth(r)
+	}
+	if firstRune == -1 || isLegacySpaceRune(firstRune) || isLegacySpaceRune(lastRune) {
+		return -1
+	}
+	return width
+}
+
+// IsRecoverableLegacySessionID reports whether a legacy `session_id` (lacking
+// `session_key`) is strictly below the 64-cell historical display truncation
+// boundary under the shared Go/Swift specification.
+func IsRecoverableLegacySessionID(sid string) bool {
+	w := LegacySessionIDCellWidth(sid)
+	return w >= 0 && w <= LegacySessionIDMaxWidth
 }
 
 func isASCIIAlphaNum(b byte) bool {

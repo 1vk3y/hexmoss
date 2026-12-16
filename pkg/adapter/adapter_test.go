@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/1vk3y/hexmoss/pkg/sprite"
 )
@@ -1246,6 +1247,72 @@ func TestToolNameRejectsControlCharsAndWhitespaceBeforeSanitize(t *testing.T) {
 		}
 		if ev3.State != sprite.StateWaitingApproval || ev3.Label != "approve?" {
 			t.Fatalf("L-04 opencode %q leaked label=%q, want approve?", rawTool, ev3.Label)
+		}
+	}
+}
+
+func TestLegacySessionIDWidthUpperBoundCoversAllUnicodeRunes(t *testing.T) {
+	// Exhaustively prove across ALL 1,114,112 Unicode scalars that:
+	// 1) Any non-forbidden rune is untouched by sprite.SanitizeLine.
+	// 2) legacySessionIDRuneWidth(r) >= sprite.DisplayWidth(string(r)), so no
+	//    historically truncated 63-64 cell legacy session_id can ever pass
+	//    IsRecoverableLegacySessionID (<= 62).
+	for r := rune(0); r <= 0x10FFFF; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		if isLegacyForbiddenRune(r) {
+			continue
+		}
+		s := string(r)
+		if got := sprite.SanitizeLine(s); got != s {
+			t.Fatalf("non-forbidden rune U+%04X mutated by SanitizeLine: %q -> %q", r, s, got)
+		}
+		actual := sprite.DisplayWidth(s)
+		bound := legacySessionIDRuneWidth(r)
+		if bound < actual {
+			t.Fatalf("width upper bound violated at U+%04X (%q): bound=%d < actual DisplayWidth=%d", r, s, bound, actual)
+		}
+	}
+
+	// Shared cross-language test vectors (mirrored verbatim in scripts/test_macos_regressions.py).
+	cases := []struct {
+		name string
+		sid  string
+		want bool
+	}{
+		{"ascii-32", strings.Repeat("a", 32), true},
+		{"ascii-62", strings.Repeat("a", 62), true},
+		{"ascii-63", strings.Repeat("a", 63), false},
+		{"accent-31", strings.Repeat("é", 31), true},
+		{"accent-32", strings.Repeat("é", 32), true},
+		{"accent-prefix-30", "abc-" + strings.Repeat("é", 30), true},
+		{"accent-62", strings.Repeat("é", 62), true},
+		{"accent-63", strings.Repeat("é", 63), false},
+		{"combining-32", strings.Repeat("e\u0301", 32), true},
+		{"combining-62", strings.Repeat("e\u0301", 62), true},
+		{"combining-63", strings.Repeat("e\u0301", 63), false},
+		{"cjk-31", strings.Repeat("汉", 31), true},
+		{"cjk-32", strings.Repeat("汉", 32), false},
+		{"emoji-31", strings.Repeat("😀", 31), true},
+		{"emoji-32", strings.Repeat("😀", 32), false},
+		{"emoji-vs16-15", strings.Repeat("☀\uFE0F", 15), true},
+		{"emoji-vs16-16", strings.Repeat("☀\uFE0F", 16), false},
+		{"zwj-single", "👨‍👩‍👧‍👦", true},
+		{"zwj-8", strings.Repeat("👨‍👩‍👧‍👦", 8), false},
+		{"leading-space", " case-123", false},
+		{"trailing-space", "case-123 ", false},
+		{"control-tab", "case\t123", false},
+		{"bidi-rlo", "case\u202e123", false},
+	}
+	for _, tc := range cases {
+		if got := IsRecoverableLegacySessionID(tc.sid); got != tc.want {
+			t.Fatalf("M-03 vector %s: IsRecoverableLegacySessionID=%v, want %v (cellWidth=%d, displayWidth=%d)",
+				tc.name, got, tc.want, LegacySessionIDCellWidth(tc.sid), sprite.DisplayWidth(tc.sid))
+		}
+		if tc.want && sprite.DisplayWidth(tc.sid) > LegacySessionIDMaxWidth {
+			t.Fatalf("M-03 vector %s: accepted as recoverable but DisplayWidth=%d > %d",
+				tc.name, sprite.DisplayWidth(tc.sid), LegacySessionIDMaxWidth)
 		}
 	}
 }

@@ -229,7 +229,7 @@ private final class StateScannerEngine: @unchecked Sendable {
 
         for path in listJSONPathsBounded(in: sessionsDirURL) {
             currentPaths.insert(path)
-            if let ev = readCachedEvent(atPath: path), ev.isHostAlive {
+            if let ev = readCachedEvent(atPath: path) {
                 candidates.append(ev)
             }
         }
@@ -237,43 +237,37 @@ private final class StateScannerEngine: @unchecked Sendable {
         // Read-only bounded fallback for pre-migration sessions still running without restart.
         for path in listJSONPathsBounded(in: legacySessionsDirURL) {
             currentPaths.insert(path)
-            if let ev = readCachedEvent(atPath: path), ev.isHostAlive {
+            if let ev = readCachedEvent(atPath: path) {
                 candidates.append(ev)
             }
         }
 
         currentPaths.insert(stateURL.path)
-        let primaryFB = readCachedEvent(atPath: stateURL.path).flatMap { $0.isHostAlive ? $0 : nil }
+        let primaryFB = readCachedEvent(atPath: stateURL.path)
         currentPaths.insert(legacyStateURL.path)
-        let legacyFB = readCachedEvent(atPath: legacyStateURL.path).flatMap { $0.isHostAlive ? $0 : nil }
+        let legacyFB = readCachedEvent(atPath: legacyStateURL.path)
         if let pfb = primaryFB { candidates.append(pfb) }
         if let lfb = legacyFB { candidates.append(lfb) }
 
         // Reconcile primary state, legacy fallback state, and session mirrors
-        // uniformly by logical session identity and precedence BEFORE any
-        // caller filters by state (such as waiting_approval). Strictly newer
-        // updatedAt wins; on exact timestamp ties, canonical schema
-        // (`session_key`) supersedes legacy records.
-        let alive = StateEvent.mergeCanonicalSessions(candidates)
+        // uniformly by logical session identity and nanosecond precedence BEFORE
+        // applying `isHostAlive` or state filters. This ensures a newer Stop/idle
+        // event whose short-lived host process has already exited still suppresses
+        // an older alive approval for the same logical session instead of letting
+        // the obsolete approval resurrect.
+        let reconciled = StateEvent.mergeCanonicalSessions(candidates)
+        let alive = reconciled.filter { $0.isHostAlive }
 
-        let rawFallback: StateEvent?
-        switch (primaryFB, legacyFB) {
-        case let (p?, l?):
-            rawFallback = StateEvent.isHigherPrecedence(l, than: p) ? l : p
-        case let (p?, nil):
-            rawFallback = p
-        case let (nil, l?):
-            rawFallback = l
-        case (nil, nil):
-            rawFallback = nil
-        }
-        // Resolve fallback against the reconciled session winner so fallbackEvent
-        // never preserves an obsolete approval superseded by a newer or
-        // same-timestamp canonical Stop/idle record.
-        let aliveFallback: StateEvent? = rawFallback.map { fb in
+        // Resolve fallback against `reconciled` BEFORE applying `isHostAlive` so
+        // an older alive approval in `state.json` is never resurrected after a
+        // newer Stop record's host process exits.
+        let fallbackWinners: [StateEvent] = [primaryFB, legacyFB].compactMap { fb in
+            guard let fb else { return nil }
             let fbKey = fb.sessionIdentityKey
-            return alive.first(where: { $0.sessionIdentityKey == fbKey }) ?? fb
+            let winner = reconciled.first(where: { $0.sessionIdentityKey == fbKey }) ?? fb
+            return winner.isHostAlive ? winner : nil
         }
+        let aliveFallback = StateEvent.mergeCanonicalSessions(fallbackWinners).first
 
         for key in Array(fileModCache.keys) where !currentPaths.contains(key) {
             fileModCache.removeValue(forKey: key)

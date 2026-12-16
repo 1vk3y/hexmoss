@@ -394,7 +394,90 @@ def main() -> int:
         (l_dir / "legacy-approval.json").write_text(make_legacy_ev("case-123", "waiting_approval", ts_t1, "demo"))
         (l_dir / "canonical-stop.json").write_text(make_canonical_ev("case-123", "idle", ts_t1, "demo"))
 
-        print("  PASS: Go CLI J-02/K-02/L-04 (25 cases + 4 trusted), J-03/K-03, J-04/K-04/L-01/L-02/L-03 fixtures verified!")
+        # M-02 fixtures: sub-millisecond (microsecond & nanosecond) + exact tie + timezone offset ordering
+        m_dir = tmp / "m_cases"
+        m_dir.mkdir()
+        base_dt = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=10)).replace(microsecond=0)
+        base_sec = base_dt.strftime("%Y-%m-%dT%H:%M:%S")
+        plus8_sec = (base_dt + datetime.timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%S")
+        m02_specs = [
+            # (name, state_json_str, mirror_json_str, expect_pending)
+            # 1. Forward +1ms (canonical approval vs legacy Stop) -> 0
+            ("m02-fwd-1ms", make_canonical_ev("case-123", "waiting_approval", f"{base_sec}.123200Z", "demo"), make_legacy_ev("case-123", "idle", f"{base_sec}.124200Z", "demo"), 0),
+            # 2. Forward +500us inside SAME millisecond -> 0
+            ("m02-fwd-500us", make_canonical_ev("case-123", "waiting_approval", f"{base_sec}.123200Z", "demo"), make_legacy_ev("case-123", "idle", f"{base_sec}.123700Z", "demo"), 0),
+            # 3. Forward +1ns inside SAME microsecond -> 0
+            ("m02-fwd-1ns", make_canonical_ev("case-123", "waiting_approval", f"{base_sec}.123200000Z", "demo"), make_legacy_ev("case-123", "idle", f"{base_sec}.123200001Z", "demo"), 0),
+            # 4. Reverse -100us inside SAME millisecond (Stop earlier) -> 1
+            ("m02-rev-100us", make_canonical_ev("case-123", "waiting_approval", f"{base_sec}.123200Z", "demo"), make_legacy_ev("case-123", "idle", f"{base_sec}.123100Z", "demo"), 1),
+            # 5. Reverse -1ns -> 1
+            ("m02-rev-1ns", make_canonical_ev("case-123", "waiting_approval", f"{base_sec}.123200001Z", "demo"), make_legacy_ev("case-123", "idle", f"{base_sec}.123200000Z", "demo"), 1),
+            # 6. Exact nanosecond tie: legacy state.json approval vs canonical mirror Stop -> canonical wins -> 0
+            ("m02-tie-canon-stop", make_legacy_ev("case-123", "waiting_approval", f"{base_sec}.123200Z", "demo"), make_canonical_ev("case-123", "idle", f"{base_sec}.123200000Z", "demo"), 0),
+            # 7. Exact nanosecond tie: canonical state.json approval vs legacy mirror Stop -> canonical wins -> 1
+            ("m02-tie-canon-app", make_canonical_ev("case-123", "waiting_approval", f"{base_sec}.123200Z", "demo"), make_legacy_ev("case-123", "idle", f"{base_sec}.123200000Z", "demo"), 1),
+            # 8. Timezone offset (+08:00) +500us -> Stop wins -> 0
+            ("m02-tz-fwd-500us", make_canonical_ev("case-123", "waiting_approval", f"{base_sec}.123200Z", "demo"), make_legacy_ev("case-123", "idle", f"{plus8_sec}.123700+08:00", "demo"), 0),
+        ]
+        m02_manifest = []
+        for cname, st_body, mir_body, want_n in m02_specs:
+            d = m_dir / cname
+            (d / "sessions").mkdir(parents=True)
+            (d / "state.json").write_text(st_body)
+            (d / "sessions" / "other.json").write_text(mir_body)
+            m02_manifest.append({"name": cname, "dir": str(d), "expectPending": want_n})
+        (m_dir / "m02_manifest.json").write_text(json.dumps(m02_manifest))
+
+        # M-03 fixtures: shared Go <-> Swift legacy session_id recoverability vectors
+        # Both same-directory Go CLI upgrade AND read-only legacy/sessions Swift upgrade MUST match!
+        m03_vectors = [
+            ("ascii-32", "a" * 32, True),
+            ("ascii-62", "a" * 62, True),
+            ("ascii-63", "a" * 63, False),
+            ("accent-31", "é" * 31, True),
+            ("accent-32", "é" * 32, True),
+            ("accent-prefix-30", "abc-" + ("é" * 30), True),
+            ("accent-62", "é" * 62, True),
+            ("accent-63", "é" * 63, False),
+            ("combining-32", "e\u0301" * 32, True),
+            ("combining-62", "e\u0301" * 62, True),
+            ("combining-63", "e\u0301" * 63, False),
+            ("cjk-31", "汉" * 31, True),
+            ("cjk-32", "汉" * 32, False),
+            ("emoji-31", "😀" * 31, True),
+            ("emoji-32", "😀" * 32, False),
+            ("emoji-vs16-15", "☀\uFE0F" * 15, True),
+            ("emoji-vs16-16", "☀\uFE0F" * 16, False),
+            ("zwj-single", "👨‍👩‍👧‍👦", True),
+            ("zwj-8", "👨‍👩‍👧‍👦" * 8, False),
+        ]
+        m03_manifest = []
+        for vname, raw_sid, expect_recoverable in m03_vectors:
+            # Same-dir upgrade (Go CLI prunes legacy iff recoverable)
+            same_d = m_dir / f"m03-same-{vname}"
+            (same_d / "sessions").mkdir(parents=True)
+            leg_file = same_d / "sessions" / "ABC-001.json"
+            leg_file.write_text(make_legacy_ev(raw_sid, "waiting_approval", ts_t1, "demo"))
+            run_emit(same_d / "state.json", "codex", {"hook_event_name": "Stop", "thread_id": raw_sid, "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+            # Go pruning decision MUST equal expect_recoverable!
+            assert (not leg_file.exists()) == expect_recoverable, (vname, "Go prune mismatch", leg_file.exists(), expect_recoverable)
+
+            # Read-only legacy/sessions upgrade (Swift deduplicates iff recoverable)
+            ro_d = m_dir / f"m03-ro-{vname}"
+            (ro_d / "legacy" / "sessions").mkdir(parents=True)
+            (ro_d / "legacy" / "sessions" / "ABC-001.json").write_text(make_legacy_ev(raw_sid, "waiting_approval", ts_t1, "demo"))
+            run_emit(ro_d / "state.json", "codex", {"hook_event_name": "Stop", "thread_id": raw_sid, "cwd": "/work/demo"}, term_sid="w1t1p1:ABC-001")
+
+            m03_manifest.append({
+                "name": vname,
+                "sid": raw_sid,
+                "expectRecoverable": expect_recoverable,
+                "sameDir": str(same_d),
+                "roDir": str(ro_d),
+            })
+        (m_dir / "m03_manifest.json").write_text(json.dumps(m03_manifest))
+
+        print("  PASS: Go CLI J-02/K-02/L-04 (25 cases + 4 trusted), J-03/K-03, J-04/K-04/L-01..L-03, M-02/M-03 (19 vectors) fixtures verified!")
 
         # ------------------------------------------------------------------
         # Stage B: Swift WindowTracker harness (J-01 cross-queue + J-03 CLI->Swift + I-01/I-02/I-03)
@@ -870,6 +953,20 @@ struct J04Pair: Decodable {{
     let afterStopDir: String
 }}
 
+struct M02Case: Decodable {{
+    let name: String
+    let dir: String
+    let expectPending: Int
+}}
+
+struct M03Case: Decodable {{
+    let name: String
+    let sid: String
+    let expectRecoverable: Bool
+    let sameDir: String
+    let roDir: String
+}}
+
 final class ProbeMenu: NSObject {{
     var allLiveSessions = [StateEvent]()
     var activeEvent: StateEvent?
@@ -920,6 +1017,7 @@ private final class Sink: @unchecked Sendable {{
         let k03DirPath = CommandLine.arguments[4]
         let k04DirPath = CommandLine.arguments[5]
         let lDirPath = CommandLine.arguments[6]
+        let mDirPath = CommandLine.arguments[7]
         let decoder = JSONDecoder.hexmossEventDecoder()
         let sink = Sink()
 
@@ -1037,6 +1135,124 @@ private final class Sink: @unchecked Sendable {{
         directL03.focusPendingApprovalFromMenu(staleRow)
         precondition(directL03.focusedKeys.isEmpty, "L-03 direct bypass stale click triggered focus!")
 
+        // 1e. M-01: Real short-lived child process alive -> exited across consecutive scans (all 4 legacy/canonical pairs + state.json fallback)
+        let mDir = URL(fileURLWithPath: mDirPath, isDirectory: true)
+        let m01Base = mDir.appendingPathComponent("m01", isDirectory: true)
+        try FileManager.default.createDirectory(at: m01Base, withIntermediateDirectories: true)
+        let m01CanonKey = StateEvent.canonicalLogicalSessionKey(normalizedSource: "codex", sessionID: "m01-case")
+        let m01CanonFile = m01CanonKey.replacingOccurrences(of: ":", with: "_") + ".json"
+        let isoM01 = ISO8601DateFormatter()
+        isoM01.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let m01T1 = isoM01.string(from: Date().addingTimeInterval(-12))
+        let m01T2 = isoM01.string(from: Date().addingTimeInterval(-4))
+        func writeJSON(_ obj: [String: Any], to url: URL) throws {{
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: obj)
+            try data.write(to: url, options: .atomic)
+        }}
+        func m01Payload(state: String, canonical: Bool, ts: String, hostPID: Int32?) -> [String: Any] {{
+            var d: [String: Any] = [
+                "version": 1, "source": "codex", "state": state, "session_id": "m01-case",
+                "terminal_session_id": "ABC-001", "terminal_tty": "/dev/ttys001",
+                "terminal_program": "iTerm.app", "workspace": "demo",
+                "label": state == "waiting_approval" ? "Bash" : "",
+                "updated_at": ts
+            ]
+            if canonical {{ d["session_key"] = m01CanonKey }}
+            if let pid = hostPID {{ d["host_pid"] = Int(pid) }}
+            return d
+        }}
+        let m01Pairs: [(String, Bool, String, Bool, String, Bool)] = [
+            // (name, appCanonical, appFile, stopCanonical, stopFile, keepStaleAppInStateJSON)
+            ("v081-app-to-canon-stop", false, "ABC-001.json", true, m01CanonFile, false),
+            ("canon-app-to-v081-stop", true, m01CanonFile, false, "ABC-001.json", false),
+            ("15d4-app-to-canon-stop", false, "codex__m01-case.json", true, m01CanonFile, false),
+            ("canon-app-to-15d4-stop", true, m01CanonFile, false, "codex__m01-case.json", false),
+            ("stale-state-json-with-dead-stop", true, m01CanonFile, false, "ABC-001.json", true),
+        ]
+        for (cname, appCanon, appFile, stopCanon, stopFile, keepStaleState) in m01Pairs {{
+            let dir = m01Base.appendingPathComponent(cname, isDirectory: true)
+            let engine = makeEngine(dir)
+            let appObj = m01Payload(state: "waiting_approval", canonical: appCanon, ts: m01T1, hostPID: nil)
+            try writeJSON(appObj, to: dir.appendingPathComponent("sessions").appendingPathComponent(appFile))
+            try writeJSON(appObj, to: dir.appendingPathComponent("state.json"))
+
+            // Phase 1: Approval active -> 1 pending, capture menu item
+            let snap1 = sink.scan(engine)
+            let p1 = ProbeMenu()
+            p1.allLiveSessions = snap1.aliveSessions
+            p1.fallbackEvent = snap1.fallbackEvent
+            precondition(p1.allLiveApprovalSessions().count == 1, "M-01 \\(cname) phase 1 expected 1 approval")
+            let staleM01Row = p1.buildApprovalMenu().items[0]
+
+            // Spawn a real controlled short-lived child process for the newer Stop event
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            child.arguments = ["30"]
+            try child.run()
+            let childPID = child.processIdentifier
+            let stopObj = m01Payload(state: "idle", canonical: stopCanon, ts: m01T2, hostPID: childPID)
+            try writeJSON(stopObj, to: dir.appendingPathComponent("sessions").appendingPathComponent(stopFile))
+            if !keepStaleState {{
+                try writeJSON(stopObj, to: dir.appendingPathComponent("state.json"))
+            }}
+
+            // Phase 2: Newer Stop with child process ALIVE -> 0 pending, 0 focus
+            let snap2 = sink.scan(engine)
+            let p2 = ProbeMenu()
+            p2.allLiveSessions = snap2.aliveSessions
+            p2.fallbackEvent = snap2.fallbackEvent
+            precondition(p2.allLiveApprovalSessions().isEmpty, "M-01 \\(cname) phase 2 expected 0 approvals")
+            p2.focusPendingApprovalFromMenu(staleM01Row)
+            precondition(p2.focusedKeys.isEmpty, "M-01 \\(cname) phase 2 stale click focused!")
+
+            // Terminate child process and wait for exit so kill(pid, 0) fails with ESRCH
+            child.terminate()
+            child.waitUntilExit()
+            precondition(kill(childPID, 0) != 0, "M-01 \\(cname) child PID still alive after waitUntilExit")
+
+            // Phase 3: Consecutive scan on SAME engine AFTER Stop host exits -> older approval MUST stay suppressed!
+            let snap3 = sink.scan(engine)
+            let p3 = ProbeMenu()
+            p3.allLiveSessions = snap3.aliveSessions
+            p3.fallbackEvent = snap3.fallbackEvent
+            precondition(p3.allLiveApprovalSessions().isEmpty, "M-01 \\(cname) phase 3 RESURRECTED approval after Stop host exited! alive=\\(snap3.aliveSessions) fb=\\(String(describing: snap3.fallbackEvent))")
+            precondition(p3.activeApprovalTarget() == nil && p3.anyLiveUrgentSession() == nil, "M-01 \\(cname) phase 3 leaked urgent/active target")
+            p3.focusPendingApprovalFromMenu(staleM01Row)
+            precondition(p3.focusedKeys.isEmpty, "M-01 \\(cname) phase 3 stale menu click triggered focus after Stop host exited!")
+        }}
+
+        // 1f. M-02: Sub-millisecond (microsecond & nanosecond) + exact tie + timezone offset ordering
+        let m02Cases = try JSONDecoder().decode([M02Case].self, from: Data(contentsOf: mDir.appendingPathComponent("m02_manifest.json")))
+        for mc in m02Cases {{
+            let snap = sink.scan(makeEngine(URL(fileURLWithPath: mc.dir, isDirectory: true)))
+            let p = ProbeMenu()
+            p.allLiveSessions = snap.aliveSessions
+            p.fallbackEvent = snap.fallbackEvent
+            let pending = p.allLiveApprovalSessions()
+            precondition(pending.count == mc.expectPending, "M-02 \\(mc.name) expected \\(mc.expectPending) pending, got \\(pending.count)")
+            if mc.expectPending == 0 {{
+                p.focusPendingApprovalFromMenu(staleRow)
+                precondition(p.focusedKeys.isEmpty, "M-02 \\(mc.name) stale click triggered focus!")
+            }}
+        }}
+
+        // 1g. M-03: Shared Go <-> Swift legacy session_id recoverability vectors (19 vectors x both same-dir & read-only legacy)
+        let m03Cases = try JSONDecoder().decode([M03Case].self, from: Data(contentsOf: mDir.appendingPathComponent("m03_manifest.json")))
+        for mc in m03Cases {{
+            let swiftRec = StateEvent.isRecoverableLegacySessionID(mc.sid)
+            precondition(swiftRec == mc.expectRecoverable, "M-03 \\(mc.name) Swift isRecoverable=\\(swiftRec) != expected \\(mc.expectRecoverable)")
+            let wantPending = mc.expectRecoverable ? 0 : 1
+            for (kind, dirPath) in [("same-dir", mc.sameDir), ("ro-legacy", mc.roDir)] {{
+                let snap = sink.scan(makeEngine(URL(fileURLWithPath: dirPath, isDirectory: true)))
+                let p = ProbeMenu()
+                p.allLiveSessions = snap.aliveSessions
+                p.fallbackEvent = snap.fallbackEvent
+                let got = p.allLiveApprovalSessions().count
+                precondition(got == wantPending, "M-03 \\(mc.name) [\\(kind)] expected \\(wantPending) pending, got \\(got)")
+            }}
+        }}
+
         // 2. J-04 End-to-End CLI -> APFS -> Swift scanner, menu, badge & stale click
         let j04Pairs = try JSONDecoder().decode([J04Pair].self, from: Data(contentsOf: URL(fileURLWithPath: j04ManifestPath)))
         for pair in j04Pairs {{
@@ -1127,7 +1343,7 @@ private final class Sink: @unchecked Sendable {{
         let w3 = sink.scan(eSep)
         precondition(w2.signature == w3.signature && !w3.modelDidChange)
 
-        print("  PASS: Swift Menu + StateWatcher J-02/K-02/L-04 UI, J-04/K-03/K-04/L-01/L-02/L-03, I-04..I-06 passed!")
+        print("  PASS: Swift Menu + StateWatcher J-02/K-02/L-04 UI, J-04/K-03/K-04/L-01..L-03, M-01 (5x real child exit), M-02 (8x sub-ms/ns/tz), M-03 (19x2 Go<->Swift), I-04..I-06 passed!")
     }}
 }}
 """
@@ -1147,10 +1363,10 @@ private final class Sink: @unchecked Sendable {{
         scratch = tmp / "scratch"
         scratch.mkdir()
         subprocess.run(
-            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch), str(k03_dir), str(k04_dir), str(l_dir)],
+            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch), str(k03_dir), str(k04_dir), str(l_dir), str(m_dir)],
             check=True,
         )
-        print("ALL macOS Go-CLI <-> Swift regressions (L-01..L-04, K-01..K-04, J-01..J-04 & I-01..I-07) PASSED!")
+        print("ALL macOS Go-CLI <-> Swift regressions (M-01..M-03, L-01..L-04, K-01..K-04, J-01..J-04 & I-01..I-07) PASSED!")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
