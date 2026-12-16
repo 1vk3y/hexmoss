@@ -970,7 +970,11 @@ struct StateEvent: Decodable, Equatable {
                 if Self.isRecoverableLegacySessionID(rawSID) {
                     return Self.canonicalLogicalSessionKey(normalizedSource: normalizedSourceKey, sessionID: rawSID)
                 }
-                return "legacy-lsid:\(normalizedSourceKey):\(rawSID)"
+                // Encode raw UTF-8 bytes as pure ASCII Base64 so Swift's Unicode
+                // canonical equivalence (e.g. NFC "\u{00E9}" == NFD "e\u{0301}")
+                // never merges distinct unrecoverable legacy session IDs in Set/UI.
+                let utf8Key = Data(rawSID.utf8).base64EncodedString()
+                return "legacy-lsid:\(normalizedSourceKey):\(utf8Key)"
             }
         }
         if hasInvalidTerminalSessionID {

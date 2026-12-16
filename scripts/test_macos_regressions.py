@@ -479,6 +479,48 @@ def main() -> int:
 
         print("  PASS: Go CLI J-02/K-02/L-04 (25 cases + 4 trusted), J-03/K-03, J-04/K-04/L-01..L-03, M-02/M-03 (19 vectors) fixtures verified!")
 
+        # N-01 fixtures: 63-cell & 64-cell NFC vs NFD unrecoverable legacy session IDs (codex + generic)
+        n01_dir = tmp / "n01_cases"
+        n01_dir.mkdir()
+        def make_n01_legacy(src: str, sid: str, tsid: str, state: str, ts: str, ws: str) -> str:
+            return json.dumps({
+                "version": 1, "source": src, "state": state, "session_id": sid,
+                "terminal_session_id": tsid, "terminal_tty": "/dev/ttys001",
+                "terminal_program": "iTerm.app", "workspace": ws,
+                "label": "Bash" if state == "waiting_approval" else "",
+                "updated_at": ts,
+            }, ensure_ascii=False)
+        n01_specs = [
+            ("63-codex", "codex", "x" * 62 + "\u00e9", "x" * 62 + "e\u0301"),
+            ("64-codex", "codex", "x" * 63 + "\u00e9", "x" * 63 + "e\u0301"),
+            ("63-generic", "generic", "x" * 62 + "\u00e9", "x" * 62 + "e\u0301"),
+            ("64-generic", "generic", "x" * 63 + "\u00e9", "x" * 63 + "e\u0301"),
+        ]
+        n01_manifest = []
+        for cname, src, sid_a, sid_b in n01_specs:
+            # 1. Both A (AA-11) & B (BB-22) pending simultaneously (distinct legacy mirrors)
+            d_both = n01_dir / f"{cname}-both"
+            (d_both / "sessions").mkdir(parents=True)
+            (d_both / "sessions" / "AA-11.json").write_text(make_n01_legacy(src, sid_a, "AA-11", "waiting_approval", ts_t1, "proj-a"), encoding="utf-8")
+            (d_both / "sessions" / "BB-22.json").write_text(make_n01_legacy(src, sid_b, "BB-22", "waiting_approval", ts_t2, "proj-b"), encoding="utf-8")
+            # 2. A pending -> Stop(A) -> B pending (stale A menu click must produce 0 focuses)
+            d_stop_a = n01_dir / f"{cname}-stop-a"
+            (d_stop_a / "sessions").mkdir(parents=True)
+            (d_stop_a / "sessions" / "AA-11.json").write_text(make_n01_legacy(src, sid_a, "AA-11", "idle", ts_t2, "proj-a"), encoding="utf-8")
+            (d_stop_a / "sessions" / "BB-22.json").write_text(make_n01_legacy(src, sid_b, "BB-22", "waiting_approval", ts_t2, "proj-b"), encoding="utf-8")
+            # 3. Both pending -> Stop(B) -> A must remain pending (1 remaining: AA-11)
+            d_stop_b = n01_dir / f"{cname}-stop-b"
+            (d_stop_b / "sessions").mkdir(parents=True)
+            (d_stop_b / "sessions" / "AA-11.json").write_text(make_n01_legacy(src, sid_a, "AA-11", "waiting_approval", ts_t1, "proj-a"), encoding="utf-8")
+            (d_stop_b / "sessions" / "BB-22.json").write_text(make_n01_legacy(src, sid_b, "BB-22", "idle", ts_t2, "proj-b"), encoding="utf-8")
+            n01_manifest.append({
+                "name": cname,
+                "bothDir": str(d_both),
+                "stopADir": str(d_stop_a),
+                "stopBDir": str(d_stop_b),
+            })
+        (n01_dir / "n01_manifest.json").write_text(json.dumps(n01_manifest))
+
         # ------------------------------------------------------------------
         # Stage B: Swift WindowTracker harness (J-01 cross-queue + J-03 CLI->Swift + I-01/I-02/I-03)
         # ------------------------------------------------------------------
@@ -967,18 +1009,29 @@ struct M03Case: Decodable {{
     let roDir: String
 }}
 
+struct N01Case: Decodable {{
+    let name: String
+    let bothDir: String
+    let stopADir: String
+    let stopBDir: String
+}}
+
 final class ProbeMenu: NSObject {{
     var allLiveSessions = [StateEvent]()
     var activeEvent: StateEvent?
     var fallbackEvent: StateEvent?
     var uiLocale: UILocale = .zh
     var focusedKeys = [String]()
+    var focusedTSIDs = [String]()
     var menuRebuilds = 0
     var toasts = [String]()
 
     func t(_ zh: String, _ en: String) -> String {{ uiLocale == .zh ? zh : en }}
     func menuSymbol(_ name: String) -> NSImage? {{ nil }}
-    func focusSession(_ ev: StateEvent) {{ focusedKeys.append(ev.sessionIdentityKey) }}
+    func focusSession(_ ev: StateEvent) {{
+        focusedKeys.append(ev.sessionIdentityKey)
+        focusedTSIDs.append(ev.terminalSessionID ?? "")
+    }}
     func rebuildStatusMenu() {{ menuRebuilds += 1 }}
     func showToast(_ msg: String, accent: NSColor, duration: TimeInterval) {{ toasts.append(msg) }}
 
@@ -1018,6 +1071,7 @@ private final class Sink: @unchecked Sendable {{
         let k04DirPath = CommandLine.arguments[5]
         let lDirPath = CommandLine.arguments[6]
         let mDirPath = CommandLine.arguments[7]
+        let n01DirPath = CommandLine.arguments[8]
         let decoder = JSONDecoder.hexmossEventDecoder()
         let sink = Sink()
 
@@ -1253,6 +1307,45 @@ private final class Sink: @unchecked Sendable {{
             }}
         }}
 
+        // 1h. N-01: 63-cell & 64-cell NFC vs NFD unrecoverable legacy session IDs must NEVER collide via Swift Unicode equivalence
+        let n01Dir = URL(fileURLWithPath: n01DirPath, isDirectory: true)
+        let n01Cases = try JSONDecoder().decode([N01Case].self, from: Data(contentsOf: n01Dir.appendingPathComponent("n01_manifest.json")))
+        for nc in n01Cases {{
+            // Scenario 1 & 2: Both A (AA-11, proj-a) & B (BB-22, proj-b) pending -> 2 distinct approvals, clicking A focuses AA-11, clicking B focuses BB-22
+            let snapBoth = sink.scan(makeEngine(URL(fileURLWithPath: nc.bothDir, isDirectory: true)))
+            let pBoth = ProbeMenu()
+            pBoth.allLiveSessions = snapBoth.aliveSessions
+            pBoth.fallbackEvent = snapBoth.fallbackEvent
+            let pendingBoth = pBoth.allLiveApprovalSessions()
+            precondition(pendingBoth.count == 2, "N-01 \\(nc.name) both pending expected 2, got \\(pendingBoth.count)")
+            precondition(pendingBoth[0].sessionIdentityKey != pendingBoth[1].sessionIdentityKey, "N-01 \\(nc.name) NFC/NFD keys collided!")
+            let menuBoth = pBoth.buildApprovalMenu()
+            precondition(menuBoth.items.count == 2, "N-01 \\(nc.name) expected 2 menu rows")
+            let rowA = menuBoth.items.first(where: {{ $0.title.contains("proj-a") }})!
+            let rowB = menuBoth.items.first(where: {{ $0.title.contains("proj-b") }})!
+            pBoth.focusPendingApprovalFromMenu(rowA)
+            pBoth.focusPendingApprovalFromMenu(rowB)
+            precondition(pBoth.focusedTSIDs == ["AA-11", "BB-22"], "N-01 \\(nc.name) click targets wrong: \\(pBoth.focusedTSIDs)")
+
+            // Scenario 3: A stopped, B still pending -> clicking A's stale menu row MUST trigger 0 focuses (never jump to BB-22!)
+            let snapStopA = sink.scan(makeEngine(URL(fileURLWithPath: nc.stopADir, isDirectory: true)))
+            let pStopA = ProbeMenu()
+            pStopA.allLiveSessions = snapStopA.aliveSessions
+            pStopA.fallbackEvent = snapStopA.fallbackEvent
+            let pendingAfterA = pStopA.allLiveApprovalSessions()
+            precondition(pendingAfterA.count == 1 && pendingAfterA[0].terminalSessionID == "BB-22", "N-01 \\(nc.name) after Stop(A) expected only BB-22")
+            pStopA.focusPendingApprovalFromMenu(rowA)
+            precondition(pStopA.focusedTSIDs.isEmpty, "N-01 \\(nc.name) stale A row falsely focused \\(pStopA.focusedTSIDs)!")
+
+            // Scenario 4: B stopped -> A (AA-11) MUST remain pending!
+            let snapStopB = sink.scan(makeEngine(URL(fileURLWithPath: nc.stopBDir, isDirectory: true)))
+            let pStopB = ProbeMenu()
+            pStopB.allLiveSessions = snapStopB.aliveSessions
+            pStopB.fallbackEvent = snapStopB.fallbackEvent
+            let pendingAfterB = pStopB.allLiveApprovalSessions()
+            precondition(pendingAfterB.count == 1 && pendingAfterB[0].terminalSessionID == "AA-11", "N-01 \\(nc.name) after Stop(B) expected AA-11 preserved, got \\(pendingAfterB.count)")
+        }}
+
         // 2. J-04 End-to-End CLI -> APFS -> Swift scanner, menu, badge & stale click
         let j04Pairs = try JSONDecoder().decode([J04Pair].self, from: Data(contentsOf: URL(fileURLWithPath: j04ManifestPath)))
         for pair in j04Pairs {{
@@ -1343,7 +1436,7 @@ private final class Sink: @unchecked Sendable {{
         let w3 = sink.scan(eSep)
         precondition(w2.signature == w3.signature && !w3.modelDidChange)
 
-        print("  PASS: Swift Menu + StateWatcher J-02/K-02/L-04 UI, J-04/K-03/K-04/L-01..L-03, M-01 (5x real child exit), M-02 (8x sub-ms/ns/tz), M-03 (19x2 Go<->Swift), I-04..I-06 passed!")
+        print("  PASS: Swift Menu + StateWatcher J-02/K-02/L-04 UI, J-04/K-03/K-04/L-01..L-03, M-01 (5x real child exit), M-02 (8x sub-ms/ns/tz), M-03 (19x2 Go<->Swift), N-01 (4x NFC/NFD 63-64), I-04..I-06 passed!")
     }}
 }}
 """
@@ -1363,10 +1456,10 @@ private final class Sink: @unchecked Sendable {{
         scratch = tmp / "scratch"
         scratch.mkdir()
         subprocess.run(
-            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch), str(k03_dir), str(k04_dir), str(l_dir), str(m_dir)],
+            [str(tmp / "menu-watcher-regressions"), str(j02_list_path), str(j04_dir / "manifest.json"), str(scratch), str(k03_dir), str(k04_dir), str(l_dir), str(m_dir), str(n01_dir)],
             check=True,
         )
-        print("ALL macOS Go-CLI <-> Swift regressions (M-01..M-03, L-01..L-04, K-01..K-04, J-01..J-04 & I-01..I-07) PASSED!")
+        print("ALL macOS Go-CLI <-> Swift regressions (N-01, M-01..M-03, L-01..L-04, K-01..K-04, J-01..J-04 & I-01..I-07) PASSED!")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
